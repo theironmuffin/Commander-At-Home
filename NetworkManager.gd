@@ -16,6 +16,7 @@ var seat_to_peer: Dictionary = {} # seat_id (1..4) -> peer_id (int)
 var seat_decks: Dictionary = {}   # seat_id (1..4) -> Dictionary {deckName, commander, cards}
 var seat_cosmetics: Dictionary = {} # seat_id (1..4) -> {sleeve_bytes, playmat_bytes}
 var seat_names: Dictionary = {}   # seat_id (1..4) -> String
+var seat_yielding: Dictionary = {} # seat_id (1..4) -> bool
 var is_hosting: bool = false
 var is_in_lobby: bool = false
 
@@ -34,6 +35,8 @@ func setup(main_engine: Node) -> void:
 		mp.server_disconnected.connect(_on_server_disconnected)
 
 func is_network_active() -> bool:
+	if not is_inside_tree():
+		return false
 	var mp := get_tree().get_multiplayer()
 	return mp != null and mp.has_multiplayer_peer() and enet_peer != null and enet_peer.get_connection_status() != MultiplayerPeer.CONNECTION_DISCONNECTED
 
@@ -114,6 +117,7 @@ func disconnect_game() -> void:
 	seat_decks.clear()
 	seat_cosmetics.clear()
 	seat_names.clear()
+	seat_yielding.clear()
 	var mp := get_tree().get_multiplayer()
 	if mp and mp.has_multiplayer_peer():
 		mp.multiplayer_peer = null
@@ -157,9 +161,12 @@ func _on_peer_disconnected(peer_id: int) -> void:
 		seat_to_peer.erase(seat_id)
 		seat_names.erase(seat_id)
 		seat_decks.erase(seat_id)
+		seat_yielding.erase(seat_id)
 		_sync_lobby_state.rpc(peer_to_seat, seat_to_peer, seat_names)
 		if not is_in_lobby:
 			_rpc_peer_dropped.rpc(seat_id)
+			if engine and engine.has_method("resume_gameplay_after_decision"):
+				engine.call_deferred("resume_gameplay_after_decision")
 		lobby_updated.emit()
 
 @rpc("authority", "call_local", "reliable")
@@ -207,28 +214,43 @@ func _rpc_submit_deck(seat_id: int, deck_payload: Dictionary) -> void:
 	seat_decks[seat_id] = deck_payload
 	lobby_updated.emit()
 
-func _encode_image_bytes(file_path: String) -> PackedByteArray:
+var _cosmetic_encode_cache: Dictionary = {}
+
+func _encode_image_bytes(file_path: String, max_dim: int = 512) -> PackedByteArray:
 	if file_path.is_empty() or not FileAccess.file_exists(file_path):
 		return PackedByteArray()
+	var c_key := "%s|%d" % [file_path, max_dim]
+	if _cosmetic_encode_cache.has(c_key):
+		return _cosmetic_encode_cache[c_key]
 	var img := Image.load_from_file(file_path)
 	if not img or img.is_empty():
 		return PackedByteArray()
-	if img.get_width() > 512 or img.get_height() > 512:
-		img.resize(mini(img.get_width(), 512), mini(img.get_height(), 512), Image.INTERPOLATE_BILINEAR)
-	return img.save_jpg_to_buffer(0.82)
+	if img.get_width() > max_dim or img.get_height() > max_dim:
+		var scale := float(max_dim) / float(maxi(img.get_width(), img.get_height()))
+		img.resize(maxi(1, int(round(img.get_width() * scale))), maxi(1, int(round(img.get_height() * scale))), Image.INTERPOLATE_BILINEAR)
+	var buf := img.save_webp_to_buffer(false, 0.80)
+	if buf.is_empty():
+		buf = img.save_jpg_to_buffer(0.82)
+	_cosmetic_encode_cache[c_key] = buf
+	return buf
 
 func submit_local_cosmetics(sleeve_path: String, playmat_path: String) -> void:
 	if not is_network_active():
 		return
 	var my_seat := get_local_seat_id()
-	_rpc_submit_cosmetics.rpc(my_seat, _encode_image_bytes(sleeve_path), _encode_image_bytes(playmat_path))
+	var s_bytes := _encode_image_bytes(sleeve_path, 512)
+	var p_bytes := _encode_image_bytes(playmat_path, 1024)
+	var prev: Dictionary = seat_cosmetics.get(my_seat, {})
+	if prev.get("sleeve_hash", 0) == hash(s_bytes) and prev.get("playmat_hash", 0) == hash(p_bytes) and not prev.is_empty():
+		return
+	_rpc_submit_cosmetics.rpc(my_seat, s_bytes, p_bytes)
 
 @rpc("any_peer", "call_local", "reliable")
 func _rpc_submit_cosmetics(seat_id: int, sleeve_bytes: PackedByteArray, playmat_bytes: PackedByteArray) -> void:
 	var sender_id: int = multiplayer.get_remote_sender_id()
 	if is_hosting and sender_id != 0 and sender_id != 1 and peer_to_seat.has(sender_id):
 		seat_id = int(peer_to_seat[sender_id])
-	seat_cosmetics[seat_id] = {"sleeve_bytes": sleeve_bytes, "playmat_bytes": playmat_bytes}
+	seat_cosmetics[seat_id] = {"sleeve_bytes": sleeve_bytes, "playmat_bytes": playmat_bytes, "sleeve_hash": hash(sleeve_bytes), "playmat_hash": hash(playmat_bytes)}
 	lobby_updated.emit()
 
 func host_start_network_match(starting_pid: int, all_seat_decks: Dictionary) -> void:

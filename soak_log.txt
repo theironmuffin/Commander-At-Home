@@ -1,37 +1,83 @@
 Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
 
 
-============================================================
-  COMMANDER AT HOME — FULL REGRESSION & SOAK TEST SUITE
-============================================================
+====================================================================
+  COMMANDER AT HOME — FULL GENERIC REGRESSION & SOAK TEST SUITE
+====================================================================
 
-[1/6] Testing OracleParser & ComprehensiveRules...
-  [PASS] Planeswalker Unicode minus loyalty abilities parsed (3)
-  [PASS] Unicode minus normalized to ASCII '-1'
+[1/10] Module & Architecture Integrity Audit...
+  [PASS] All 22 core GDScript modules load without parse errors
+  [PASS] All Main sub-managers & extracted 3D modules initialized
+  [PASS] ComprehensiveRules.lookup('702.2') resolves
+  [PASS] ComprehensiveRules.lookup('702.16') resolves
+  [PASS] ComprehensiveRules.lookup('702.21') resolves
+  [PASS] ComprehensiveRules.lookup('702.41') resolves
+  [PASS] ComprehensiveRules.lookup('704.5j') resolves
+  [PASS] ComprehensiveRules.lookup('704.5q') resolves
+  [PASS] ComprehensiveRules.lookup('608.2b') resolves
+  [PASS] ComprehensiveRules.lookup('514.2') resolves
+  -> Suite 1: 10 passed, 0 failed
+
+[2/10] Generic OracleParser & CR 702 Keyword/Cost Matrix...
+  [PASS] Planeswalker Unicode minus loyalty abilities normalized & parsed
+  [PASS] Granted loyalty abilities separated from self loyalty abilities
   [PASS] Dual-color mana ability parsed
-  [PASS] Multi-keyword line parsed
-  [PASS] Ward {2} parsed
-  [PASS] Crew 3 parsed
-  [PASS] Flashback cost parsed
-  [PASS] Foretell cost parsed
-  [PASS] Storm parsed
-  [PASS] ComprehensiveRules.lookup('704.5q') works
+  [PASS] Parsed keyword batch (7 keywords; missing=[])
+  [PASS] Parsed keyword batch (10 keywords; missing=[])
+  [PASS] Parsed keyword batch (13 keywords; missing=[])
+  [PASS] cost['sneak'] == '{1}{U}'
+  [PASS] cost['warp'] == '{1}{W}'
+  [PASS] cost['web-slinging'] == '{2}{U}'
+  [PASS] cost['kicker_cost'] == '{1}{G}'
+  [PASS] cost['overload_cost'] == '{3}{R}'
+  [PASS] cost['dash_cost'] == '{2}{R}'
+  [PASS] cost['blitz_cost'] == '{3}{B}'
+  [PASS] cost['evoke_cost'] == '{1}{U}'
+  [PASS] cost['cycling'] == '{2}'
+  [PASS] Phasing & Rebound flags parsed
+  [PASS] kw_numbers['firebending'] == 2
+  [PASS] kw_numbers['adapt'] == 2
+  [PASS] kw_numbers['monstrosity'] == 3
+  [PASS] kw_numbers['bushido'] == 2
+  [PASS] kw_numbers['afflict'] == 2
+  [PASS] kw_numbers['frenzy'] == 1
+  [PASS] kw_numbers['dredge'] == 3
+  [PASS] kw_numbers['afterlife'] == 2
+  [PASS] Ward {2} & Crew 3 parsed
+  [PASS] Flashback, Foretell & Storm parsed
+  [PASS] Cumulative Upkeep, Echo, Vanishing & Fading parsed
+  [PASS] combine_mana_costs sums generic & merges colored
+  [PASS] multiply_mana_cost scales cost
+  [PASS] Overload replaces target with each
+  [PASS] Cleave strips bracketed text
+  -> Suite 2: 31 passed, 0 failed
 
-[2/6] Testing Targeting, Protection (DEBT), Affinity & Fizzle...
+[3/10] Generic Mana Solver, Cost Reduction & Playability Matrix...
+  [PASS] Auto-tap preview prioritizes {C} over {U} for generic cost without mutating lands
+  [PASS] Affinity for artifacts reduced {4}{U} to {2}{U}
+  [PASS] Flashback Sorcery is NOT instant speed
+  [PASS] Creature with Flash IS instant speed
+  [PASS] Library filter matches CMC<=1 artifact
+  [PASS] Library filter rejects CMC 2 artifact
+  [PASS] EOT mana bonus grants +1 {U} when tapping matching land
+  -> Suite 3: 7 passed, 0 failed
+
+[4/10] Generic Targeting, Protection (DEBT) & Fizzle Matrix...
   [PASS] Protection from red blocks red targeting
   [PASS] Hexproof blocks opponent targeting
   [PASS] Shroud blocks controller targeting
-  [PASS] Affinity for artifacts reduced {4}{U} to {2}{U}
-  [PASS] Protection from red prevented non-combat red damage
+  [PASS] Devoid source bypasses color protection
+  [PASS] Comma-separated spell target filter accepts Instant and rejects Artifact
+  [PASS] Protection prevented non-combat damage from matching color
   [PASS] Ability fizzled cleanly when target became illegal (CR 608.2b)
+  -> Suite 4: 7 passed, 0 failed
 
-[3/6] Testing Triggers, Counters, Empower Jace, Day/Night & Monarch...
-  [PASS] Chasm Skulker gained +1/+1 counter on draw
-  [PASS] Prowess granted +1/+1 on noncreature spell cast
-  [PASS] Energy {E}{E} + Proliferate = 3 energy
-  [PASS] Proliferate incremented +1/+1 counter on Chasm Skulker to 2
-  [PASS] Empower Jace 3 + Empower Jace 1 = 4 loyalty on single Jace token
-  [PASS] Unused Jace token with 4 loyalty has golden sheen
+[5/10] Generic Triggers, Counters, Replacements & State Trackers...
+  [PASS] Draw trigger added +1/+1 counter
+  [PASS] Plural 'enter' ETB trigger dealt 'that much' damage to opponent
+  [PASS] Prowess granted +1/+1 on noncreature cast
+  [PASS] Energy + Proliferate incremented both player energy and permanent counters
+  [PASS] Empower stacked loyalty to 4 and enabled loyalty activation glow
   [PASS] Undying returned creature with +1/+1 counter
   [PASS] Finality counter exiled creature instead of graveyard
   [PASS] Stun counter prevented untap
@@ -39,37 +85,72 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] CR 704.5q annihilated +1/+1 and -1/-1 counters
   [PASS] Monarch, Initiative, and Night state tracked
   [PASS] 'If you do' discard-to-draw drew replacement card
+  -> Suite 5: 12 passed, 0 failed
 
-[4/6] Testing Combat Keywords, Evasion, Animated Lands & SBAs...
-  [PASS] Deathtouch + Trample dealt 1 to 0/8 blocker and 3 trample to P2 (life=37)
-  [PASS] Lifelink gained 4 life for P1 (life=44)
-  [PASS] Deathtouch 1 damage killed 0/8 blocker via SBA
-  [PASS] First Strike killed 3/3 blocker before taking 3 normal damage
-  [PASS] Animated land is 3/2 Creature
-  [PASS] Attached Equipment stays untapped when host taps
-  [PASS] Animated land reverted to non-creature at Cleanup
-  [PASS] CR 704.5n detached Equipment when animated land stopped being a creature
+[6/10] Generic Combat Rules, Keywords, Attachments & SBAs (CR 704.5)...
+  [PASS] Deathtouch + Trample + Lifelink resolved lethal 1 to 0/8 blocker, 3 trample, and +4 life
+  [PASS] First Strike killed 3/3 blocker before taking normal damage
+  [PASS] Landwalk prevents blocking when defender controls matching land
+  [PASS] Unleash creature with +1/+1 counter cannot block
   [PASS] Defender blocked from attacking (CR 702.3)
+  [PASS] CR 514.2: marked_damage persists past End of Combat; Equipment stays untapped
+  [PASS] Cleanup cleared marked_damage, reverted animated land, and CR 704.5n detached Equipment
   [PASS] 10 Infect damage eliminated P3 via Poison SBA (CR 704.5c)
+  [PASS] Milling empty library did not eliminate P2
   [PASS] Drawing from empty library eliminated player via CR 704.5b
+  -> Suite 6: 10 passed, 0 failed
 
-[5/6] Testing GameSerializer Full Fidelity & All 14 Table Surfaces...
+[7/10] Generic Zones, Serialization, Deck Validation & 3D World Audit...
   [PASS] GameSerializer preserved attachments, energy counters, and Monarch
+  [PASS] GameSerializer preserved StackObject items on active_stack
+  [PASS] GameSerializer double-restore does not leak orphan nodes (delta=-499)
+  [PASS] DeckLoader flags CR 903.4 Color Identity violation
   [PASS] All 14 table surfaces generated valid PBR materials
+  -> Suite 7: 5 passed, 0 failed
 
-[6/6] Running 12-Turn Multi-Mechanic 4-AI Commander Soak...
-  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1066 steps)
+[8/10] Running 12-Turn Multi-Mechanic 4-AI Commander Soak...
+  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1257 steps)
+  -> Suite 8: 1 passed, 0 failed
 
-[7/7] Emulating 3 Full Games Using Random Cached Decks (10 turns each)...
-  Found 11 cached deck(s) in deck library.
-  Game 1/3: P1=Reality Fracture Precon | P2=Welcome to Zacama's Park | P3=Thorin + Blink = Treasures | P4=You Can't Spell Slaughter Without Laughter
-  [PASS] Cached-deck Game 1 completed 10 turns cleanly (Turn 11 in 891 steps)
-  Game 2/3: P1=Reality Fracture Precon | P2=Proper Pauper Pingin' and Slingin' | P3=It's Not Stealing If It's Already Dead | P4=Tidus Upgraded AF
-  [PASS] Cached-deck Game 2 completed 10 turns cleanly (Turn 11 in 1111 steps)
-  Game 3/3: P1=Counting Counters With Lucea Kane | P2=Proper Pauper Pingin' and Slingin' | P3=Kykar's Entourage | P4=Thorin + Blink = Treasures
-  [PASS] Cached-deck Game 3 completed 10 turns cleanly (Turn 11 in 1401 steps)
-
-============================================================
-  SUMMARY: 46 PASSED, 0 FAILED
-============================================================
-
+[9/10] Emulating 3 Full Games Using Random Cached Decks (10 turns each)...
+  Found 13 cached deck(s) in deck library.
+  Game 1/3: P1=Counting Counters With Lucea Kane | P2=Kykar's Entourage | P3=Proper Pauper Pingin' and Slingin' | P4=Ashnod - Only One Mana
+ERROR: BUG: Unreferenced static string to 0: _exit_world
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _request_gizmo_for_id
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _enter_world
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: ..
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: use_dynamic_gi
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: use_in_baked_light
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: servers
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: Variant
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @warning_ignore_restore
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @warning_ignore_start
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @warning_ignore
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @export_category
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @export_range
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @export_multiline
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @export
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: @icon
+   at: unref (core/string/string_name.cpp:118)
+WARNING: A Thread object is being destroyed without its completion having been realized.
+Please call wait_to_finish() on it to ensure correct cleanup.
+   at: ~Thread (core/os/thread.cpp:116)
+ERROR: 7 RID allocations of type '23NavMeshGeometryParser2D' were leaked at exit.
+ERROR: 6 RID allocations of type '23NavMeshGeometryParser3D' were leaked at exit.
+ERROR: Pages in use exist at exit in PagedAllocator: N12VariantPools11BucketLargeE
+   at: ~PagedAllocator (./core/templates/paged_allocator.h:170)

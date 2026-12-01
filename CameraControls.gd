@@ -42,6 +42,9 @@ func _ready() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	var parent_modal: bool = get_parent() != null and get_parent().has_method("is_modal_ui_open") and bool(get_parent().is_modal_ui_open())
+	if parent_modal and is_rotating:
+		is_rotating = false
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	if event is InputEventScreenTouch:
 		var t_ev := event as InputEventScreenTouch
 		if t_ev.pressed:
@@ -129,6 +132,9 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_RIGHT): input_dir.x += 1.0
 
 	var parent_modal: bool = get_parent() != null and get_parent().has_method("is_modal_ui_open") and bool(get_parent().is_modal_ui_open())
+	if parent_modal and is_rotating:
+		is_rotating = false
+		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	if not parent_modal and not Input.get_connected_joypads().is_empty():
 		var rx: float = Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
 		var ry: float = Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)

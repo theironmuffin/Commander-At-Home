@@ -1,6 +1,12 @@
 class_name GameSerializer
 extends RefCounted
 
+static func _safe_int(v: Variant, fallback: int = 0) -> int:
+	if v is int: return int(v)
+	if v is float: return int(v)
+	if v is String and v.is_valid_int(): return v.to_int()
+	return fallback
+
 static func _serialize_card(card: Node3D, zone_name: String, zone_idx: int, engine: Node) -> Dictionary:
 	var owner_id: int = engine.get_card_owner_id(card)
 	var ctrl_id: int = engine.get_card_controller_id(card) if engine.has_method("get_card_controller_id") else owner_id
@@ -40,6 +46,12 @@ static func _serialize_card(card: Node3D, zone_name: String, zone_idx: int, engi
 		var bpt: Variant = card.get_meta("base_pt_override")
 		if bpt is Vector2i:
 			d["meta_base_pt_override"] = [bpt.x, bpt.y]
+	if card.has_meta("chosen_target"):
+		var ct: Variant = card.get_meta("chosen_target")
+		if ct is Node3D and is_instance_valid(ct):
+			d["chosen_target_uid"] = (ct as Node3D).get_instance_id()
+		elif ct is int:
+			d["chosen_target_pid"] = int(ct)
 	return d
 
 static func serialize_state(engine: Node) -> Dictionary:
@@ -87,10 +99,30 @@ static func serialize_state(engine: Node) -> Dictionary:
 				var att_c: Node3D = bl_card.attachments[a_idx]
 				if is_instance_valid(att_c):
 					cards_out.append(_serialize_card(att_c, "attachment", a_idx, engine))
+	var stack_abilities_out: Array = []
 	for i in range(engine.active_stack.size()):
 		var s_it = engine.active_stack[i]
 		if s_it is Node3D and is_instance_valid(s_it):
-			cards_out.append(_serialize_card(s_it, "stack", i, engine))
+			var sc_d := _serialize_card(s_it, "stack", i, engine)
+			sc_d["stack_index"] = i
+			cards_out.append(sc_d)
+		elif s_it != null and is_instance_valid(s_it):
+			var ab_d := {
+				"stack_index": i,
+				"name": str(s_it.get("name")),
+				"effect_text": str(s_it.get("effect_text")),
+				"controller_id": int(s_it.get("controller_id")),
+				"target_requirement": str(s_it.get("target_requirement"))
+			}
+			var src_c: Variant = s_it.get("source_card")
+			if src_c is Node3D and is_instance_valid(src_c):
+				ab_d["source_uid"] = (src_c as Node3D).get_instance_id()
+			var tgt_r: Variant = s_it.get("target_ref")
+			if tgt_r is Node3D and is_instance_valid(tgt_r):
+				ab_d["target_uid"] = (tgt_r as Node3D).get_instance_id()
+			elif tgt_r is int:
+				ab_d["target_pid"] = int(tgt_r)
+			stack_abilities_out.append(ab_d)
 
 	return {
 		"version": 1,
@@ -115,6 +147,7 @@ static func serialize_state(engine: Node) -> Dictionary:
 		"commander_damage": engine.commander_damage.duplicate(true),
 		"mana_pool": engine.mana_pool.duplicate(true),
 		"restricted_mana": engine.restricted_mana.duplicate(true),
+		"stack_abilities": stack_abilities_out,
 		"cards": cards_out
 	}
 
@@ -122,8 +155,14 @@ static func _clear_all_cards(engine: Node) -> void:
 	var to_free: Array[Node3D] = []
 	for arr in [engine.hand_cards, engine.library_stack, engine.graveyard_stack, engine.exile_stack, engine.command_zone_cards, engine.battlefield_lands, engine.battlefield_non_lands]:
 		for c in arr:
-			if c is Node3D and is_instance_valid(c) and not (c in to_free):
-				to_free.append(c)
+			if c is Node3D and is_instance_valid(c):
+				if "attachments" in c and c.attachments is Array:
+					for att_c in c.attachments:
+						if att_c is Node3D and is_instance_valid(att_c) and not (att_c in to_free):
+							to_free.append(att_c)
+					c.attachments.clear()
+				if not (c in to_free):
+					to_free.append(c)
 		arr.clear()
 	for s_item in engine.active_stack:
 		if s_item is Node3D and is_instance_valid(s_item) and not (s_item in to_free):
@@ -139,7 +178,10 @@ static func _clear_all_cards(engine: Node) -> void:
 	engine.commander_cast_counts.clear()
 	engine.commander_damage.clear()
 	for c in to_free:
-		c.queue_free()
+		if is_instance_valid(c):
+			if c.get_parent() != null:
+				c.get_parent().remove_child(c)
+			c.queue_free()
 
 static func restore_state(engine: Node, state: Dictionary) -> void:
 	if state.is_empty() or not state.has("cards"): return
@@ -159,19 +201,33 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 		engine.eliminated_players[int(k_raw)] = bool(state["eliminated_players"][k_raw])
 	for k_raw in state.get("player_display_names", {}).keys():
 		engine.player_display_names[int(k_raw)] = str(state["player_display_names"][k_raw])
+	engine.player_counters.clear()
 	for k_raw in state.get("player_counters", {}).keys():
 		engine.player_counters[int(k_raw)] = state["player_counters"][k_raw].duplicate(true)
+	engine.player_statuses.clear()
 	for k_raw in state.get("player_statuses", {}).keys():
 		engine.player_statuses[int(k_raw)] = state["player_statuses"][k_raw].duplicate(true)
+	engine.player_dungeons.clear()
 	for k_raw in state.get("player_dungeons", {}).keys():
 		engine.player_dungeons[int(k_raw)] = state["player_dungeons"][k_raw].duplicate(true)
 	for k_raw in state.get("commander_damage", {}).keys():
+		var raw_sub: Variant = state["commander_damage"][k_raw]
+		if not (raw_sub is Dictionary): continue
 		var sub_d: Dictionary = {}
-		for s_k in state["commander_damage"][k_raw].keys():
-			sub_d[int(s_k)] = int(state["commander_damage"][k_raw][s_k])
-		engine.commander_damage[int(k_raw)] = sub_d
+		for s_k in raw_sub.keys():
+			var s_val: Variant = raw_sub[s_k]
+			if s_val is Dictionary:
+				var nested_d: Dictionary = {}
+				for nk in s_val.keys():
+					nested_d[str(nk)] = _safe_int(s_val[nk], 0)
+				sub_d[_safe_int(s_k, 0)] = nested_d
+			else:
+				sub_d[_safe_int(s_k, 0)] = _safe_int(s_val, 0)
+		engine.commander_damage[_safe_int(k_raw, 0)] = sub_d
 	var uid_to_card: Dictionary = {}
 	var pending_attachments: Array = []
+	var pending_stack_targets: Array = []
+	var indexed_stack_items: Array = []
 
 	if int(state.get("local_player_id", engine.local_player_id)) == engine.local_player_id:
 		var mp: Dictionary = state.get("mana_pool", {})
@@ -265,7 +321,11 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 			"stack":
 				engine.central_stack_anchor.add_child(card)
 				if card.has_method("make_active"): card.make_active(card.card_data)
-				engine.active_stack.append(card)
+				indexed_stack_items.append({"idx": int(cd.get("stack_index", indexed_stack_items.size())), "item": card})
+				if cd.has("chosen_target_uid"):
+					pending_stack_targets.append({"card": card, "uid": int(cd["chosen_target_uid"])})
+				elif cd.has("chosen_target_pid"):
+					card.set_meta("chosen_target", int(cd["chosen_target_pid"]))
 			"battlefield_land", "battlefield_non_land", "attachment":
 				var is_land := (zone == "battlefield_land")
 				var p_anc: Node3D = engine.player_stations[ctrl_id]["lands_anchor" if is_land else "non_lands_anchor"] if engine.player_stations.has(ctrl_id) else engine
@@ -304,6 +364,31 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 		else:
 			engine.battlefield_non_lands.append(att_node)
 
+	for pst in pending_stack_targets:
+		var sc: Node3D = pst["card"]
+		var tgt_c: Node3D = uid_to_card.get(int(pst["uid"]), null) as Node3D
+		if is_instance_valid(sc) and tgt_c != null and is_instance_valid(tgt_c):
+			sc.set_meta("chosen_target", tgt_c)
+
+	for ab_d in state.get("stack_abilities", []):
+		if not (ab_d is Dictionary): continue
+		var s_obj = engine.StackObject.new()
+		s_obj.name = str(ab_d.get("name", "Ability"))
+		s_obj.effect_text = str(ab_d.get("effect_text", ""))
+		s_obj.controller_id = int(ab_d.get("controller_id", 1))
+		s_obj.target_requirement = str(ab_d.get("target_requirement", ""))
+		if ab_d.has("source_uid"):
+			s_obj.source_card = uid_to_card.get(int(ab_d["source_uid"]), null) as Node3D
+		if ab_d.has("target_uid"):
+			s_obj.target_ref = uid_to_card.get(int(ab_d["target_uid"]), null)
+		elif ab_d.has("target_pid"):
+			s_obj.target_ref = int(ab_d["target_pid"])
+		indexed_stack_items.append({"idx": int(ab_d.get("stack_index", indexed_stack_items.size())), "item": s_obj})
+
+	indexed_stack_items.sort_custom(func(a, b): return int(a["idx"]) < int(b["idx"]))
+	for isi in indexed_stack_items:
+		engine.active_stack.append(isi["item"])
+
 	engine.zone_manager.update_hand_positions(false)
 	for pid in [1, 2, 3, 4]:
 		if pid != engine.local_player_id:
@@ -312,6 +397,7 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 	engine.zone_manager.update_zone_counters()
 	engine.zone_manager.update_commander_tax_counter()
 	engine.refresh_command_info_stations()
+	engine.game_started = true
 	engine.run_state_based_actions()
 	EventBus.notify_phase(tm.current_turn_phase)
 	EventBus.notify_priority(tm.priority_player_id, tm.priority_passes_count)

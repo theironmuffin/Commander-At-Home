@@ -27,7 +27,14 @@ static var MANA_SYM_REGEX: RegEx
 static var KEYWORD_LIST: Array[String] = [
 	"flying", "first strike", "double strike", "deathtouch", "trample",
 	"vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof", "shroud", "menace", "flash",
-	"defender", "fear", "intimidate", "skulk", "prowess", "exalted", "infect", "wither", "undying", "persist", "changeling"
+	"defender", "fear", "intimidate", "skulk", "prowess", "exalted", "infect", "wither", "undying", "persist", "changeling",
+	"banding", "flanking", "decayed", "extort", "devoid", "ascend", "soulbond", "partner", "riot", "unleash",
+	"battle cry", "melee", "dethrone", "training", "mentor", "enlist", "evolve", "ravenous", "convoke", "improvise",
+	"delve", "undaunted", "conspire", "demonstrate", "living weapon", "for mirrodin!", "job select", "read ahead",
+	"compleated", "provoke", "ingest", "sunburst", "haunt", "umbra armor", "totem armor", "epic", "cipher",
+	"jump-start", "retrace", "harmonize", "gravestorm", "myriad",
+	"plainswalk", "islandwalk", "swampwalk", "mountainwalk", "forestwalk", "nonbasic landwalk", "artifact landwalk", "legendary landwalk",
+	"start your engines!", "station", "tiered"
 ]
 
 static func _static_init() -> void:
@@ -97,8 +104,13 @@ static func _ensure_regex_initialized() -> void:
 		MANA_SYM_REGEX = RegEx.new()
 		MANA_SYM_REGEX.compile("\\{([A-Z0-9/]+)\\}")
 
+static var _PARSED_ORACLE_CACHE: Dictionary = {}
+static var _PARSED_MANA_CACHE: Dictionary = {}
+
 static func parse_oracle_text(oracle_text: String) -> Dictionary:
 	_ensure_regex_initialized()
+	if _PARSED_ORACLE_CACHE.has(oracle_text):
+		return (_PARSED_ORACLE_CACHE[oracle_text] as Dictionary).duplicate(true)
 
 	var parsed_data := {
 		"keywords": [],
@@ -115,11 +127,50 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		"additional_cost": {"type": "", "target": "", "amount": 0},
 		"loyalty_abilities": [],
 		"granted_loyalty_abilities": [],
+		"granted_commander_abilities": [],
+		"granted_attachment_abilities": [],
 		"saga_chapters": [],
 		"saga_max_chapter": 0,
 		"ward_cost": "",
 		"kicker_cost": "",
+		"multikicker_cost": "",
+		"replicate_cost": "",
+		"buyback_cost": "",
+		"entwine_cost": "",
+		"escalate_cost": "",
+		"squad_cost": "",
+		"offspring_cost": "",
+		"has_bargain": false,
+		"casualty_power": 0,
+		"spree_modes": [],
 		"overload_cost": "",
+		"cleave_cost": "",
+		"evoke_cost": "",
+		"dash_cost": "",
+		"blitz_cost": "",
+		"bestow_cost": "",
+		"emerge_cost": "",
+		"surge_cost": "",
+		"spectacle_cost": "",
+		"prowl_cost": "",
+		"freerunning_cost": "",
+		"impending_count": 0,
+		"impending_cost": "",
+		"prototype_cost": "",
+		"prototype_pt": "",
+		"cumulative_upkeep_cost": "",
+		"has_rebound": false,
+		"echo_cost": "",
+		"vanishing_count": 0,
+		"has_vanishing": false,
+		"fading_count": 0,
+		"has_fading": false,
+		"has_phasing": false,
+		"kw_numbers": {},
+		"kw_costs": {},
+		"cycling_type": "",
+		"affinity_type": "",
+		"champion_type": "",
 		"protection_from": [],
 		"hexproof_from": [],
 		"crew_cost": 0,
@@ -139,7 +190,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 	if oracle_text.is_empty():
 		return parsed_data
 
-	var clean_full := REMINDER_REGEX.sub(oracle_text, "", true)
+	var clean_full := REMINDER_REGEX.sub(oracle_text, "", true).replace("“", '"').replace("”", '"')
 	var full_lower := clean_full.to_lower()
 
 	# Check Shockland pattern across sentences first ("you may pay N life. If you don't, it enters tapped.")
@@ -165,6 +216,10 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			if "two" in line_lower: m_count = 2
 			elif "three" in line_lower: m_count = 3
 			parsed_data["modal"]["count"] = m_count
+			if "choose one or more" in line_lower:
+				m_count = 99
+				parsed_data["modal"]["count"] = 99
+			parsed_data["modal"]["allow_multiple"] = "choose one or more" in line_lower
 			parsed_data["modal"]["allow_repeat"] = "same mode more than once" in line_lower
 			in_modal_block = true
 			continue
@@ -175,6 +230,61 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			continue
 		if in_modal_block and not (clean_line.begins_with("•") or clean_line.begins_with("- ")):
 			in_modal_block = false
+
+		# Background / Commander granted abilities ("Commander creatures you own have ..." / "Commander creatures you own get +X/+Y and have ...")
+		if line_lower.begins_with("commander creatures you own ") or "your commander has " in line_lower or ("commander creatures you own" in line_lower and (" have " in line_lower or " get " in line_lower)):
+			var start_i := line_lower.find("get ") if "get " in line_lower else (line_lower.find("have ") + 5 if "have " in line_lower else (line_lower.find("has ") + 4 if "has " in line_lower else 0))
+			var inner_grant := clean_line.substr(start_i).strip_edges()
+			if not inner_grant.is_empty():
+				var g_parsed := parse_oracle_text("")
+				var ig_low := inner_grant.to_lower()
+				for kw_g in KEYWORD_LIST:
+					if kw_g in ig_low and not (kw_g in g_parsed["keywords"]):
+						g_parsed["keywords"].append(kw_g)
+				g_parsed["pt_boost"] = parse_pt_modifier(inner_grant)
+				var base_pt_m := MagicRules.rx("base power and toughness (\\d+)/(\\d+)").search(ig_low)
+				if base_pt_m:
+					g_parsed["base_pt"] = Vector2i(base_pt_m.get_string(1).to_int(), base_pt_m.get_string(2).to_int())
+				# Parse every quoted ability ("Ward—Pay 3 life," and "At the beginning of your upkeep, sacrifice a creature.")
+				var q_pos := 0
+				var found_quotes := false
+				while true:
+					var qa := inner_grant.find('"', q_pos)
+					if qa == -1: break
+					var qb := inner_grant.find('"', qa + 1)
+					if qb == -1: break
+					found_quotes = true
+					var q_sub := inner_grant.substr(qa + 1, qb - qa - 1).strip_edges().trim_suffix(",")
+					if not q_sub.is_empty():
+						var qp := parse_oracle_text(q_sub)
+						for nt in qp.get("triggered_abilities", []): g_parsed["triggered_abilities"].append(nt)
+						for na in qp.get("activated_abilities", []): g_parsed["activated_abilities"].append(na)
+						for nkw in qp.get("keywords", []):
+							if not (nkw in g_parsed["keywords"]): g_parsed["keywords"].append(nkw)
+						if not str(qp.get("ward_cost", "")).is_empty():
+							g_parsed["ward_cost"] = str(qp["ward_cost"])
+					q_pos = qb + 1
+				if not found_quotes:
+					var qp_full := parse_oracle_text(inner_grant)
+					for nt in qp_full.get("triggered_abilities", []): g_parsed["triggered_abilities"].append(nt)
+					for na in qp_full.get("activated_abilities", []): g_parsed["activated_abilities"].append(na)
+					for nkw in qp_full.get("keywords", []):
+						if not (nkw in g_parsed["keywords"]): g_parsed["keywords"].append(nkw)
+					if not str(qp_full.get("ward_cost", "")).is_empty():
+						g_parsed["ward_cost"] = str(qp_full["ward_cost"])
+				parsed_data["granted_commander_abilities"].append(g_parsed)
+			continue
+
+		# Aura / Equipment granted abilities ("Enchanted creature has ..." / "Equipped creature has ...")
+		if "enchanted creature has " in line_lower or "equipped creature has " in line_lower or "enchanted permanent has " in line_lower or "equipped permanent has " in line_lower:
+			var q1_a := clean_line.find('"')
+			var q2_a := clean_line.rfind('"')
+			if q1_a != -1 and q2_a > q1_a:
+				var inner_att := clean_line.substr(q1_a + 1, q2_a - q1_a - 1).strip_edges()
+				if not inner_att.is_empty():
+					parsed_data["granted_attachment_abilities"].append(parse_oracle_text(inner_att))
+			parsed_data["static_effects"].append(clean_line)
+			continue
 
 		# Additional cost parsing (CR 601.2b / 601.2f)
 		if "as an additional cost to cast" in line_lower:
@@ -218,8 +328,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 
 		# Planeswalker Loyalty Abilities granted inline in quotes (e.g. Ichormoon Gauntlet)
 		if "planeswalkers you control have" in line_lower:
-			var gl_rx := RegEx.new()
-			gl_rx.compile('["“]\\[?([+\\-−]?(?:\\d+|X))\\]?:\\s*([^"”]+)["”]')
+			var gl_rx := MagicRules.rx('["“]\\[?([+\\-−]?(?:\\d+|X))\\]?:\\s*([^"”]+)["”]')
 			var gl_matches := gl_rx.search_all(clean_line)
 			for gm in gl_matches:
 				var gd_str := gm.get_string(1).strip_edges().replace("−", "-")
@@ -279,14 +388,41 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			parsed_data["ward_cost"] = w_part
 			if not ("ward" in parsed_data["keywords"]):
 				parsed_data["keywords"].append("ward")
-		var kick_rx := RegEx.new()
-		kick_rx.compile("^kicker\\s+((?:\\{[^\\}]+\\})+)")
-		var km := kick_rx.search(line_lower)
-		if km: parsed_data["kicker_cost"] = km.get_string(1).to_upper()
-		var ov_rx := RegEx.new()
-		ov_rx.compile("^overload\\s+((?:\\{[^\\}]+\\})+)")
-		var om := ov_rx.search(line_lower)
-		if om: parsed_data["overload_cost"] = om.get_string(1).to_upper()
+		for kw_pair in [
+			["kicker", "kicker_cost"], ["multikicker", "multikicker_cost"],
+			["replicate", "replicate_cost"], ["buyback", "buyback_cost"],
+			["entwine", "entwine_cost"], ["escalate", "escalate_cost"],
+			["squad", "squad_cost"], ["offspring", "offspring_cost"],
+			["overload", "overload_cost"], ["cleave", "cleave_cost"],
+			["evoke", "evoke_cost"], ["dash", "dash_cost"], ["blitz", "blitz_cost"],
+			["bestow", "bestow_cost"], ["surge", "surge_cost"], ["spectacle", "spectacle_cost"],
+			["prowl", "prowl_cost"], ["freerunning", "freerunning_cost"]
+		]:
+			var kw_rx := MagicRules.rx("^" + kw_pair[0] + "\\s+((?:\\{[^\\}]+\\})+)")
+			var kwm := kw_rx.search(line_lower)
+			if kwm: parsed_data[kw_pair[1]] = kwm.get_string(1).to_upper()
+		var em_rx := MagicRules.rx("^emerge(?:\\s+from\\s+[a-z]+)?\\s+((?:\\{[^\\}]+\\})+)")
+		var emm := em_rx.search(line_lower)
+		if emm: parsed_data["emerge_cost"] = emm.get_string(1).to_upper()
+		var imp_rx := MagicRules.rx("^impending\\s+(\\d+)\\s*[—\\-]\\s*((?:\\{[^\\}]+\\})+)")
+		var impm := imp_rx.search(line_lower)
+		if impm:
+			parsed_data["impending_count"] = impm.get_string(1).to_int()
+			parsed_data["impending_cost"] = impm.get_string(2).to_upper()
+		var proto_rx := MagicRules.rx("^prototype\\s+((?:\\{[^\\}]+\\})+)\\s*[—\\-]\\s*(\\d+/\\d+)")
+		var protom := proto_rx.search(line_lower)
+		if protom:
+			parsed_data["prototype_cost"] = protom.get_string(1).to_upper()
+			parsed_data["prototype_pt"] = protom.get_string(2)
+		if line_lower == "bargain" or line_lower.begins_with("bargain ("):
+			parsed_data["has_bargain"] = true
+		var cas_rx := MagicRules.rx("^casualty\\s+(\\d+)")
+		var casm := cas_rx.search(line_lower)
+		if casm: parsed_data["casualty_power"] = casm.get_string(1).to_int()
+		var spree_rx := MagicRules.rx("^\\+\\s*((?:\\{[^\\}]+\\})+)\\s*[—\\-]\\s*(.+)$")
+		var spm_mode := spree_rx.search(clean_line)
+		if spm_mode:
+			parsed_data["spree_modes"].append({"cost": spm_mode.get_string(1).to_upper(), "effect_raw": spm_mode.get_string(2).strip_edges()})
 		var cm := CREW_REGEX.search(clean_line)
 		if cm: parsed_data["crew_cost"] = cm.get_string(1).to_int()
 
@@ -307,18 +443,15 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		if line_lower.begins_with("companion —") or line_lower.begins_with("companion -"):
 			parsed_data["companion_text"] = clean_line
 
-		var foretell_rx := RegEx.new()
-		foretell_rx.compile("^Foretell\\s+((?:\\{[^\\}]+\\})+)")
+		var foretell_rx := MagicRules.rx("^Foretell\\s+((?:\\{[^\\}]+\\})+)")
 		var fm := foretell_rx.search(clean_line)
 		if fm: parsed_data["foretell_cost"] = fm.get_string(1)
 
-		var disc_rx := RegEx.new()
-		disc_rx.compile("(?i)discover\\s+(\\d+)")
+		var disc_rx := MagicRules.rx("(?i)discover\\s+(\\d+)")
 		var dm := disc_rx.search(clean_line)
 		if dm: parsed_data["discover_n"] = dm.get_string(1).to_int()
 
-		var hf_rx := RegEx.new()
-		hf_rx.compile("(?i)hexproof from ([a-zA-Z]+)")
+		var hf_rx := MagicRules.rx("(?i)hexproof from ([a-zA-Z]+)")
 		for hfm in hf_rx.search_all(clean_line):
 			var h_val := hfm.get_string(1).strip_edges().to_lower()
 			if not h_val.is_empty() and not (h_val in parsed_data["hexproof_from"]):
@@ -326,6 +459,62 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 
 		if line_lower == "storm" or "storm" in line_lower.split(","):
 			parsed_data["has_storm"] = true
+		var cu_rx := MagicRules.rx("^cumulative upkeep\\s+((?:\\{[^\\}]+\\})+)")
+		var cum := cu_rx.search(line_lower)
+		if cum: parsed_data["cumulative_upkeep_cost"] = cum.get_string(1).to_upper()
+		var echo_rx := MagicRules.rx("^echo\\s+((?:\\{[^\\}]+\\})+)")
+		var echm := echo_rx.search(line_lower)
+		if echm: parsed_data["echo_cost"] = echm.get_string(1).to_upper()
+		var van_rx := MagicRules.rx("^vanishing(?:\\s+(\\d+))?(?:\\s|\\(|$)")
+		var vanm := van_rx.search(line_lower)
+		if vanm:
+			parsed_data["has_vanishing"] = true
+			if not vanm.get_string(1).is_empty(): parsed_data["vanishing_count"] = vanm.get_string(1).to_int()
+		var fad_rx := MagicRules.rx("^fading(?:\\s+(\\d+))?(?:\\s|\\(|$)")
+		var fadm := fad_rx.search(line_lower)
+		if fadm:
+			parsed_data["has_fading"] = true
+			if not fadm.get_string(1).is_empty(): parsed_data["fading_count"] = fadm.get_string(1).to_int()
+		if line_lower == "rebound" or line_lower.begins_with("rebound ("):
+			parsed_data["has_rebound"] = true
+		if line_lower == "phasing" or line_lower.begins_with("phasing ("):
+			parsed_data["has_phasing"] = true
+		# CR 702 Parameterized Numeric Keywords
+		for num_kw in [
+			"rampage", "bushido", "afflict", "bloodthirst", "renown", "poisonous", "toxic",
+			"absorb", "modular", "graft", "devour", "tribute", "fabricate", "backup", "frenzy",
+			"mobilize", "afterlife", "soulshift", "annihilator", "dredge", "ripple", "hideaway",
+			"adapt", "monstrosity", "firebending"
+		]:
+			var n_rx := MagicRules.rx("\\b" + num_kw + "\\s+(\\d+)")
+			var nm_k := n_rx.search(line_lower)
+			if nm_k:
+				parsed_data["kw_numbers"][num_kw] = nm_k.get_string(1).to_int()
+				if not (num_kw in parsed_data["keywords"]): parsed_data["keywords"].append(num_kw)
+		# CR 702 Parameterized Cost Keywords
+		for cost_kw in [
+			"cycling", "transmute", "outlast", "scavenge", "embalm", "eternalize", "encore",
+			"disturb", "ninjutsu", "reconfigure", "fortify", "morph", "disguise", "megamorph",
+			"miracle", "recover", "splice", "sneak", "warp", "mayhem", "web-slinging", "harmonize"
+		]:
+			var c_rx := MagicRules.rx("^(?:[a-z\\s]*?)?" + cost_kw + "(?:\\s+onto[^\\{]+)?[\\s—\\-]+((?:\\{[^\\}]+\\})+)")
+			var cm_k := c_rx.search(line_lower)
+			if cm_k:
+				parsed_data["kw_costs"][cost_kw] = cm_k.get_string(1).to_upper()
+				if cost_kw == "cycling" and line_lower.find("cycling") > 0:
+					parsed_data["cycling_type"] = line_lower.substr(0, line_lower.find("cycling")).strip_edges()
+				if not (cost_kw in parsed_data["keywords"]): parsed_data["keywords"].append(cost_kw)
+		var reinf_rx := MagicRules.rx("^reinforce\\s+(\\d+)[\\s—\\-]+((?:\\{[^\\}]+\\})+)")
+		var rfm := reinf_rx.search(line_lower)
+		if rfm:
+			parsed_data["kw_numbers"]["reinforce"] = rfm.get_string(1).to_int()
+			parsed_data["kw_costs"]["reinforce"] = rfm.get_string(2).to_upper()
+		var aff_rx := MagicRules.rx("affinity for ([a-z\\s]+?)(?:$|\\(|,|\\.)")
+		var affm := aff_rx.search(line_lower)
+		if affm: parsed_data["affinity_type"] = affm.get_string(1).strip_edges()
+		var chp_rx := MagicRules.rx("^champion (?:a |an )?([a-z\\s]+?)(?:$|\\(|,|\\.)")
+		var chpm := chp_rx.search(line_lower)
+		if chpm: parsed_data["champion_type"] = chpm.get_string(1).strip_edges()
 		if line_lower == "split second":
 			parsed_data["has_split_second"] = true
 		if line_lower == "cascade":
@@ -372,6 +561,8 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			})
 			continue
 
+
+
 		# 4. Activated Ability check ("Cost: Effect")
 		var act_match := ACTIVATED_REGEX.search(clean_line)
 		if act_match:
@@ -402,6 +593,9 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		# 6. Fallback: Static / Continuous ability
 		parsed_data["static_effects"].append(clean_line)
 
+	if _PARSED_ORACLE_CACHE.size() > 2048:
+		_PARSED_ORACLE_CACHE.clear()
+	_PARSED_ORACLE_CACHE[oracle_text] = parsed_data.duplicate(true)
 	return parsed_data
 
 static func extract_target_requirement(text: String) -> String:
@@ -410,18 +604,30 @@ static func extract_target_requirement(text: String) -> String:
 	var lower := clean.to_lower()
 	var idx := lower.find("target ")
 	if idx == -1:
+		if "earthbend " in lower:
+			return "land you control"
 		return ""
 	var sub := lower.substr(idx + 7).strip_edges()
-	for stop_word in [".", ",", " until ", " gets ", " gains ", " deals ", " and ", " to ", " with "]:
+	for stop_word in [".", " until ", " gets ", " gains ", " deals ", " and ", " to ", " with "]:
+		if stop_word == " with " and ("graveyard" in sub or "exile" in sub):
+			continue
 		var s_idx := sub.find(stop_word)
 		if s_idx != -1:
 			sub = sub.substr(0, s_idx).strip_edges()
+	var c_idx := sub.find(",")
+	if c_idx != -1:
+		var after_c := sub.substr(c_idx + 1).strip_edges()
+		var is_type_list := after_c.begins_with("or ") or after_c.begins_with("instant") or after_c.begins_with("sorcery") or after_c.begins_with("artifact") or after_c.begins_with("enchantment") or after_c.begins_with("creature") or after_c.begins_with("planeswalker") or after_c.begins_with("land")
+		if not is_type_list:
+			sub = sub.substr(0, c_idx).strip_edges()
 	return sub
 
 static func count_required_targets(text: String) -> int:
 	_ensure_regex_initialized()
 	var clean := REMINDER_REGEX.sub(text, "", true).to_lower()
 	if not ("target " in clean):
+		if "earthbend " in clean:
+			return 1
 		return 0
 	if "up to " in clean or "any number of target" in clean:
 		var idx_up := clean.find("up to ")
@@ -482,8 +688,7 @@ static func count_x_in_mana_cost(mana_cost: String) -> int:
 	return count
 
 static func substitute_x_in_text(text: String, x_val: int) -> String:
-	var rx := RegEx.new()
-	rx.compile("(?<![A-Za-z0-9])([+-]?)X(?![A-Za-z0-9])")
+	var rx := MagicRules.rx("(?<![A-Za-z0-9])([+-]?)X(?![A-Za-z0-9])")
 	var x_str := str(x_val)
 	var res := text
 	var matches := rx.search_all(res)
@@ -536,6 +741,13 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 
 	var chosen_type: String = str(card_node.get_meta("chosen_creature_type")) if (card_node != null and is_instance_valid(card_node) and card_node.has_meta("chosen_creature_type")) else ""
 	var chosen_color: String = str(card_node.get_meta("chosen_color")) if (card_node != null and is_instance_valid(card_node) and card_node.has_meta("chosen_color")) else ""
+	var mana_cache_key := "%s|%s|%s|%s" % [tl, oracle, chosen_type, chosen_color]
+	if _PARSED_MANA_CACHE.has(mana_cache_key):
+		var cached_m: Array = _PARSED_MANA_CACHE[mana_cache_key]
+		var copy_m: Array[Dictionary] = []
+		for item in cached_m:
+			copy_m.append((item as Dictionary).duplicate(true))
+		return copy_m
 
 	var seen_keys := {}
 	var basic_map := {"plains": "W", "island": "U", "swamp": "B", "mountain": "R", "forest": "G"}
@@ -726,4 +938,41 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 				"restriction": "",
 				"restriction_text": ""
 			})
+	if _PARSED_MANA_CACHE.size() > 2048:
+		_PARSED_MANA_CACHE.clear()
+	var to_store: Array = []
+	for item in out:
+		to_store.append(item.duplicate(true))
+	_PARSED_MANA_CACHE[mana_cache_key] = to_store
 	return out
+
+static func combine_mana_costs(cost_a: String, cost_b: String) -> String:
+	var gen := 0
+	var syms := ""
+	var rx := MagicRules.rx("\\{([^\\}]+)\\}")
+	for c_str in [cost_a, cost_b]:
+		for m in rx.search_all(c_str):
+			var s := m.get_string(1).to_upper()
+			if s.is_valid_int():
+				gen += s.to_int()
+			else:
+				syms += "{%s}" % s
+	return (("{%d}" % gen) if gen > 0 else "") + syms
+
+static func multiply_mana_cost(cost: String, times: int) -> String:
+	if times <= 0 or cost.is_empty(): return ""
+	var out := ""
+	for _i in range(times):
+		out = combine_mana_costs(out, cost)
+	return out
+
+static func apply_overload_text(oracle_text: String) -> String:
+	var rx := MagicRules.rx("(?i)\\btarget\\b")
+	return rx.sub(oracle_text, "each", true)
+
+static func apply_cleave_text(oracle_text: String) -> String:
+	var rx := MagicRules.rx("\\[[^\\]]*\\]")
+	var cleaned := rx.sub(oracle_text, "", true)
+	while "  " in cleaned:
+		cleaned = cleaned.replace("  ", " ")
+	return cleaned.strip_edges()

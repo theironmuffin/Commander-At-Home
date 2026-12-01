@@ -38,7 +38,7 @@ func untap_single_card(card_node: Node3D) -> void:
 
 func untap_all(target_player_id: int = 1) -> void:
 	for card in engine.battlefield_lands + engine.battlefield_non_lands:
-		if is_instance_valid(card) and engine.get_card_owner_id(card) == target_player_id:
+		if is_instance_valid(card) and not (card.has_meta("phased_out") and bool(card.get_meta("phased_out"))) and engine.get_card_owner_id(card) == target_player_id:
 			card.has_summoning_sickness = false
 			if card.is_tapped and card.has_method("get_named_counter") and card.get_named_counter("stun") > 0:
 				card.modify_named_counter("stun", -1)
@@ -58,8 +58,9 @@ func shuffle_library() -> void:
 	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	for i in range(engine.library_stack.size()):
 		var c: Node3D = engine.library_stack[i]
-		tween.tween_property(c, "position", Vector3(0.0, i * engine.card_thickness, 0.0), 0.35)
-		tween.tween_property(c, "quaternion", Quaternion.IDENTITY, 0.35)
+		var lj := _get_card_jitter(c)
+		tween.tween_property(c, "position", Vector3(float(lj["dx"]) * 0.6, i * engine.card_thickness, float(lj["dz"]) * 0.6), 0.35)
+		tween.tween_property(c, "quaternion", Quaternion(Vector3.UP, float(lj["dyaw"]) * 0.9), 0.35)
 
 func draw_card() -> void:
 	if engine.library_stack.is_empty():
@@ -129,7 +130,7 @@ func update_opponent_hand_positions(pid: int, animated: bool = false) -> void:
 	var opp_hand: Array = engine.player_hands.get(pid, [])
 	var hand_size: int = opp_hand.size()
 	if animated and hand_size == 0: return
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT) if animated else null
+
 	var total_width := minf(max(0, hand_size - 1) * engine.card_spacing_x, engine.max_hand_width)
 	var current_spacing: float = total_width / float(max(1, hand_size - 1)) if hand_size > 1 else engine.card_spacing_x
 	var start_x := -total_width / 2.0
@@ -143,17 +144,17 @@ func update_opponent_hand_positions(pid: int, animated: bool = false) -> void:
 				card_instance.remove_meta("arc_draw_anim")
 				_tween_bezier_arc(card_instance, target_pos, target_rot, 0.48, 0.36)
 			else:
-				tween.tween_property(card_instance, "position", target_pos, 0.35)
-				tween.tween_property(card_instance, "rotation", target_rot, 0.35)
+				_start_card_tween(card_instance, target_pos, target_rot, 0.35)
 		else:
+			_kill_card_tweens(card_instance)
 			card_instance.position = target_pos
 			card_instance.rotation = target_rot
+
 
 func update_hand_positions(animated: bool = false) -> void:
 	var hand_size: int = engine.hand_cards.size()
 	if animated and hand_size == 0: return
 
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT) if animated else null
 	var total_width := minf(max(0, hand_size - 1) * engine.card_spacing_x, engine.max_hand_width)
 	var current_spacing: float = total_width / float(max(1, hand_size - 1)) if hand_size > 1 else engine.card_spacing_x
 	var start_x := -total_width / 2.0
@@ -164,15 +165,14 @@ func update_hand_positions(animated: bool = false) -> void:
 		var target_rot := Vector3(deg_to_rad(80.0), 0.0, 0.0)
 
 		if animated:
-			tween.tween_property(card_instance, "position", target_pos, 0.35)
-			tween.tween_property(card_instance, "rotation", target_rot, 0.35)
+			_start_card_tween(card_instance, target_pos, target_rot, 0.35)
 		else:
+			_kill_card_tweens(card_instance)
 			card_instance.position = target_pos
 			card_instance.rotation = target_rot
 
 func update_battlefield_positions(animated: bool = false) -> void:
 	if animated and engine.battlefield_lands.is_empty() and engine.battlefield_non_lands.is_empty(): return
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT) if animated else null
 
 	# Arrange all 4 seats in their respective station anchors so every player sees every board in its true seat
 	for pid in [1, 2, 3, 4]:
@@ -197,25 +197,52 @@ func update_battlefield_positions(animated: bool = false) -> void:
 					c.global_transform = gt_n
 				opp_non_lands.append(c)
 		if not opp_lands.is_empty() and lands_anc:
-			_arrange_cards_in_row(opp_lands, engine.battlefield_lands_spacing_x, 0.0, 0.0, animated, tween, lands_anc)
+			_arrange_cards_in_row(opp_lands, engine.battlefield_lands_spacing_x, 0.0, 0.0, animated, null, lands_anc)
 		if not opp_non_lands.is_empty() and non_lands_anc:
-			_arrange_cards_in_row(opp_non_lands, engine.battlefield_non_lands_spacing_x, 0.0, 0.0, animated, tween, non_lands_anc)
+			_arrange_cards_in_row(opp_non_lands, engine.battlefield_non_lands_spacing_x, 0.0, 0.0, animated, null, non_lands_anc)
 
 func _get_card_jitter(card: Node3D) -> Dictionary:
+	if engine and "organic_card_jitter" in engine and not bool(engine.organic_card_jitter):
+		return {"dx": 0.0, "dz": 0.0, "dyaw": 0.0}
 	if not is_instance_valid(card):
 		return {"dx": 0.0, "dz": 0.0, "dyaw": 0.0}
 	if card.has_meta("board_jitter"):
 		var cached = card.get_meta("board_jitter")
 		if cached is Dictionary: return cached
 	var jit := {
-		"dx": randf_range(-0.022, 0.022),
-		"dz": randf_range(-0.022, 0.022),
-		"dyaw": deg_to_rad(randf_range(-2.2, 2.2))
+		"dx": randf_range(-0.011, 0.011),
+		"dz": randf_range(-0.011, 0.011),
+		"dyaw": deg_to_rad(randf_range(-1.1, 1.1))
 	}
 	card.set_meta("board_jitter", jit)
 	return jit
 
-func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z_pos: float, animated: bool, tween: Tween, parent_anchor: Node3D = null) -> void:
+func reposition_all_piles() -> void:
+	for pid in [1, 2, 3, 4]:
+		var lib: Array = engine.library_stack if pid == engine.local_player_id else engine.player_libraries.get(pid, [])
+		for i in range(lib.size()):
+			var c: Node3D = lib[i]
+			if not is_instance_valid(c): continue
+			var j := _get_card_jitter(c)
+			_start_card_tween(c, Vector3(float(j["dx"]) * 0.6, i * engine.card_thickness, float(j["dz"]) * 0.6), Vector3(0.0, float(j["dyaw"]) * 0.9, 0.0), 0.25)
+		var gy: Array = engine.graveyard_stack if pid == engine.local_player_id else engine.player_graveyards.get(pid, [])
+		for i in range(gy.size()):
+			var c: Node3D = gy[i]
+			if not is_instance_valid(c): continue
+			var j := _get_card_jitter(c)
+			var fan_idx: int = i % 8
+			var depth_y: float = float(mini(i, 24)) * 0.0055
+			_start_card_tween(c, Vector3(fan_idx * 0.012 + float(j["dx"]) * 0.7, depth_y, fan_idx * 0.014 + float(j["dz"]) * 0.7), Vector3(0.0, float(j["dyaw"]) * 1.1, 0.0), 0.25)
+		var ex: Array = engine.exile_stack if pid == engine.local_player_id else engine.player_exile.get(pid, [])
+		for i in range(ex.size()):
+			var c: Node3D = ex[i]
+			if not is_instance_valid(c): continue
+			var j := _get_card_jitter(c)
+			var fan_idx: int = i % 8
+			var depth_y: float = float(mini(i, 24)) * 0.0055
+			_start_card_tween(c, Vector3(fan_idx * 0.012 + float(j["dx"]) * 0.7, depth_y, fan_idx * 0.014 + float(j["dz"]) * 0.7), Vector3(0.0, float(j["dyaw"]) * 1.1, 0.0), 0.25)
+
+func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z_pos: float, animated: bool, _tween: Tween, parent_anchor: Node3D = null) -> void:
 	# Group same-named cards (separated by tapped state) into stacks of up to max_stack_group_size (5)
 	var max_per_stack: int = max(1, engine.max_stack_group_size)
 	var stacks: Array[Array] = []
@@ -268,9 +295,9 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 			var target_pos := Vector3(base_x + float(jit["dx"]), y_pos, z_pos + float(jit["dz"])) + cascade_offset + atk_offset
 			var target_rot := Vector3(0.0, (deg_to_rad(-90.0) if card.is_tapped else 0.0) + float(jit["dyaw"]), 0.0)
 			if animated:
-				tween.tween_property(card, "position", target_pos, 0.35)
-				tween.tween_property(card, "rotation", target_rot, 0.35)
+				_start_card_tween(card, target_pos, target_rot, 0.35)
 			else:
+				_kill_card_tweens(card)
 				card.position = target_pos
 				card.rotation = target_rot
 			if "attachments" in card and not card.attachments.is_empty():
@@ -284,14 +311,19 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 					att.is_tapped = false
 					var att_pos := target_pos + Vector3(-0.08 * float(a_idx + 1), -0.004 * float(a_idx + 1), -0.14 * float(a_idx + 1))
 					var att_rot := Vector3.ZERO
-					if animated and tween:
-						tween.tween_property(att, "position", att_pos, 0.35)
-						tween.tween_property(att, "rotation", att_rot, 0.35)
+					if animated:
+						_start_card_tween(att, att_pos, att_rot, 0.35)
 					else:
+						_kill_card_tweens(att)
 						att.position = att_pos
 						att.rotation = att_rot
 
+var _next_timestamp_seq: int = 1
+
 func remove_from_battlefield(card_node: Node3D) -> void:
+	var was_on_bf_rem: bool = card_node != null and is_instance_valid(card_node) and bool(card_node.get("is_on_battlefield"))
+	if was_on_bf_rem:
+		RulesReplacementAndStatic.snapshot_lki(card_node, engine)
 	engine.battlefield_lands.erase(card_node)
 	engine.battlefield_non_lands.erase(card_node)
 	if card_node and is_instance_valid(card_node) and card_node.has_meta("ltb_return_cards"):
@@ -307,6 +339,17 @@ func remove_from_battlefield(card_node: Node3D) -> void:
 	if card_node.has_meta("control_override_player_id"): card_node.remove_meta("control_override_player_id")
 	if "layer_controller_id" in card_node: card_node.layer_controller_id = 0
 	if card_node.has_method("clear_counters"): card_node.clear_counters()
+	if "is_attacking" in card_node: card_node.is_attacking = false
+	if "attacking_target_player_id" in card_node: card_node.attacking_target_player_id = 0
+	if "is_blocking" in card_node: card_node.is_blocking = false
+	if "blocking_target_creature" in card_node: card_node.blocking_target_creature = null
+	if "marked_damage" in card_node: card_node.marked_damage = 0
+	if "has_deathtouch_damage" in card_node: card_node.has_deathtouch_damage = false
+	if "temp_power_modifier" in card_node: card_node.temp_power_modifier = 0
+	if "temp_toughness_modifier" in card_node: card_node.temp_toughness_modifier = 0
+	if card_node.has_method("set_combat_status"): card_node.set_combat_status("")
+	if was_on_bf_rem and engine and engine.has_method("check_and_queue_triggers"):
+		engine.check_and_queue_triggers("LEAVES", card_node)
 	update_battlefield_positions(true)
 	engine.run_state_based_actions()
 
@@ -397,11 +440,9 @@ func move_to_bottom_library(card_node: Node3D) -> void:
 	card_node.reparent(lib_anc, true)
 	card_node.global_transform = global_trans
 
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	for i in range(lib_list.size()):
 		var c: Node3D = lib_list[i]
-		tween.tween_property(c, "position", Vector3(0.0, i * engine.card_thickness, 0.0), 0.35)
-		tween.tween_property(c, "quaternion", Quaternion.IDENTITY, 0.35)
+		_start_card_tween(c, Vector3(0.0, i * engine.card_thickness, 0.0), Vector3.ZERO, 0.35)
 	update_zone_counters()
 
 func move_to_command_zone(card_node: Node3D) -> void:
@@ -423,9 +464,7 @@ func move_to_command_zone(card_node: Node3D) -> void:
 	card_node.global_transform = global_trans
 
 	var idx: int = cmd_list.find(card_node)
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tween.tween_property(card_node, "position", Vector3(idx * 0.7, 0.0, 0.0), 0.35)
-	tween.tween_property(card_node, "quaternion", Quaternion.IDENTITY, 0.35)
+	_start_card_tween(card_node, Vector3(idx * 0.7, 0.0, 0.0), Vector3.ZERO, 0.35)
 
 	update_zone_counters(); update_commander_tax_counter()
 	EventBus.notify_stack(engine.active_stack.size())
@@ -457,9 +496,7 @@ func move_to_stack(card_node: Node3D) -> void:
 	var target_pos := Vector3(idx * 0.2, idx * 0.03, idx * 0.2)
 	var target_rot := Vector3(0, deg_to_rad(idx * 5.0), 0)
 
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tween.tween_property(card_node, "position", target_pos, 0.35)
-	tween.tween_property(card_node, "rotation", target_rot, 0.35)
+	_start_card_tween(card_node, target_pos, target_rot, 0.35)
 
 	update_zone_counters()
 	EventBus.notify_stack(engine.active_stack.size())
@@ -495,21 +532,47 @@ func _check_commander_redirect(card_node: Node3D, dest_name: String, leave_fn: C
 	return false
 
 func move_to_graveyard(card_node: Node3D) -> void:
-	if card_node and is_instance_valid(card_node):
-		var c_owner: int = engine.get_card_owner_id(card_node)
-		for p in engine.battlefield_lands + engine.battlefield_non_lands:
-			if not is_instance_valid(p) or p == card_node: continue
-			var p_ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
-			if ("would be put into a graveyard" in p_ol or "would be put into an opponent's graveyard" in p_ol or "would die" in p_ol) and "exile it instead" in p_ol:
-				var p_ctrl: int = engine.get_card_controller_id(p)
-				if "opponent's graveyard" in p_ol and c_owner == p_ctrl: continue
-				move_to_exile(card_node)
+	if card_node and is_instance_valid(card_node) and RulesReplacementAndStatic.should_exile_instead_of_graveyard(card_node, engine):
+		move_to_exile(card_node)
+		return
+	if card_node and is_instance_valid(card_node) and card_node.is_on_battlefield and "attachments" in card_node:
+		for att_c in card_node.attachments.duplicate():
+			if is_instance_valid(att_c) and att_c.has_method("has_keyword") and (bool(att_c.has_keyword("umbra armor")) or bool(att_c.has_keyword("totem armor"))):
+				if "marked_damage" in card_node: card_node.marked_damage = 0
+				detach_card(att_c)
+				move_to_graveyard(att_c)
 				return
 	if card_node and is_instance_valid(card_node) and card_node.is_on_battlefield and card_node.has_method("get_named_counter") and card_node.get_named_counter("finality") > 0:
 		move_to_exile(card_node)
 		return
-	var was_bf_creature: bool = card_node != null and is_instance_valid(card_node) and card_node.is_on_battlefield and MagicRules.is_creature(card_node.card_data, 0, card_node)
+	var was_bf_any: bool = card_node != null and is_instance_valid(card_node) and card_node.is_on_battlefield
+	var was_bf_creature: bool = was_bf_any and MagicRules.is_creature(card_node.card_data, 0, card_node)
+	if was_bf_creature and card_node.has_meta("blitz_draw_on_death") and bool(card_node.get_meta("blitz_draw_on_death")):
+		card_node.remove_meta("blitz_draw_on_death")
+		var b_ctrl: int = engine.get_card_controller_id(card_node)
+		if b_ctrl == engine.local_player_id: engine.draw_card()
+		else: engine._draw_opponent_card(b_ctrl)
 	var pre_ctr: int = int(card_node.get("counter_amount")) if (card_node and "counter_amount" in card_node) else 0
+	if was_bf_creature and "parsed_abilities" in card_node:
+		var pa_gy: Dictionary = card_node.parsed_abilities
+		var kw_n_gy: Dictionary = pa_gy.get("kw_numbers", {})
+		var gy_ctrl: int = engine.get_card_controller_id(card_node)
+		var aft_n: int = int(kw_n_gy.get("afterlife", 0))
+		if aft_n > 0 and engine.has_method("_spawn_new_token"):
+			engine._spawn_new_token({"name": "Spirit", "type_line": "Token Creature — Spirit", "power": "1", "toughness": "1", "colors": ["W", "B"], "oracle_text": "Flying"}, aft_n, gy_ctrl)
+		var mod_n: int = int(kw_n_gy.get("modular", 0))
+		if mod_n > 0 and pre_ctr > 0:
+			for p in engine.battlefield_non_lands:
+				if is_instance_valid(p) and p != card_node and engine.get_card_controller_id(p) == gy_ctrl and "artifact" in MagicRules.get_card_type_line(p.card_data).to_lower() and MagicRules.is_creature(p.card_data, 0, p):
+					if p.has_method("modify_counters"): p.modify_counters(pre_ctr)
+					break
+		var ss_n: int = int(kw_n_gy.get("soulshift", 0))
+		if ss_n > 0:
+			var gy_pool: Array = engine.graveyard_stack if gy_ctrl == engine.local_player_id else engine.player_graveyards.get(gy_ctrl, [])
+			for gc in gy_pool:
+				if is_instance_valid(gc) and "spirit" in MagicRules.get_card_type_line(gc.card_data).to_lower() and int(float(gc.card_data.get("cmc", 0.0))) <= ss_n:
+					move_to_hand(gc)
+					break
 	var pre_ol: String = str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "")).to_lower() if card_node else ""
 	if _destroy_if_token(card_node): return
 	if _check_commander_redirect(card_node, "Graveyard", func(c): move_to_graveyard(c)): return
@@ -519,6 +582,11 @@ func move_to_graveyard(card_node: Node3D) -> void:
 	if card_node.collision_shape: card_node.collision_shape.disabled = false
 
 	if card_node.has_method("make_active"): card_node.make_active(card_node.card_data)
+	if was_bf_any and card_node.has_meta("earthbent") and bool(card_node.get_meta("earthbent")) and not bool(card_node.get("is_token")):
+		var eb_owner: int = int(card_node.get_meta("earthbent_owner_id")) if card_node.has_meta("earthbent_owner_id") else engine.get_card_owner_id(card_node)
+		_clear_earthbend_state(card_node)
+		move_to_battlefield_from_zone(card_node, eb_owner, true)
+		return
 	if was_bf_creature and not bool(card_node.get("is_token")):
 		var has_undying: bool = (card_node.has_method("has_keyword") and bool(card_node.has_keyword("undying"))) or ("undying" in pre_ol)
 		var has_persist: bool = (card_node.has_method("has_keyword") and bool(card_node.has_keyword("persist"))) or ("persist" in pre_ol)
@@ -542,8 +610,16 @@ func move_to_graveyard(card_node: Node3D) -> void:
 	if card_node.has_method("refresh_visual_status"): card_node.refresh_visual_status()
 	update_zone_counters()
 
+func _clear_earthbend_state(card_node: Node3D) -> void:
+	if card_node.has_meta("earthbent"): card_node.remove_meta("earthbent")
+	if card_node.has_meta("earthbent_owner_id"): card_node.remove_meta("earthbent_owner_id")
+	if card_node.has_meta("base_pt_override"): card_node.remove_meta("base_pt_override")
+	if card_node.has_meta("perm_granted_keywords"): card_node.remove_meta("perm_granted_keywords")
+	if "type_overrides" in card_node: card_node.type_overrides.erase("Creature")
+
 func move_to_exile(card_node: Node3D) -> void:
 	EventBus.play_sfx("exile")
+	var was_bf_ex: bool = card_node != null and is_instance_valid(card_node) and card_node.is_on_battlefield
 	if _destroy_if_token(card_node): return
 	if _check_commander_redirect(card_node, "Exile", func(c): move_to_exile(c)): return
 	remove_from_battlefield(card_node)
@@ -553,6 +629,11 @@ func move_to_exile(card_node: Node3D) -> void:
 	if card_node.collision_shape: card_node.collision_shape.disabled = false
 
 	if card_node.has_method("make_active"): card_node.make_active(card_node.card_data)
+	if was_bf_ex and card_node.has_meta("earthbent") and bool(card_node.get_meta("earthbent")) and not bool(card_node.get("is_token")):
+		var eb_owner_ex: int = int(card_node.get_meta("earthbent_owner_id")) if card_node.has_meta("earthbent_owner_id") else engine.get_card_owner_id(card_node)
+		_clear_earthbend_state(card_node)
+		move_to_battlefield_from_zone(card_node, eb_owner_ex, true)
+		return
 	var owner_id: int = engine.get_card_owner_id(card_node)
 	if owner_id == engine.local_player_id:
 		engine.exile_stack.append(card_node)
@@ -565,22 +646,44 @@ func move_to_exile(card_node: Node3D) -> void:
 	if card_node.has_method("refresh_visual_status"): card_node.refresh_visual_status()
 	update_zone_counters()
 
+func _kill_card_tweens(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	for meta_k in ["_zone_tween", "_attach_tween"]:
+		if card_node.has_meta(meta_k):
+			var old_tw: Variant = card_node.get_meta(meta_k)
+			if old_tw is Tween and (old_tw as Tween).is_valid():
+				(old_tw as Tween).kill()
+			card_node.remove_meta(meta_k)
+
+func _start_card_tween(card_node: Node3D, target_pos: Vector3, target_rot: Vector3, duration: float = 0.35) -> void:
+	if not is_instance_valid(card_node) or not is_instance_valid(engine): return
+	_kill_card_tweens(card_node)
+	var tw := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_property(card_node, "position", target_pos, duration)
+	tw.tween_property(card_node, "rotation", target_rot, duration)
+	card_node.set_meta("_zone_tween", tw)
+
 func _tween_bezier_arc(card_node: Node3D, target_pos: Vector3, target_rot: Vector3, arc_height: float = 0.45, duration: float = 0.34) -> void:
 	if not is_instance_valid(card_node) or not is_instance_valid(engine):
 		return
+	_kill_card_tweens(card_node)
 	var start_pos: Vector3 = card_node.position
 	var start_rot: Vector3 = card_node.rotation
 	var ctrl_pos: Vector3 = start_pos.lerp(target_pos, 0.5) + Vector3(0.0, arc_height, 0.0)
+	var card_id: int = card_node.get_instance_id()
 	var tw := engine.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	card_node.set_meta("_zone_tween", tw)
 	tw.tween_method(func(t: float):
-		if not is_instance_valid(card_node): return
+		var c_ref := instance_from_id(card_id) as Node3D
+		if c_ref == null or not is_instance_valid(c_ref): return
 		var p1 := start_pos.lerp(ctrl_pos, t)
 		var p2 := ctrl_pos.lerp(target_pos, t)
-		card_node.position = p1.lerp(p2, t)
-		card_node.rotation = start_rot.lerp(target_rot, t)
+		c_ref.position = p1.lerp(p2, t)
+		c_ref.rotation = start_rot.lerp(target_rot, t)
 	, 0.0, 1.0, duration)
 
 func _animate_to_pile(card_node: Node3D, anchor: Node3D, y_offset: float, stack_index: int = 0) -> void:
+	_kill_card_tweens(card_node)
 	var global_trans := card_node.global_transform
 	card_node.reparent(anchor, true)
 	card_node.global_transform = global_trans
@@ -590,12 +693,13 @@ func _animate_to_pile(card_node: Node3D, anchor: Node3D, y_offset: float, stack_
 	var yaw_j: float = float(((stack_index * 37) % 9) - 4) * 0.014
 	var p_jit := _get_card_jitter(card_node)
 	var fan_pos := Vector3(fan_idx * 0.012 + float(p_jit["dx"]) * 0.85, depth_y, fan_idx * 0.014 + float(p_jit["dz"]) * 0.85)
-	var target_q := Quaternion(Vector3.UP, yaw_j + float(p_jit["dyaw"]) * 1.35)
-	var tween := engine.create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tween.tween_property(card_node, "position", fan_pos, 0.35)
-	tween.tween_property(card_node, "quaternion", target_q, 0.35)
+	var target_rot := Vector3(0.0, yaw_j + float(p_jit["dyaw"]) * 1.35, 0.0)
+	_start_card_tween(card_node, fan_pos, target_rot, 0.35)
 
 func move_to_battlefield_from_zone(card_node: Node3D, controller_id: int, enter_tapped: bool = false) -> void:
+	if card_node and is_instance_valid(card_node):
+		_next_timestamp_seq += 1
+		card_node.set_meta("timestamp_seq", _next_timestamp_seq)
 	if not card_node or not is_instance_valid(card_node): return
 	engine.graveyard_stack.erase(card_node)
 	engine.exile_stack.erase(card_node)
@@ -611,6 +715,7 @@ func move_to_battlefield_from_zone(card_node: Node3D, controller_id: int, enter_
 	if controller_id != engine.local_player_id and engine.player_stations.has(controller_id):
 		target_parent = engine.player_stations[controller_id]["lands_anchor"] if is_land_card else engine.player_stations[controller_id]["non_lands_anchor"]
 
+	_kill_card_tweens(card_node)
 	var gt := card_node.global_transform
 	card_node.reparent(target_parent, true)
 	card_node.global_transform = gt

@@ -217,6 +217,8 @@ func grant_layer_keyword(kw: String) -> void:
 
 func has_keyword(kw: String) -> bool:
 	var lower_kw := kw.to_lower()
+	if lower_kw == "indestructible" and has_meta("lost_indestructible_until_eot") and bool(get_meta("lost_indestructible_until_eot")):
+		return false
 	if lower_kw in layer_granted_keywords:
 		return true
 	if abilities_removed:
@@ -420,6 +422,49 @@ func set_playable_glow(active: bool) -> void:
 	if shader_mat:
 		shader_mat.set_shader_parameter("playable_sheen", active)
 
+static var _TARGET_HIGHLIGHT_SHADER: Shader = null
+var _target_hl_mesh: MeshInstance3D = null
+var _target_hl_mat: ShaderMaterial = null
+
+static func _get_target_highlight_shader() -> Shader:
+	if _TARGET_HIGHLIGHT_SHADER == null:
+		_TARGET_HIGHLIGHT_SHADER = Shader.new()
+		_TARGET_HIGHLIGHT_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 hl_color : source_color = vec4(0.24, 0.92, 0.42, 1.0);
+void fragment() {
+	vec2 p = abs(UV - vec2(0.5)) * 2.0;
+	float edge = max(p.x, p.y);
+	float outline = smoothstep(0.82, 0.96, edge) * (1.0 - smoothstep(0.97, 1.0, edge));
+	float sheen = 0.18 * (1.0 - smoothstep(0.0, 0.95, edge));
+	float pulse = 0.82 + 0.18 * sin(TIME * 3.8);
+	ALBEDO = hl_color.rgb * 1.45;
+	ALPHA = clamp((outline * 0.95 + sheen) * pulse * hl_color.a, 0.0, 1.0);
+}"""
+	return _TARGET_HIGHLIGHT_SHADER
+
+func set_target_highlight(active: bool, col: Color = Color(0.24, 0.92, 0.42, 1.0)) -> void:
+	if not active:
+		if _target_hl_mesh and is_instance_valid(_target_hl_mesh):
+			_target_hl_mesh.visible = false
+		return
+	if not front_face: return
+	if _target_hl_mesh == null or not is_instance_valid(_target_hl_mesh):
+		_target_hl_mesh = MeshInstance3D.new()
+		_target_hl_mesh.name = "TargetHighlightOverlay"
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.68, 0.93)
+		_target_hl_mesh.mesh = qm
+		_target_hl_mesh.position = Vector3(0.0, 0.024, 0.0)
+		_target_hl_mesh.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		_target_hl_mat = ShaderMaterial.new()
+		_target_hl_mat.shader = _get_target_highlight_shader()
+		_target_hl_mesh.material_override = _target_hl_mat
+		front_face.add_child(_target_hl_mesh)
+	if _target_hl_mat:
+		_target_hl_mat.set_shader_parameter("hl_color", col)
+	_target_hl_mesh.visible = true
+
 func toggle_tap() -> void:
 	if attached_to != null and is_instance_valid(attached_to): return
 	if get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("refresh_playable_card_glows"):
@@ -431,6 +476,8 @@ func toggle_tap() -> void:
 	var eb := get_node_or_null("/root/EventBus")
 	if eb and eb.has_method("play_sfx"):
 		eb.play_sfx("tap")
+	if is_on_battlefield and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("dispatch_card_tap_delta"):
+		get_tree().current_scene.dispatch_card_tap_delta(self)
 	var target_y_rot := deg_to_rad(-90.0) if is_tapped else 0.0
 	if active_tween and active_tween.is_running(): active_tween.kill()
 	active_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
@@ -517,10 +564,36 @@ func _apply_parsed_keywords() -> void:
 	has_flying = has_keyword("flying")
 
 func get_activated_abilities() -> Array:
-	return parsed_abilities.get("activated_abilities", [])
+	var out: Array = parsed_abilities.get("activated_abilities", []).duplicate()
+	if not abilities_removed and has_meta("temp_granted_abilities"):
+		var tga: Variant = get_meta("temp_granted_abilities")
+		if tga is Dictionary:
+			for ab_t in tga.get("activated_abilities", []):
+				out.append(ab_t)
+	if not abilities_removed:
+		for att in attachments:
+			if is_instance_valid(att) and "parsed_abilities" in att:
+				if "abilities_removed" in att and bool(att.abilities_removed): continue
+				for ga in att.parsed_abilities.get("granted_attachment_abilities", []):
+					for ab in ga.get("activated_abilities", []):
+						out.append(ab)
+	return out
 
 func get_triggered_abilities() -> Array:
-	return parsed_abilities.get("triggered_abilities", [])
+	var out: Array = parsed_abilities.get("triggered_abilities", []).duplicate()
+	if not abilities_removed and has_meta("temp_granted_abilities"):
+		var tga2: Variant = get_meta("temp_granted_abilities")
+		if tga2 is Dictionary:
+			for tb_t in tga2.get("triggered_abilities", []):
+				out.append(tb_t)
+	if not abilities_removed:
+		for att in attachments:
+			if is_instance_valid(att) and "parsed_abilities" in att:
+				if "abilities_removed" in att and bool(att.abilities_removed): continue
+				for ga in att.parsed_abilities.get("granted_attachment_abilities", []):
+					for tb in ga.get("triggered_abilities", []):
+						out.append(tb)
+	return out
 
 func _on_front_request_completed(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if response_code == 200:
@@ -585,6 +658,8 @@ func modify_counters(amount: int) -> void:
 				if "would put one or more counters" in pot and "twice that many" in pot:
 					amount *= 2
 	counter_amount += amount
+	if is_on_battlefield and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("dispatch_card_counters_delta"):
+		get_tree().current_scene.dispatch_card_counters_delta(self)
 	var eb := get_node_or_null("/root/EventBus")
 	if eb and eb.has_method("play_sfx") and amount != 0:
 		eb.play_sfx("counter_up" if amount > 0 else "counter_down")
@@ -711,6 +786,48 @@ func _setup_damage_flash() -> void:
 	damage_flash_mesh.visible = false
 	front_face.add_child(damage_flash_mesh)
 
+var attack_lunge_tween: Tween = null
+
+func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28) -> void:
+	if not front_face or not is_instance_valid(front_face): return
+	if attack_lunge_tween and attack_lunge_tween.is_running():
+		attack_lunge_tween.kill()
+	var dir_w := target_world_pos - global_position
+	dir_w.y = 0.0
+	var horiz_dist := dir_w.length()
+	if horiz_dist < 0.01:
+		dir_w = Vector3(0.0, 0.0, -1.0)
+	else:
+		dir_w = dir_w / horiz_dist
+	var local_dir := (global_transform.basis.inverse() * dir_w)
+	local_dir.y = 0.0
+	if local_dir.length_squared() > 0.0001:
+		local_dir = local_dir.normalized()
+	var p_cap := clampf(float(maxi(1, dynamic_power)), 1.0, 12.0)
+	var weight_ratio := (p_cap - 1.0) / 11.0
+	var windup_dist := lerpf(0.30, 0.58, weight_ratio)
+	var windup_lift := lerpf(0.30, 0.56, weight_ratio)
+	var windup_dur := lerpf(0.18, 0.36, weight_ratio)
+	var pause_sec := lerpf(0.12, 0.52, weight_ratio)
+	var strike_dist := maxf(0.35, horiz_dist - stop_short_dist)
+	var strike_dur := clampf(lerpf(0.15, 0.26, weight_ratio) + strike_dist * 0.016, 0.16, 0.30)
+	var return_dur := lerpf(0.28, 0.44, weight_ratio)
+	var tilt_axis := Vector3.UP.cross(local_dir).normalized()
+	if tilt_axis.length_squared() < 0.001:
+		tilt_axis = Vector3.RIGHT
+	var windup_rot := tilt_axis * deg_to_rad(lerpf(10.0, 22.0, weight_ratio))
+	var strike_rot := -tilt_axis * deg_to_rad(lerpf(6.0, 12.0, weight_ratio))
+	var windup_pos := front_face_rest_pos - local_dir * windup_dist + Vector3(0.0, windup_lift, 0.0)
+	var strike_pos := front_face_rest_pos + local_dir * strike_dist + Vector3(0.0, 0.10, 0.0)
+	attack_lunge_tween = create_tween()
+	attack_lunge_tween.tween_property(front_face, "position", windup_pos, windup_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	attack_lunge_tween.parallel().tween_property(front_face, "rotation", windup_rot, windup_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	attack_lunge_tween.tween_interval(pause_sec)
+	attack_lunge_tween.tween_property(front_face, "position", strike_pos, strike_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
+	attack_lunge_tween.parallel().tween_property(front_face, "rotation", strike_rot, strike_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
+	attack_lunge_tween.tween_property(front_face, "position", front_face_rest_pos, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	attack_lunge_tween.parallel().tween_property(front_face, "rotation", Vector3.ZERO, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
 func play_damage_flash() -> void:
 	if damage_flash_mesh and damage_flash_mat:
 		if damage_flash_tween and damage_flash_tween.is_running():
@@ -749,17 +866,19 @@ func _process(delta: float) -> void:
 	_fly_phase += delta * 2.4
 	if not (is_on_battlefield and has_custom_status("Monstrous")) and not front_face.scale.is_equal_approx(Vector3.ONE):
 		front_face.scale = front_face.scale.lerp(Vector3.ONE, minf(1.0, delta * 10.0))
-	if is_on_battlefield and has_flying and not is_hovered and not in_library:
-		var bob_y: float = front_face_rest_pos.y + 0.14 + sin(_fly_phase) * 0.032
-		if not (hover_tween and hover_tween.is_running()):
-			front_face.position.y = lerpf(front_face.position.y, bob_y, minf(1.0, delta * 8.0))
-		front_face.rotation.z = sin(_fly_phase * 0.72) * deg_to_rad(3.5)
-		front_face.rotation.x = cos(_fly_phase * 0.55) * deg_to_rad(2.2)
-	else:
-		if not front_face.rotation.is_zero_approx():
-			front_face.rotation = front_face.rotation.lerp(Vector3.ZERO, minf(1.0, delta * 10.0))
-		if not is_hovered and not (hover_tween and hover_tween.is_running()) and not is_equal_approx(front_face.position.y, front_face_rest_pos.y):
-			front_face.position.y = lerpf(front_face.position.y, front_face_rest_pos.y, minf(1.0, delta * 10.0))
+	var is_lunging: bool = attack_lunge_tween != null and attack_lunge_tween.is_running()
+	if not is_lunging:
+		if is_on_battlefield and has_flying and not is_hovered and not in_library:
+			var bob_y: float = front_face_rest_pos.y + 0.14 + sin(_fly_phase) * 0.032
+			if not (hover_tween and hover_tween.is_running()):
+				front_face.position.y = lerpf(front_face.position.y, bob_y, minf(1.0, delta * 8.0))
+			front_face.rotation.z = sin(_fly_phase * 0.72) * deg_to_rad(3.5)
+			front_face.rotation.x = cos(_fly_phase * 0.55) * deg_to_rad(2.2)
+		else:
+			if not front_face.rotation.is_zero_approx():
+				front_face.rotation = front_face.rotation.lerp(Vector3.ZERO, minf(1.0, delta * 10.0))
+			if not is_hovered and not (hover_tween and hover_tween.is_running()) and not is_equal_approx(front_face.position.y, front_face_rest_pos.y):
+				front_face.position.y = lerpf(front_face.position.y, front_face_rest_pos.y, minf(1.0, delta * 10.0))
 
 	if _flair_root and _flair_root.visible and not _flair_items.is_empty():
 		for item in _flair_items:
@@ -794,6 +913,74 @@ func _setup_flair_root() -> void:
 
 static var _AURA_SHADER: Shader = null
 static var _MOTE_SHADER: Shader = null
+static var _TRAMPLE_SHADER: Shader = null
+static var _STAR_GLYPH_SHADER: Shader = null
+static var _SHEEN_SHADER: Shader = null
+
+static func _get_trample_shader() -> Shader:
+	if _TRAMPLE_SHADER == null:
+		_TRAMPLE_SHADER = Shader.new()
+		_TRAMPLE_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 trample_color : source_color = vec4(0.80, 0.32, 0.10, 0.88);
+void fragment() {
+	vec2 p = (UV - vec2(0.5)) * 2.0;
+	float r = length(p);
+	float ang = atan(p.y, p.x);
+	float circle_mask = (1.0 - smoothstep(0.72, 1.0, r)) * smoothstep(0.18, 0.42, r);
+	float crack_a = abs(sin(ang * 7.0 + sin(r * 10.0) * 1.1));
+	float crack_b = abs(sin(ang * 13.0 - r * 6.0));
+	float cracks = smoothstep(0.22, 0.03, crack_a * 0.7 + crack_b * 0.3);
+	float wave = fract(r * 1.8 - TIME * 0.85);
+	float shock = smoothstep(0.0, 0.25, wave) * (1.0 - smoothstep(0.35, 0.85, wave));
+	float intensity = clamp(circle_mask * (0.35 + 0.65 * shock + 0.85 * cracks), 0.0, 1.0);
+	ALBEDO = trample_color.rgb * (1.1 + 0.6 * cracks + 0.4 * shock);
+	ALPHA = clamp(intensity * trample_color.a, 0.0, 1.0);
+}"""
+	return _TRAMPLE_SHADER
+
+static func _get_star_glyph_shader() -> Shader:
+	if _STAR_GLYPH_SHADER == null:
+		_STAR_GLYPH_SHADER = Shader.new()
+		_STAR_GLYPH_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 glyph_color : source_color = vec4(0.76, 0.50, 1.0, 0.95);
+uniform float star_points = 5.0;
+void fragment() {
+	vec2 p = (UV - vec2(0.5)) * 2.0;
+	float r = length(p);
+	float ang = atan(p.y, p.x) + TIME * 0.55;
+	float star_r = 0.52 + 0.32 * cos(ang * star_points);
+	float ring = smoothstep(0.11, 0.02, abs(r - star_r));
+	float inner_halo = exp(-abs(r - star_r) * 7.5) * 0.55;
+	float center_dot = exp(-r * r * 18.0) * 0.35;
+	float pulse = 0.82 + 0.18 * sin(TIME * 2.6);
+	float mask = (1.0 - smoothstep(0.88, 1.0, r));
+	ALBEDO = glyph_color.rgb * 1.45;
+	ALPHA = clamp((ring + inner_halo + center_dot) * mask * pulse * glyph_color.a, 0.0, 1.0);
+}"""
+	return _STAR_GLYPH_SHADER
+
+static func _get_sheen_shader() -> Shader:
+	if _SHEEN_SHADER == null:
+		_SHEEN_SHADER = Shader.new()
+		_SHEEN_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 sheen_color : source_color = vec4(0.86, 0.92, 1.0, 0.85);
+void fragment() {
+	vec2 p = abs(UV - vec2(0.5)) * 2.0;
+	float rim = smoothstep(0.68, 0.98, max(p.x, p.y)) * 0.22;
+	float cycle = mod(TIME, 3.2);
+	float wipe_t = clamp(cycle / 0.55, 0.0, 1.0);
+	float active_wipe = step(cycle, 0.60);
+	float diag = (UV.x * 0.72 + UV.y * 0.55);
+	float wipe_pos = mix(-0.35, 1.55, wipe_t);
+	float band = smoothstep(0.16, 0.0, abs(diag - wipe_pos)) * active_wipe;
+	float base_sheen = 0.06 + 0.03 * sin(TIME * 1.8);
+	ALBEDO = sheen_color.rgb * (1.1 + band * 1.4);
+	ALPHA = clamp((base_sheen + rim + band * 0.65) * sheen_color.a, 0.0, 1.0);
+}"""
+	return _SHEEN_SHADER
 
 static func _get_aura_shader() -> Shader:
 	if _AURA_SHADER == null:
@@ -876,6 +1063,63 @@ func _add_flair_blade(col: Color, offset: float) -> void:
 	_flair_root.add_child(mi)
 	_flair_items.append({"node": mi, "mode": "slash", "speed": 1.6, "offset": offset, "rx": 0.0, "rz": 0.0, "y": 0.045, "amp": 0.0})
 
+func _add_trample_cracks(col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.95, 0.95)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, -0.008, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_trample_shader()
+	mat.set_shader_parameter("trample_color", col)
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+
+func _add_star_glyph(col: Color, points: int, y: float = 0.068, size_val: float = 0.44) -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(size_val, size_val)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, y, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_star_glyph_shader()
+	mat.set_shader_parameter("glyph_color", col)
+	mat.set_shader_parameter("star_points", float(points))
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+	_flair_items.append({"node": mi, "mode": "pulse", "speed": 1.4, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": y, "amp": 0.06})
+
+func _add_indestructible_sheen() -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.64, 0.89)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, 0.022, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_sheen_shader()
+	mat.set_shader_parameter("sheen_color", Color(0.86, 0.92, 1.0, 0.85))
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+
+func _add_defender_wall() -> void:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.56, 0.045, 0.035)
+	mi.mesh = bm
+	mi.position = Vector3(0.0, 0.032, -0.45)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.56, 0.66, 0.80, 0.90)
+	mat.emission_enabled = true
+	mat.emission = Color(0.45, 0.58, 0.78)
+	mat.emission_energy_multiplier = 0.45
+	mat.metallic = 0.45
+	mat.roughness = 0.35
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+
 func _add_flair_torus(col: Color, inner_r: float, outer_r: float, y: float, speed: float) -> void:
 	var mi := MeshInstance3D.new()
 	var tm := TorusMesh.new()
@@ -931,47 +1175,50 @@ func _refresh_keyword_flairs() -> void:
 		_add_flair_ring(Color(0.25, 0.95, 0.85, 0.55), Vector2(0.72, 0.97), -0.004, "pulse", 1.5, 0.025, 3.0)
 		return
 
-	# Soft Feathered Keyword Auras & Creative Particle Accents
+	# Soft Feathered Keyword Auras, Glyphs & Creative Particle Accents
 	if "indestructible" in kws:
-		_add_flair_ring(Color(1.0, 0.84, 0.25, 0.65), Vector2(0.74, 0.99), -0.006, "pulse", 1.1, 0.02, 6.0)
-	if "hexproof" in kws or "shroud" in kws or "ward" in kws:
-		_add_flair_ring(Color(0.32, 0.86, 1.0, 0.58), Vector2(0.75, 1.00), -0.005, "pulse", 1.6, 0.025, 8.0)
+		_add_indestructible_sheen()
+	if "hexproof" in kws:
+		_add_star_glyph(Color(0.76, 0.50, 1.0, 0.95), 5, 0.070, 0.46)
+	if "shroud" in kws:
+		_add_star_glyph(Color(0.38, 0.12, 0.62, 0.95), 6, 0.075, 0.46)
+	if "ward" in kws:
+		_add_flair_ring(Color(0.28, 0.86, 1.0, 0.62), Vector2(0.75, 1.00), -0.005, "pulse", 1.6, 0.025, 8.0)
 	if "vigilance" in kws:
-		_add_flair_ring(Color(0.96, 0.96, 0.86, 0.45), Vector2(0.72, 0.97), -0.004, "pulse", 0.9, 0.015, 2.0)
+		_add_star_glyph(Color(1.0, 0.95, 0.68, 0.72), 4, 0.055, 0.34)
 	if "defender" in kws:
-		_add_flair_ring(Color(0.55, 0.68, 0.85, 0.48), Vector2(0.73, 0.98), -0.004, "pulse", 0.6, 0.01, 4.0)
-	if "flying" in kws:
-		_add_flair_ring(Color(0.55, 0.85, 1.0, 0.40), Vector2(0.70, 0.94), -0.03, "pulse", 1.8, 0.035, 3.0)
+		_add_defender_wall()
+	# Flying uses floating/bobbing animation in _process only (no underglow)
 	if "trample" in kws:
-		_add_flair_ring(Color(1.0, 0.38, 0.12, 0.58), Vector2(0.76, 1.01), -0.008, "pulse", 2.2, 0.04, 5.0)
+		_add_trample_cracks(Color(0.80, 0.32, 0.10, 0.90))
 
 	if "haste" in kws:
-		_add_flair_mote(Color(1.0, 0.42, 0.12, 0.95), 0.030, "orbit", 3.0, 0.0, 0.36, 0.48, 0.04)
-		_add_flair_mote(Color(1.0, 0.72, 0.22, 0.88), 0.024, "orbit", 3.0, PI * 0.66, 0.36, 0.48, 0.04)
-		_add_flair_mote(Color(1.0, 0.52, 0.16, 0.85), 0.020, "orbit", 3.0, PI * 1.33, 0.36, 0.48, 0.04)
+		_add_flair_mote(Color(1.0, 0.42, 0.12, 0.95), 0.046, "orbit", 3.0, 0.0, 0.36, 0.48, 0.045)
+		_add_flair_mote(Color(1.0, 0.72, 0.22, 0.90), 0.038, "orbit", 3.0, PI * 0.66, 0.36, 0.48, 0.045)
+		_add_flair_mote(Color(1.0, 0.52, 0.16, 0.88), 0.032, "orbit", 3.0, PI * 1.33, 0.36, 0.48, 0.045)
 	if "deathtouch" in kws:
-		_add_flair_mote(Color(0.25, 0.96, 0.38, 0.90), 0.028, "orbit", 1.2, 0.5, 0.34, 0.46, 0.035)
-		_add_flair_mote(Color(0.68, 0.25, 0.96, 0.88), 0.024, "orbit", 1.2, 0.5 + PI, 0.34, 0.46, 0.035)
+		_add_flair_mote(Color(0.25, 0.96, 0.38, 0.92), 0.036, "orbit", 1.25, 0.5, 0.34, 0.46, 0.04)
+		_add_flair_mote(Color(0.68, 0.25, 0.96, 0.90), 0.030, "orbit", 1.25, 0.5 + PI, 0.34, 0.46, 0.04)
 	if "lifelink" in kws:
-		_add_flair_mote(Color(1.0, 0.76, 0.88, 0.92), 0.026, "orbit", 1.35, 1.0, 0.32, 0.44, 0.06)
-		_add_flair_mote(Color(1.0, 0.94, 0.62, 0.90), 0.022, "orbit", 1.35, 1.0 + PI, 0.32, 0.44, 0.06)
+		_add_flair_mote(Color(1.0, 0.76, 0.88, 0.92), 0.034, "orbit", 1.35, 1.0, 0.32, 0.44, 0.06)
+		_add_flair_mote(Color(1.0, 0.94, 0.62, 0.90), 0.028, "orbit", 1.35, 1.0 + PI, 0.32, 0.44, 0.06)
 	if "double strike" in kws:
 		_add_flair_blade(Color(1.0, 0.85, 0.25, 0.95), 0.0)
 		_add_flair_blade(Color(1.0, 0.96, 0.65, 0.95), PI)
 	elif "first strike" in kws:
 		_add_flair_blade(Color(1.0, 0.82, 0.25, 0.92), 0.0)
 	if "menace" in kws:
-		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.92), 0.030, "glint", 2.0, 0.0, 0.31, 0.43, 0.05)
-		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.92), 0.030, "glint", 2.0, PI, -0.31, 0.43, 0.05)
+		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.95), 0.042, "glint", 2.0, 0.0, 0.31, 0.43, 0.05)
+		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.95), 0.042, "glint", 2.0, PI, -0.31, 0.43, 0.05)
 	if "reach" in kws:
-		_add_flair_mote(Color(0.28, 0.94, 0.68, 0.90), 0.026, "glint", 1.6, 0.7, 0.0, -0.46, 0.08)
+		_add_flair_mote(Color(0.28, 0.94, 0.68, 0.92), 0.038, "glint", 1.6, 0.7, 0.0, -0.46, 0.09)
 	if "flash" in kws:
-		_add_flair_mote(Color(0.38, 0.94, 1.0, 0.95), 0.028, "glint", 3.4, 0.0, 0.28, -0.42, 0.06)
+		_add_flair_mote(Color(0.38, 0.94, 1.0, 0.95), 0.048, "glint", 3.4, 0.0, 0.28, -0.42, 0.065)
 
 	# Creature Status Animations
 	if is_sick:
-		_add_flair_mote(Color(0.65, 0.74, 1.0, 0.62), 0.024, "orbit", 0.65, 0.0, 0.22, 0.32, 0.08)
-		_add_flair_mote(Color(0.52, 0.62, 0.96, 0.52), 0.018, "orbit", 0.65, PI, 0.22, 0.32, 0.11)
+		_add_flair_mote(Color(0.68, 0.70, 0.75, 0.78), 0.040, "orbit", 0.65, 0.0, 0.24, 0.34, 0.085)
+		_add_flair_mote(Color(0.52, 0.55, 0.60, 0.68), 0.032, "orbit", 0.65, PI, 0.24, 0.34, 0.115)
 	if is_goaded:
 		_add_flair_ring(Color(1.0, 0.18, 0.12, 0.68), Vector2(0.76, 1.01), -0.004, "pulse", 3.2, 0.04, 6.0)
 	if has_prot:

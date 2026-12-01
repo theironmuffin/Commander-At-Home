@@ -67,6 +67,19 @@ static func get_card_combined_text(card_data: Dictionary) -> String:
 static func has_text_condition(card_data: Dictionary, query: String) -> bool:
 	return query.to_lower() in get_card_combined_text(card_data)
 
+static var _RX_CACHE: Dictionary = {}
+
+static func rx(pattern: String) -> RegEx:
+	var cached: Variant = _RX_CACHE.get(pattern, null)
+	if cached is RegEx:
+		return cached as RegEx
+	var nr := RegEx.new()
+	nr.compile(pattern)
+	if _RX_CACHE.size() > 512:
+		_RX_CACHE.clear()
+	_RX_CACHE[pattern] = nr
+	return nr
+
 static func get_card_attribute(card_data: Dictionary, attribute_key: String, default = null, face_index: int = 0):
 	if has_multiple_faces(card_data):
 		var face := get_face_data(card_data, face_index)
@@ -121,8 +134,7 @@ static func is_instant_speed(card_data: Dictionary, face_index: int = 0) -> bool
 	if "instant" in type_line:
 		return true
 	var oracle := str(get_card_attribute(card_data, "oracle_text", "", face_index)).to_lower()
-	var flash_rx := RegEx.new()
-	flash_rx.compile("(?:^|\\n|,\\s*)flash(?:\\s*(?:\\(|,|$|\\n))")
+	var flash_rx := MagicRules.rx("(?:^|\\n|,\\s*)flash(?:\\s*(?:\\(|,|$|\\n))")
 	return flash_rx.search(oracle) != null
 
 static func get_base_power(card_data: Dictionary, face_index: int = 0) -> int:
@@ -193,6 +205,14 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		if "instant" in req_check and not ("instant" in g_tl): return false
 		if "sorcery" in req_check and not ("sorcery" in g_tl): return false
 		if "land" in req_check and not ("land" in g_tl): return false
+		if "mana value " in req_check:
+			var mv_rx_g := MagicRules.rx("mana value (\\d+) or (less|greater)")
+			var mv_m_g := mv_rx_g.search(req_check)
+			if mv_m_g:
+				var mv_lim_g := mv_m_g.get_string(1).to_int()
+				var cmc_v_g := int(float(target_node.card_data.get("cmc", 0.0)))
+				if mv_m_g.get_string(2) == "less" and cmc_v_g > mv_lim_g: return false
+				if mv_m_g.get_string(2) == "greater" and cmc_v_g < mv_lim_g: return false
 		return true
 	if "spell" in req_check:
 		if bool(target_node.get("is_on_battlefield")) or source_card == target_node:
@@ -200,10 +220,19 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		var f_idx: int = int(target_node.get("active_face_index")) if "active_face_index" in target_node else 0
 		var tl := get_card_type_line(target_node.card_data, f_idx).to_lower()
 		if "noncreature" in req_check and "creature" in tl: return false
-		if "creature spell" in req_check and not ("creature" in tl): return false
-		if "instant or sorcery" in req_check and not ("instant" in tl or "sorcery" in tl): return false
+		var allowed_types: Array[String] = []
+		for t_kw in ["creature", "artifact", "enchantment", "instant", "sorcery", "planeswalker"]:
+			if t_kw in req_check and not ("non" + t_kw in req_check):
+				allowed_types.append(t_kw)
+		if not allowed_types.is_empty():
+			var matched_type := false
+			for at in allowed_types:
+				if at in tl:
+					matched_type = true
+					break
+			if not matched_type: return false
 		return true
-	if not bool(target_node.get("is_on_battlefield")):
+	if not bool(target_node.get("is_on_battlefield")) or (target_node.has_meta("phased_out") and bool(target_node.get_meta("phased_out"))):
 		return false
 	if source_card != null and target_node == source_card and "another" in requirement.to_lower():
 		return false
@@ -256,6 +285,18 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		return false
 	if "legendary" in req and not ("legendary" in type_line):
 		return false
+	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle"]:
+		if sub_t in req and not ("non" + sub_t in req) and not (sub_t in type_line):
+			return false
+
+	if "mana value " in req:
+		var mv_rx := MagicRules.rx("mana value (\\d+) or (less|greater)")
+		var mv_m := mv_rx.search(req)
+		if mv_m:
+			var mv_lim := mv_m.get_string(1).to_int()
+			var cmc_v := int(float(target_node.card_data.get("cmc", 0.0)))
+			if mv_m.get_string(2) == "less" and cmc_v > mv_lim: return false
+			if mv_m.get_string(2) == "greater" and cmc_v < mv_lim: return false
 
 	return true
 
@@ -301,12 +342,13 @@ static func has_protection_from(target_node: Node3D, source_card: Node3D) -> boo
 	if prot_list.is_empty(): return false
 
 	var src_tl := get_card_type_line(source_card.card_data).to_lower()
-	var src_colors: Array = source_card.card_data.get("colors", [])
+	var src_has_devoid: bool = source_card.has_method("has_keyword") and bool(source_card.has_keyword("devoid"))
+	var src_colors: Array = [] if src_has_devoid else source_card.card_data.get("colors", [])
 	var color_names := {"W": "white", "U": "blue", "B": "black", "R": "red", "G": "green"}
 	var src_color_words: Array[String] = []
 	for c in src_colors:
 		if color_names.has(str(c)): src_color_words.append(color_names[str(c)])
-	if "color_overrides" in source_card and not source_card.color_overrides.is_empty():
+	if not src_has_devoid and "color_overrides" in source_card and not source_card.color_overrides.is_empty():
 		src_color_words = source_card.color_overrides.duplicate()
 
 	for prot in prot_list:
@@ -361,3 +403,71 @@ static func is_spell_uncounterable(spell_node: Node3D, engine: Node = null) -> b
 			if "spells you control can't be countered" in pot: return true
 			if "creature spells you control can't be countered" in pot and "creature" in tl: return true
 	return false
+
+static func matches_event_type_filter(event_raw: String, source_card: Node3D) -> bool:
+	if not is_instance_valid(source_card):
+		return false
+	var f_i: int = int(source_card.get("active_face_index")) if "active_face_index" in source_card else 0
+	var src_type := get_card_type_line(source_card.card_data, f_i).to_lower()
+	if "type_overrides" in source_card:
+		for ov in source_card.type_overrides:
+			src_type += " " + str(ov).to_lower()
+	if "nontoken" in event_raw and bool(source_card.get("is_token")):
+		return false
+	if "noncreature" in event_raw and ("creature" in src_type):
+		return false
+	if "nonland" in event_raw and ("land" in src_type):
+		return false
+	if "creature" in event_raw and not ("noncreature" in event_raw) and not ("creature" in src_type):
+		return false
+	if "land" in event_raw and not ("nonland" in event_raw) and not ("land" in src_type):
+		return false
+	if "artifact" in event_raw and not ("nonartifact" in event_raw) and not ("artifact" in src_type):
+		return false
+	if "enchantment" in event_raw and not ("nonenchantment" in event_raw) and not ("enchantment" in src_type):
+		return false
+	if "planeswalker" in event_raw and not ("planeswalker" in src_type):
+		return false
+	if "legendary" in event_raw and not ("legendary" in src_type):
+		return false
+	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle"]:
+		if sub_t in event_raw and not ("non" + sub_t in event_raw) and not (sub_t in src_type):
+			return false
+	return true
+
+static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary, controller_id: int, engine: Node) -> Dictionary:
+	if not is_instance_valid(card_node) or engine == null or engine.turn_manager == null:
+		return {"allowed": false, "reason": "Unavailable"}
+	var eff_l := str(ab.get("effect_raw", "")).to_lower()
+	var tm: Node = engine.turn_manager
+	var is_sorc_ok: bool = tm.can_act_sorcery_speed(controller_id)
+	if (bool(ab.get("sorcery_speed", false)) or bool(ab.get("sorcery_only", false)) or "activate only as a sorcery" in eff_l or "any time you could cast a sorcery" in eff_l) and not is_sorc_ok:
+		return {"allowed": false, "reason": "Sorcery Speed"}
+	if "activate only during your turn" in eff_l and tm.active_player_id != controller_id:
+		return {"allowed": false, "reason": "Your Turn Only"}
+	if "activate only during combat" in eff_l:
+		var ph: int = int(tm.current_turn_phase)
+		if not (ph in [2, 3, 4, 5, 6]): # COMBAT_BEGIN..COMBAT_END
+			return {"allowed": false, "reason": "Combat Only"}
+	if "activate only during your upkeep" in eff_l and (tm.active_player_id != controller_id or int(tm.current_turn_phase) != 1):
+		return {"allowed": false, "reason": "Upkeep Only"}
+	if "activate only if " in eff_l:
+		if "is attacking" in eff_l and not bool(card_node.get("is_attacking")):
+			return {"allowed": false, "reason": "Attacking Only"}
+		if "is blocking" in eff_l and not bool(card_node.get("is_blocking")):
+			return {"allowed": false, "reason": "Blocking Only"}
+		if "is tapped" in eff_l and not bool(card_node.get("is_tapped")):
+			return {"allowed": false, "reason": "Must Be Tapped"}
+		if "is untapped" in eff_l and bool(card_node.get("is_tapped")):
+			return {"allowed": false, "reason": "Must Be Untapped"}
+		if "you control a commander" in eff_l and engine.has_method("has_controlled_commander") and not engine.has_controlled_commander(controller_id):
+			return {"allowed": false, "reason": "Need Commander"}
+	if "activate only once each turn" in eff_l or "activate only once per turn" in eff_l:
+		var t_key := "act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))]
+		if card_node.has_meta(t_key) and int(card_node.get_meta(t_key)) >= 1:
+			return {"allowed": false, "reason": "Once Per Turn"}
+	if "activate no more than twice each turn" in eff_l:
+		var t_key2 := "act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))]
+		if card_node.has_meta(t_key2) and int(card_node.get_meta(t_key2)) >= 2:
+			return {"allowed": false, "reason": "Twice Per Turn"}
+	return {"allowed": true, "reason": ""}

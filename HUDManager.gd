@@ -17,6 +17,11 @@ var tracker_canvas: CanvasLayer = null
 var life_hud_canvas: CanvasLayer = null
 
 var mana_ui_label: RichTextLabel = null
+var mana_badges_hbox: HBoxContainer = null
+var yield_turn_btn: Button = null
+var mp_priority_label: Label = null
+var inspected_stack_item: Variant = null
+var stack_inspector_canvas: CanvasLayer = null
 var mana_canvas: CanvasLayer = null
 var mana_panel_container: PanelContainer = null
 
@@ -269,6 +274,13 @@ func setup_life_hud() -> void:
 	settings_btn.pressed.connect(func(): toggle_settings_menu())
 	vbox.add_child(settings_btn)
 
+	var cmd_dmg_btn := Button.new()
+	cmd_dmg_btn.text = "⚔ Cmd Dmg"
+	cmd_dmg_btn.custom_minimum_size = Vector2(120, 30)
+	cmd_dmg_btn.add_theme_font_size_override("font_size", 12)
+	cmd_dmg_btn.pressed.connect(func(): open_commander_damage_matrix())
+	vbox.add_child(cmd_dmg_btn)
+
 	apply_custom_font(life_hud_canvas)
 	setup_touch_action_bar()
 
@@ -296,13 +308,9 @@ func setup_mana_ui() -> void:
 	mana_panel_container.add_theme_stylebox_override("panel", style)
 	mana_margin.add_child(mana_panel_container)
 
-	mana_ui_label = RichTextLabel.new()
-	mana_ui_label.bbcode_enabled = true
-	mana_ui_label.fit_content = true
-	mana_ui_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	mana_ui_label.custom_minimum_size = Vector2(220, 24)
-	mana_ui_label.add_theme_font_size_override("normal_font_size", 16)
-	mana_panel_container.add_child(mana_ui_label)
+	mana_badges_hbox = HBoxContainer.new()
+	mana_badges_hbox.add_theme_constant_override("separation", 6)
+	mana_panel_container.add_child(mana_badges_hbox)
 
 	apply_custom_font(mana_canvas)
 	mana_panel_container.visible = false
@@ -311,20 +319,70 @@ func update_mana_ui() -> void:
 	var total_mana := 0
 	for color in engine.mana_pool.keys():
 		total_mana += int(engine.mana_pool[color])
+	var rest_count: int = engine.restricted_mana.size() if "restricted_mana" in engine else 0
 
-	if mana_panel_container:
-		if total_mana > 0:
+	if mana_panel_container and mana_badges_hbox:
+		for ch in mana_badges_hbox.get_children():
+			ch.queue_free()
+		if total_mana > 0 or rest_count > 0:
 			mana_panel_container.visible = true
-			var bbcode_parts: Array[String] = []
+			var color_tints := {
+				"W": Color(0.95, 0.90, 0.72), "U": Color(0.32, 0.68, 0.98),
+				"B": Color(0.65, 0.48, 0.85), "R": Color(0.95, 0.38, 0.30),
+				"G": Color(0.34, 0.82, 0.48), "C": Color(0.75, 0.78, 0.84)
+			}
 			for color in ["W", "U", "B", "R", "G", "C"]:
-				var count: int = int(engine.mana_pool[color])
-				if count > 0:
-					var icon_path: String = engine.MANA_ICONS.get(color, "")
-					if not icon_path.is_empty():
-						bbcode_parts.append("[img width=20 height=20]%s[/img] %d" % [icon_path, count])
-					else:
-						bbcode_parts.append("%s:%d" % [color, count])
-			mana_ui_label.text = "   ".join(bbcode_parts)
+				var count: int = int(engine.mana_pool.get(color, 0))
+				if count <= 0: continue
+				var badge_btn := Button.new()
+				badge_btn.custom_minimum_size = Vector2(54, 30)
+				badge_btn.text = " %d" % count
+				badge_btn.tooltip_text = "Click to drain 1 {%s} mana" % color
+				var icon_path: String = engine.MANA_ICONS.get(color, "")
+				if not icon_path.is_empty():
+					var tex := load(icon_path) as Texture2D
+					if tex:
+						badge_btn.icon = tex
+						badge_btn.expand_icon = true
+				else:
+					badge_btn.text = "{%s} %d" % [color, count]
+				var bs := StyleBoxFlat.new()
+				var tc: Color = color_tints.get(color, Color(0.8, 0.8, 0.8))
+				bs.bg_color = Color(tc.r * 0.22, tc.g * 0.22, tc.b * 0.22, 0.95)
+				bs.border_color = tc; bs.set_border_width_all(1)
+				bs.corner_radius_top_left = 12; bs.corner_radius_top_right = 12; bs.corner_radius_bottom_left = 12; bs.corner_radius_bottom_right = 12
+				bs.content_margin_left = 8; bs.content_margin_right = 8; bs.content_margin_top = 3; bs.content_margin_bottom = 3
+				badge_btn.add_theme_stylebox_override("normal", bs)
+				badge_btn.add_theme_stylebox_override("hover", bs)
+				badge_btn.add_theme_font_size_override("font_size", 14)
+				var c_cap: String = color
+				badge_btn.pressed.connect(func():
+					if int(engine.mana_pool.get(c_cap, 0)) > 0:
+						engine.mana_pool[c_cap] = int(engine.mana_pool[c_cap]) - 1
+						EventBus.notify_mana(engine.mana_pool)
+				)
+				mana_badges_hbox.add_child(badge_btn)
+			if rest_count > 0:
+				var rest_lbl := Button.new()
+				rest_lbl.custom_minimum_size = Vector2(54, 30)
+				rest_lbl.text = "🔒 %d" % rest_count
+				var r_tips: Array[String] = []
+				for rm in engine.restricted_mana:
+					r_tips.append("{%s} (%s)" % [str(rm.get("color", "C")), str(rm.get("restriction", "Restricted"))])
+				rest_lbl.tooltip_text = "Restricted Mana (Click to clear oldest): " + ", ".join(r_tips)
+				var rs := StyleBoxFlat.new()
+				rs.bg_color = Color(0.24, 0.18, 0.10, 0.95); rs.border_color = Color(0.95, 0.72, 0.25, 0.9); rs.set_border_width_all(1)
+				rs.corner_radius_top_left = 12; rs.corner_radius_top_right = 12; rs.corner_radius_bottom_left = 12; rs.corner_radius_bottom_right = 12
+				rs.content_margin_left = 8; rs.content_margin_right = 8
+				rest_lbl.add_theme_stylebox_override("normal", rs)
+				rest_lbl.add_theme_font_size_override("font_size", 12)
+				rest_lbl.pressed.connect(func():
+					if not engine.restricted_mana.is_empty():
+						engine.restricted_mana.pop_back()
+						EventBus.notify_mana(engine.mana_pool)
+				)
+				mana_badges_hbox.add_child(rest_lbl)
+			apply_custom_font(mana_badges_hbox)
 		else:
 			mana_panel_container.visible = false
 
@@ -453,9 +511,111 @@ func update_stack_ui() -> void:
 
 
 
+		var insp_btn := Button.new()
+		insp_btn.text = "👁"
+		insp_btn.custom_minimum_size = Vector2(28, 28)
+		insp_btn.tooltip_text = "Inspect spell/ability & highlight target"
+		insp_btn.add_theme_font_size_override("font_size", 12)
+		var item_cap = item
+		insp_btn.pressed.connect(func(): open_stack_inspector_popup(item_cap))
+		row_hbox.add_child(insp_btn)
+
 		stack_list_vbox.add_child(row_panel)
 
 	apply_custom_font(stack_list_vbox)
+
+func open_stack_inspector_popup(item: Variant) -> void:
+	if item == null or not is_instance_valid(item): return
+	close_stack_inspector_popup()
+	inspected_stack_item = item
+	if engine.has_method("update_targeting_arcs"):
+		engine.update_targeting_arcs()
+
+	var title_txt := ""
+	var ctrl_id := 1
+	var eff_txt := ""
+	var tgt_val: Variant = null
+	var cost_txt := ""
+	if item is Node3D:
+		title_txt = str(item.card_data.get("name", "Spell"))
+		ctrl_id = engine.get_card_owner_id(item)
+		eff_txt = item.get_active_oracle_text() if item.has_method("get_active_oracle_text") else str(item.card_data.get("oracle_text", ""))
+		cost_txt = str(item.card_data.get("mana_cost", ""))
+		if item.has_meta("chosen_target"): tgt_val = item.get_meta("chosen_target")
+	else:
+		title_txt = str(item.get("name"))
+		ctrl_id = int(item.get("controller_id"))
+		eff_txt = str(item.get("effect_text"))
+		tgt_val = item.get("target_ref")
+
+	var tgt_str := "None"
+	if tgt_val is Node3D and is_instance_valid(tgt_val):
+		tgt_str = str(tgt_val.card_data.get("name", "Permanent"))
+	elif tgt_val is int and int(tgt_val) > 0:
+		tgt_str = engine.get_player_display_name(int(tgt_val))
+
+	stack_inspector_canvas = CanvasLayer.new()
+	stack_inspector_canvas.name = "StackInspectorUI"
+	stack_inspector_canvas.layer = 18
+	engine.add_child(stack_inspector_canvas)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stack_inspector_canvas.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(360, 0)
+	var p_style := StyleBoxFlat.new()
+	p_style.bg_color = Color(0.07, 0.08, 0.12, 0.96); p_style.border_color = Color(0.95, 0.80, 0.38, 1.0); p_style.set_border_width_all(2)
+	p_style.corner_radius_top_left = 10; p_style.corner_radius_top_right = 10; p_style.corner_radius_bottom_left = 10; p_style.corner_radius_bottom_right = 10
+	p_style.content_margin_left = 16; p_style.content_margin_right = 16; p_style.content_margin_top = 12; p_style.content_margin_bottom = 12
+	panel.add_theme_stylebox_override("panel", p_style)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	vbox.add_child(hdr)
+	var t_lbl := Label.new()
+	t_lbl.text = "%s %s" % [title_txt, cost_txt]
+	t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_lbl.add_theme_font_size_override("font_size", 16)
+	t_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42))
+	hdr.add_child(t_lbl)
+
+	var close_b := Button.new()
+	close_b.text = "✕"
+	close_b.custom_minimum_size = Vector2(30, 30)
+	close_b.pressed.connect(func(): close_stack_inspector_popup())
+	hdr.add_child(close_b)
+
+	var meta_lbl := Label.new()
+	meta_lbl.text = "Controller: %s  •  Target: %s" % [engine.get_player_display_name(ctrl_id), tgt_str]
+	meta_lbl.add_theme_font_size_override("font_size", 12)
+	meta_lbl.add_theme_color_override("font_color", Color(0.62, 0.85, 1.0))
+	vbox.add_child(meta_lbl)
+
+	vbox.add_child(HSeparator.new())
+
+	var body_lbl := Label.new()
+	body_lbl.text = eff_txt if not eff_txt.is_empty() else "(No rules text)"
+	body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body_lbl.custom_minimum_size = Vector2(320, 0)
+	body_lbl.add_theme_font_size_override("font_size", 13)
+	vbox.add_child(body_lbl)
+
+	apply_custom_font(stack_inspector_canvas)
+
+func close_stack_inspector_popup() -> void:
+	inspected_stack_item = null
+	if stack_inspector_canvas and is_instance_valid(stack_inspector_canvas):
+		stack_inspector_canvas.queue_free()
+		stack_inspector_canvas = null
+	if engine and engine.has_method("update_targeting_arcs"):
+		engine.update_targeting_arcs()
 
 func setup_phase_hud() -> void:
 	if phase_ui_label and phase_ui_label.is_inside_tree(): return
@@ -513,12 +673,78 @@ func setup_phase_hud() -> void:
 		stepper_hbox.add_child(step_btn)
 		phase_step_buttons[p] = step_btn
 
+	var yield_sep := VSeparator.new()
+	yield_sep.custom_minimum_size = Vector2(4, 24)
+	stepper_hbox.add_child(yield_sep)
+
+	yield_turn_btn = Button.new()
+	yield_turn_btn.text = "⏭ Yield"
+	yield_turn_btn.custom_minimum_size = Vector2(74, 28)
+	yield_turn_btn.tooltip_text = "Pass priority automatically until your next turn (stops on stack/combat/phase stops)"
+	yield_turn_btn.add_theme_font_size_override("font_size", 11)
+	yield_turn_btn.pressed.connect(func(): engine.turn_manager.toggle_yield_until_my_turn())
+	stepper_hbox.add_child(yield_turn_btn)
+
 	priority_ui_label = Label.new()
 	priority_ui_label.name = "PriorityLabel"
 	priority_ui_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	priority_ui_label.add_theme_font_size_override("font_size", 11)
 	priority_ui_label.add_theme_color_override("font_color", Color(0.55, 0.85, 1.0, 1))
 	priority_ui_label.queue_free(); priority_ui_label = null
+
+	var mp_row := HBoxContainer.new()
+	mp_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	mp_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(mp_row)
+
+	mp_priority_label = Label.new()
+	mp_priority_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mp_priority_label.add_theme_font_size_override("font_size", 11)
+	mp_priority_label.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0, 0.95))
+	mp_row.add_child(mp_priority_label)
+
+	if engine.is_network_multiplayer():
+		var nudge_btn := Button.new()
+		nudge_btn.text = "🔔"
+		nudge_btn.tooltip_text = "Politely nudge the player holding priority"
+		nudge_btn.custom_minimum_size = Vector2(28, 22)
+		nudge_btn.add_theme_font_size_override("font_size", 11)
+		nudge_btn.pressed.connect(func():
+			if engine.turn_manager and engine.is_human_seat(engine.turn_manager.priority_player_id) and engine.turn_manager.priority_player_id != engine.local_player_id:
+				engine.network_manager.dispatch_game_action("PING_SEAT", {"target_pid": engine.turn_manager.priority_player_id})
+				show_toast("Nudged %s" % engine.get_player_display_name(engine.turn_manager.priority_player_id), Color(0.85, 0.85, 0.55, 1.0))
+		)
+		mp_row.add_child(nudge_btn)
+
+		var emote_btn := MenuButton.new()
+		emote_btn.text = "💬"
+		emote_btn.tooltip_text = "Quick Table Emote"
+		emote_btn.custom_minimum_size = Vector2(28, 22)
+		emote_btn.add_theme_font_size_override("font_size", 11)
+		var em_pop := emote_btn.get_popup()
+		var emotes := ["Nice play!", "Thinking...", "Hold on, response!", "Pass", "Good game!"]
+		for ei in range(emotes.size()):
+			em_pop.add_item(emotes[ei], ei)
+		em_pop.id_pressed.connect(func(eid: int):
+			var msg: String = str(emotes[eid])
+			engine.network_manager.dispatch_game_action("QUICK_EMOTE", {"pid": engine.local_player_id, "msg": msg})
+			engine.spawn_floating_3d_text(engine.local_player_id, msg, Color(0.65, 0.90, 1.0, 1.0))
+		)
+		mp_row.add_child(emote_btn)
+
+		var sync_btn := Button.new()
+		sync_btn.text = "⟳"
+		sync_btn.tooltip_text = "Request state resync from Host"
+		sync_btn.custom_minimum_size = Vector2(28, 22)
+		sync_btn.add_theme_font_size_override("font_size", 11)
+		sync_btn.pressed.connect(func():
+			if engine.network_manager.is_hosting:
+				engine.sync_network_state()
+			else:
+				engine.network_manager.dispatch_game_action("REQUEST_RESYNC", {})
+			show_toast("Syncing table state...", Color(0.55, 0.85, 1.0, 1.0))
+		)
+		mp_row.add_child(sync_btn)
 
 	# Bottom-right Stacked Action Bar
 	var action_margin := MarginContainer.new()
@@ -535,7 +761,7 @@ func setup_phase_hud() -> void:
 	action_margin.add_child(action_vbox)
 
 	primary_action_btn = Button.new()
-	primary_action_btn.text = "Next [Space]"
+	primary_action_btn.text = "Next"
 	primary_action_btn.custom_minimum_size = Vector2(210, 44)
 	primary_action_btn.add_theme_font_size_override("font_size", 13)
 	primary_action_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -573,6 +799,36 @@ func update_phase_ui() -> void:
 		var stack_hint := " | Stack: %d [ENTER to Resolve]" % engine.active_stack.size() if not engine.active_stack.is_empty() else ""
 		priority_ui_label.text = "Priority: %s (Passes: %d/4) [SPACE: Action, P: Debug Step]%s" % [prio_name, tm.priority_passes_count, stack_hint]
 
+	if mp_priority_label:
+		var is_mp: bool = engine.is_network_multiplayer()
+		var p_status := ""
+		if tm.priority_player_id == engine.local_player_id:
+			p_status = "⚡ YOUR PRIORITY" + (" (Yielding)" if tm.pass_until_my_turn else "")
+			mp_priority_label.add_theme_color_override("font_color", Color(0.55, 0.96, 0.65, 1.0))
+		elif engine.is_human_seat(tm.priority_player_id):
+			p_status = "⏳ Waiting for %s..." % prio_name
+			mp_priority_label.add_theme_color_override("font_color", Color(0.62, 0.85, 1.0, 1.0))
+		else:
+			p_status = "🤖 %s thinking..." % prio_name
+			mp_priority_label.add_theme_color_override("font_color", Color(0.95, 0.82, 0.48, 0.95))
+		if is_mp and engine.network_manager:
+			var seat_chips: Array[String] = []
+			for s_id in [1, 2, 3, 4]:
+				var tag := "P%d" % s_id
+				if engine.is_player_eliminated(s_id):
+					tag += "💀"
+				elif not engine.is_human_seat(s_id):
+					tag += "🤖"
+				elif tm.priority_player_id == s_id:
+					tag += "⚡"
+				elif bool(engine.network_manager.seat_yielding.get(s_id, false)):
+					tag += "⏭"
+				else:
+					tag += "✓"
+				seat_chips.append(tag)
+			p_status += "   |   " + "  ".join(seat_chips)
+		mp_priority_label.text = p_status
+
 	for p in phase_step_buttons.keys():
 		var btn: Button = phase_step_buttons[p]
 		var is_current: bool = (p == tm.current_turn_phase)
@@ -593,27 +849,57 @@ func update_phase_ui() -> void:
 		btn.add_theme_stylebox_override("normal", s)
 		btn.add_theme_stylebox_override("hover", s)
 
+	if yield_turn_btn:
+		var is_yielding: bool = bool(tm.pass_until_my_turn)
+		yield_turn_btn.text = "⏭ Yielding" if is_yielding else "⏭ Yield"
+		var ys := StyleBoxFlat.new()
+		ys.corner_radius_top_left = 5; ys.corner_radius_top_right = 5; ys.corner_radius_bottom_left = 5; ys.corner_radius_bottom_right = 5
+		if is_yielding:
+			ys.bg_color = Color(0.18, 0.34, 0.24, 0.98); ys.border_color = Color(0.45, 0.92, 0.55, 1.0); ys.set_border_width_all(2)
+		else:
+			ys.bg_color = Color(0.12, 0.13, 0.17, 0.85); ys.border_color = Color(0.28, 0.3, 0.38, 0.6); ys.set_border_width_all(1)
+		yield_turn_btn.add_theme_stylebox_override("normal", ys)
+		yield_turn_btn.add_theme_stylebox_override("hover", ys)
+
 	if primary_action_btn:
-		if not engine.active_stack.is_empty():
+		var holds_local_prio: bool = (tm.priority_player_id == engine.local_player_id)
+		primary_action_btn.disabled = not holds_local_prio
+		if not holds_local_prio:
+			primary_action_btn.text = "Waiting: %s" % prio_name.left(14)
+		elif not engine.active_stack.is_empty():
 			var top_item = engine.active_stack[-1]
 			var top_name: String = str(top_item.name) if not (top_item is Node3D) else str(top_item.card_data.get("name", "Spell"))
-			primary_action_btn.text = "Resolve: %s [Space]" % top_name.left(14)
+			primary_action_btn.text = "Resolve: %s" % top_name.left(18)
 		elif tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS:
 			var atk_count := 0
 			for c in engine.battlefield_non_lands:
 				if is_instance_valid(c) and bool(c.get("is_attacking")): atk_count += 1
-			primary_action_btn.text = ("Confirm Attackers (%d)" % atk_count if atk_count > 0 else "Skip Combat") + " [Space]"
+			primary_action_btn.text = "Confirm Attackers (%d)" % atk_count if atk_count > 0 else "Skip Combat"
 		elif tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS:
 			var blk_count := 0
 			for c in engine.battlefield_non_lands:
 				if is_instance_valid(c) and bool(c.get("is_blocking")): blk_count += 1
-			primary_action_btn.text = ("Confirm Blockers (%d)" % blk_count if blk_count > 0 else "No Blocks") + " [Space]"
+			primary_action_btn.text = "Confirm Blockers (%d)" % blk_count if blk_count > 0 else "No Blocks"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.UNTAP:
+			primary_action_btn.text = "To Upkeep"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.UPKEEP:
+			primary_action_btn.text = "To Draw"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.DRAW_STEP:
+			primary_action_btn.text = "To Main 1"
 		elif tm.current_turn_phase == TurnManager.TurnPhase.PRECOMBAT_MAIN:
-			primary_action_btn.text = ("To Combat" if tm._has_eligible_attackers(tm.active_player_id) else "End Turn") + " [Space]"
+			primary_action_btn.text = "To Combat" if tm._has_eligible_attackers(tm.active_player_id) else "End Turn"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_BEGIN:
+			primary_action_btn.text = "Declare Attackers"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DAMAGE:
+			primary_action_btn.text = "End Combat"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_END:
+			primary_action_btn.text = "To Main 2"
 		elif tm.current_turn_phase == TurnManager.TurnPhase.POSTCOMBAT_MAIN:
-			primary_action_btn.text = "End Turn [Space]"
+			primary_action_btn.text = "End Turn"
+		elif tm.current_turn_phase == TurnManager.TurnPhase.END:
+			primary_action_btn.text = "To Cleanup"
 		else:
-			primary_action_btn.text = "Next / Pass [Space]"
+			primary_action_btn.text = "Next Turn"
 
 func setup_card_preview_ui() -> void:
 	card_preview_canvas = CanvasLayer.new()
@@ -896,7 +1182,57 @@ func hide_loading_screen() -> void:
 		loading_canvas.queue_free()
 		loading_canvas = null
 
-func start_generic_targeting(prompt: String, callback: Callable, target_req: String = "", source_card: Node3D = null) -> void:
+func get_targeting_color(effect_hint: String) -> Color:
+	var el := effect_hint.to_lower()
+	if "damage" in el or "destroy" in el or "exile" in el or "sacrifice" in el or "counter target" in el or "-1/-1" in el or "loses " in el or "mill" in el or "discard" in el or "tap target" in el or "goad" in el or "doesn't untap" in el:
+		return Color(0.98, 0.22, 0.22, 1.0)
+	if "attach" in el or "equip" in el or "gain" in el or "+1/+1" in el or "untap" in el or "hexproof" in el or "indestructible" in el or "draw" in el or "connive" in el or "menace" in el or "flying" in el or "trample" in el or "lifelink" in el or "vigilance" in el or "first strike" in el or "double strike" in el or "haste" in el or "earthbend" in el:
+		return Color(0.24, 0.92, 0.42, 1.0)
+	return Color(0.24, 0.92, 0.42, 1.0)
+
+func _apply_legal_target_highlights(target_req: String, source_card: Node3D, col: Color) -> void:
+	if not engine: return
+	var pools: Array = engine.battlefield_non_lands + engine.battlefield_lands + engine.active_stack
+	for p in pools:
+		if p is Node3D and is_instance_valid(p):
+			if p.has_method("set_target_highlight"):
+				var ok: bool = MagicRules.is_legal_target(p, target_req, engine.local_player_id, source_card) if not target_req.is_empty() else true
+				p.set_target_highlight(ok, col)
+			if "attachments" in p:
+				for att in p.attachments:
+					if is_instance_valid(att) and att.has_method("set_target_highlight"):
+						var ok_a: bool = MagicRules.is_legal_target(att, target_req, engine.local_player_id, source_card) if not target_req.is_empty() else true
+						att.set_target_highlight(ok_a, col)
+	if "command_info_stations" in engine:
+		for pid in engine.command_info_stations.keys():
+			var st: Dictionary = engine.command_info_stations[pid]
+			var b_mat: StandardMaterial3D = st.get("border_mat", null)
+			if b_mat:
+				var p_ok: bool = (not engine.is_player_eliminated(int(pid))) and (MagicRules.is_legal_target(int(pid), target_req, engine.local_player_id, source_card) if not target_req.is_empty() else true)
+				if p_ok:
+					b_mat.albedo_color = col
+					b_mat.emission_enabled = true
+					b_mat.emission = col
+					b_mat.emission_energy_multiplier = 1.25
+
+func _clear_all_target_highlights() -> void:
+	if not engine: return
+	for p in engine.battlefield_non_lands + engine.battlefield_lands + engine.active_stack:
+		if p is Node3D and is_instance_valid(p):
+			if p.has_method("set_target_highlight"): p.set_target_highlight(false)
+			if "attachments" in p:
+				for att in p.attachments:
+					if is_instance_valid(att) and att.has_method("set_target_highlight"): att.set_target_highlight(false)
+	if "command_info_stations" in engine:
+		for pid in engine.command_info_stations.keys():
+			var st: Dictionary = engine.command_info_stations[pid]
+			var b_mat: StandardMaterial3D = st.get("border_mat", null)
+			if b_mat:
+				b_mat.emission_enabled = false
+		if engine.has_method("refresh_command_info_stations"):
+			engine.refresh_command_info_stations()
+
+func start_generic_targeting(prompt: String, callback: Callable, target_req: String = "", source_card: Node3D = null, effect_hint: String = "") -> void:
 	cancel_attachment_targeting()
 	var req_l := target_req.to_lower()
 	if "graveyard" in req_l or "exile" in req_l:
@@ -919,6 +1255,8 @@ func start_generic_targeting(prompt: String, callback: Callable, target_req: Str
 	active_target_callback = callback
 	active_target_requirement = target_req
 	active_target_source = source_card
+	var eff_src := effect_hint if not effect_hint.is_empty() else (str(MagicRules.get_card_attribute(source_card.card_data, "oracle_text", "")) if source_card != null and is_instance_valid(source_card) else prompt)
+	_apply_legal_target_highlights(target_req, source_card, get_targeting_color(eff_src))
 
 	targeting_hud_canvas = CanvasLayer.new()
 	targeting_hud_canvas.name = "GenericTargetingHUD"
@@ -933,15 +1271,26 @@ func start_generic_targeting(prompt: String, callback: Callable, target_req: Str
 	var panel := PanelContainer.new()
 	margin.add_child(panel)
 
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 12)
+	panel.add_child(hbox)
+
 	var lbl := Label.new()
-	lbl.text = "%s (Press ESC to Cancel)" % prompt.to_upper()
-	panel.add_child(lbl)
+	lbl.text = prompt.to_upper()
+	hbox.add_child(lbl)
+
+	var cancel_t_btn := Button.new()
+	cancel_t_btn.text = "✕ Cancel"
+	cancel_t_btn.custom_minimum_size = Vector2(92, 34)
+	cancel_t_btn.pressed.connect(func(): cancel_attachment_targeting())
+	hbox.add_child(cancel_t_btn)
 	apply_custom_font(targeting_hud_canvas)
 
 func select_target(target_object) -> void:
 	if active_target_callback.is_valid():
 		if not active_target_requirement.is_empty():
 			if not MagicRules.is_legal_target(target_object, active_target_requirement, engine.local_player_id, active_target_source):
+				show_toast("Not a legal target (%s)" % active_target_requirement, Color(0.98, 0.35, 0.30, 1.0))
 				return
 		var cb := active_target_callback
 		cancel_attachment_targeting()
@@ -955,6 +1304,10 @@ func start_attachment_targeting(attachment_card: Node3D) -> void:
 
 	targeting_attachment = attachment_card
 	if attachment_card.has_method("set_highlight"): attachment_card.set_highlight(true)
+	var att_req := "creature you control"
+	if "parsed_abilities" in attachment_card and not str(attachment_card.parsed_abilities.get("enchant_target", "")).is_empty():
+		att_req = str(attachment_card.parsed_abilities.get("enchant_target", "creature"))
+	_apply_legal_target_highlights(att_req, attachment_card, Color(0.24, 0.92, 0.42, 1.0))
 
 	targeting_hud_canvas = CanvasLayer.new()
 	targeting_hud_canvas.name = "AttachmentTargetingHUD"
@@ -969,12 +1322,23 @@ func start_attachment_targeting(attachment_card: Node3D) -> void:
 	var panel := PanelContainer.new()
 	margin.add_child(panel)
 
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 12)
+	panel.add_child(hbox)
+
 	var lbl := Label.new()
-	lbl.text = "TARGET CREATURE TO ATTACH/EQUIP [%s]  (Press A or ESC to Cancel)" % attachment_card.card_data.get("name", "Card").to_upper()
-	panel.add_child(lbl)
+	lbl.text = "TARGET CREATURE TO ATTACH/EQUIP [%s]" % attachment_card.card_data.get("name", "Card").to_upper()
+	hbox.add_child(lbl)
+
+	var cancel_a_btn := Button.new()
+	cancel_a_btn.text = "✕ Cancel"
+	cancel_a_btn.custom_minimum_size = Vector2(92, 34)
+	cancel_a_btn.pressed.connect(func(): cancel_attachment_targeting())
+	hbox.add_child(cancel_a_btn)
 	apply_custom_font(targeting_hud_canvas)
 
 func cancel_attachment_targeting() -> void:
+	_clear_all_target_highlights()
 	if targeting_attachment and is_instance_valid(targeting_attachment) and targeting_attachment.has_method("set_highlight"):
 		targeting_attachment.set_highlight(false)
 	targeting_attachment = null
@@ -992,6 +1356,7 @@ func open_discard_choice(amount: int, on_complete: Callable = Callable()) -> voi
 		if on_complete.is_valid(): on_complete.call(false)
 		return
 	_discard_complete_cb = on_complete
+	if engine: engine.set_meta("last_discarded_nonland_count", 0)
 	discard_remaining = mini(amount, engine.hand_cards.size())
 	if search_canvas and is_instance_valid(search_canvas):
 		search_canvas.queue_free(); search_canvas = null
@@ -1090,10 +1455,15 @@ func open_zone_viewer(zone_title: String, zone_cards: Array, zone_owner_id: int 
 		elif "DISCARD" in zone_title.to_upper() and zone_owner_id == engine.local_player_id:
 			btn.tooltip_text = "Click to Discard this card"
 			btn.pressed.connect(func():
+				if not MagicRules.is_land(card_node.card_data):
+					var prev_nl: int = int(engine.get_meta("last_discarded_nonland_count")) if engine.has_meta("last_discarded_nonland_count") else 0
+					engine.set_meta("last_discarded_nonland_count", prev_nl + 1)
 				engine.hand_cards.erase(card_node)
 				engine.player_hands.get(engine.local_player_id, []).erase(card_node)
 				engine.zone_manager.update_hand_positions(true)
 				engine._on_card_to_graveyard(card_node)
+				if engine.has_method("check_and_queue_triggers"):
+					engine.check_and_queue_triggers("DISCARD", card_node, engine.local_player_id)
 				btn.queue_free()
 				discard_remaining = maxi(0, discard_remaining - 1)
 				if discard_remaining <= 0 or engine.hand_cards.is_empty():
@@ -1155,6 +1525,36 @@ func open_zone_viewer(zone_title: String, zone_cards: Array, zone_owner_id: int 
 					search_canvas.queue_free(); search_canvas = null
 					engine.cast_from_graveyard(card_node, "unearth", un_cost, 0)
 				)
+			else:
+				var kw_c_gy: Dictionary = pa.get("kw_costs", {})
+				var gy_mode := ""
+				var gy_cost := ""
+				for m_k in ["scavenge", "embalm", "eternalize", "encore", "disturb", "harmonize", "mayhem"]:
+					var mc := str(kw_c_gy.get(m_k, ""))
+					if not mc.is_empty():
+						gy_mode = m_k; gy_cost = mc; break
+				if gy_mode.is_empty():
+					var base_mc := str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", ""))
+					if card_node.has_method("has_keyword") and bool(card_node.has_keyword("jump-start")) and not engine.hand_cards.is_empty():
+						gy_mode = "jump-start"; gy_cost = base_mc
+					elif card_node.has_method("has_keyword") and bool(card_node.has_keyword("retrace")):
+						for hc in engine.hand_cards:
+							if is_instance_valid(hc) and MagicRules.is_land(hc.card_data):
+								gy_mode = "retrace"; gy_cost = base_mc; break
+				if not gy_mode.is_empty():
+					var b_lbl := Label.new()
+					b_lbl.text = "%s %s" % [gy_mode.to_upper(), gy_cost]
+					b_lbl.add_theme_font_size_override("font_size", 11)
+					b_lbl.add_theme_color_override("font_color", Color(0.45, 0.95, 0.65, 1.0))
+					b_lbl.position = Vector2(8, 6)
+					btn.add_child(b_lbl)
+					btn.tooltip_text = "Click to %s (%s)" % [gy_mode.capitalize(), gy_cost]
+					var gm_cap := gy_mode
+					var gc_cap := gy_cost
+					btn.pressed.connect(func():
+						search_canvas.queue_free(); search_canvas = null
+						engine.cast_from_graveyard(card_node, gm_cap, gc_cap, 0)
+					)
 
 		grid.add_child(btn)
 		card_button_map[card_node] = btn
@@ -1288,7 +1688,14 @@ func open_token_spawner() -> void:
 func open_activated_abilities_menu(card_node: Node3D) -> void:
 	var existing_act := engine.get_node_or_null("ActivatedAbilitiesUI")
 	if existing_act: existing_act.queue_free()
-	var abilities: Array = card_node.get_activated_abilities()
+	var abilities: Array = card_node.get_activated_abilities().duplicate()
+	if card_node.has_meta("is_commander") and bool(card_node.get_meta("is_commander")) and MagicRules.is_creature(card_node.card_data, 0, card_node):
+		var cmd_owner: int = engine.get_card_owner_id(card_node)
+		for bg in engine.battlefield_non_lands + engine.battlefield_lands:
+			if is_instance_valid(bg) and engine.get_card_owner_id(bg) == cmd_owner and "parsed_abilities" in bg:
+				for gca in bg.parsed_abilities.get("granted_commander_abilities", []):
+					for g_act in gca.get("activated_abilities", []):
+						abilities.append(g_act)
 	var loy_abilities: Array = []
 	if MagicRules.is_planeswalker(card_node.card_data):
 		loy_abilities = card_node.parsed_abilities.get("loyalty_abilities", []).duplicate()
@@ -1400,11 +1807,29 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 		var target_req: String = str(ab.get("target_requirement", ""))
 		var btn := Button.new()
 		btn.text = ("Equip %s: %s" % [cost_raw, effect_raw]) if bool(ab.get("is_equip", false)) else ("%s: %s" % [cost_raw, effect_raw])
-		if sorcery_only and not engine.turn_manager.can_act_sorcery_speed(engine.local_player_id):
+		var cost_l_btn := cost_raw.to_lower()
+		var needs_discard_cnt := (AbilityResolver._extract_number(cost_l_btn, "discard ") if "discard " in cost_l_btn else 0)
+		var needs_tap_enchanted := ("tap enchanted" in cost_l_btn)
+		var ench_host: Node3D = card_node.get("attached_to") as Node3D if ("attached_to" in card_node) else null
+		var restr_res := MagicRules.can_activate_ability_restrictions(card_node, ab, engine.local_player_id, engine)
+		if engine.is_activated_ability_suppressed(card_node):
 			btn.disabled = true
-			btn.text += " [Sorcery Speed]"
-		var rem_c_rx := RegEx.new()
-		rem_c_rx.compile("remove\\s+(a|an|one|two|three|four|five|\\d+)\\s+([a-z0-9+/\\-]+)\\s+counter")
+			btn.text += " [Abilities Disabled]"
+		elif not bool(restr_res.get("allowed", true)):
+			btn.disabled = true
+			btn.text += " [%s]" % str(restr_res.get("reason", "Restricted"))
+		elif needs_tap_enchanted and (ench_host == null or not is_instance_valid(ench_host) or ench_host.is_tapped):
+			btn.disabled = true
+			btn.text += " [Enchanted Tapped]"
+		elif needs_discard_cnt > 0 and engine.hand_cards.size() < needs_discard_cnt:
+			btn.disabled = true
+			btn.text += " [Need Discard]"
+		elif "exiled with" in cost_l_btn:
+			var lk_menu: Array = card_node.get_meta("linked_exiled_cards") if card_node.has_meta("linked_exiled_cards") else []
+			if lk_menu.is_empty():
+				btn.disabled = true
+				btn.text += " [No Exiled Card]"
+		var rem_c_rx := MagicRules.rx("remove\\s+(a|an|one|two|three|four|five|\\d+)\\s+([a-z0-9+/\\-]+)\\s+counter")
 		var rem_m := rem_c_rx.search(cost_raw.to_lower())
 		var rem_cnt: int = 0
 		var rem_type: String = ""
@@ -1441,6 +1866,7 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 
 			var finalize_with_sac = func(chosen_tgt: Variant, sac_perm: Node3D):
 				if needs_tap and card_node.is_tapped: return
+				if needs_tap_enchanted and (ench_host == null or not is_instance_valid(ench_host) or ench_host.is_tapped): return
 				var eff_lower := effect_raw.to_lower()
 				if "add " in eff_lower:
 					var m_abs := OracleParser.parse_mana_abilities(card_node.card_data, card_node)
@@ -1457,6 +1883,10 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 					elif rem_type == "-1/-1" and card_node.has_method("modify_counters"): card_node.modify_counters(rem_cnt)
 					elif card_node.has_method("modify_named_counter"): card_node.modify_named_counter(rem_type, -rem_cnt)
 				if needs_tap: card_node.toggle_tap()
+				if needs_tap_enchanted and ench_host != null and is_instance_valid(ench_host) and not ench_host.is_tapped:
+					ench_host.toggle_tap()
+				if "exiled with" in cost_l_btn:
+					AbilityResolver._handle_put_linked_exile_to_gy(card_node, engine)
 				if sac_perm != null and is_instance_valid(sac_perm):
 					engine._on_card_to_graveyard(sac_perm)
 				if "add " in eff_lower:
@@ -1467,9 +1897,12 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 							engine.spawn_mana_produced_animation(card_node, [c])
 					update_mana_ui()
 				else:
+					if engine and engine.turn_manager:
+						var ak := "act_cnt_%d_%s" % [int(engine.turn_manager.turn_number), cost_raw]
+						card_node.set_meta(ak, int(card_node.get_meta(ak) if card_node.has_meta(ak) else 0) + 1)
 					engine._finalize_push_ability_to_stack(card_node, ab, "Activated", chosen_tgt)
 
-			var execute_activation = func(chosen_tgt: Variant):
+			var execute_activation_after_discard = func(chosen_tgt: Variant):
 				var cost_l := cost_raw.to_lower()
 				if not ("sacrifice" in cost_l):
 					finalize_with_sac.call(chosen_tgt, null)
@@ -1506,6 +1939,20 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 					if s_idx >= 0 and s_idx < sac_cands.size():
 						finalize_with_sac.call(chosen_tgt, sac_cands[s_idx])
 				)
+
+			var execute_activation = func(chosen_tgt: Variant):
+				var cost_l_d := cost_raw.to_lower()
+				if "discard " in cost_l_d:
+					var d_amt := AbilityResolver._extract_number(cost_l_d, "discard ")
+					if engine.hand_cards.size() < d_amt:
+						show_toast("Not enough cards in hand to discard!")
+						return
+					open_discard_choice(d_amt, func(did_disc: bool):
+						if did_disc:
+							execute_activation_after_discard.call(chosen_tgt)
+					)
+					return
+				execute_activation_after_discard.call(chosen_tgt)
 
 			var run_with_x := func(chosen_tgt):
 				if "{X}" in cost_raw.to_upper():
@@ -1553,6 +2000,85 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 		)
 		vbox.add_child(crew_btn)
 
+	var kw_c: Dictionary = card_node.parsed_abilities.get("kw_costs", {}) if "parsed_abilities" in card_node else {}
+	var outlast_c: String = str(kw_c.get("outlast", ""))
+	if not outlast_c.is_empty():
+		var out_btn := Button.new()
+		out_btn.text = "Outlast (%s, {T}: +1/+1 counter)" % outlast_c
+		out_btn.disabled = card_node.is_tapped or card_node.has_summoning_sickness or not engine.turn_manager.can_act_sorcery_speed(engine.local_player_id)
+		out_btn.pressed.connect(func():
+			popup.queue_free()
+			if engine.can_pay_and_drain_cost(outlast_c, engine.local_player_id, {"is_activated": true}):
+				card_node.toggle_tap()
+				if card_node.has_method("modify_counters"): card_node.modify_counters(1)
+		)
+		vbox.add_child(out_btn)
+	var reconf_c: String = str(kw_c.get("reconfigure", ""))
+	if not reconf_c.is_empty():
+		var rec_btn := Button.new()
+		rec_btn.text = "Reconfigure (%s)" % reconf_c
+		rec_btn.disabled = not engine.turn_manager.can_act_sorcery_speed(engine.local_player_id)
+		rec_btn.pressed.connect(func():
+			popup.queue_free()
+			if card_node.get("attached_to") != null:
+				if engine.can_pay_and_drain_cost(reconf_c, engine.local_player_id, {"is_activated": true}):
+					engine.zone_manager.detach_card(card_node)
+			else:
+				start_generic_targeting("RECONFIGURE — TARGET CREATURE", func(tgt):
+					if tgt is Node3D and is_instance_valid(tgt) and engine.can_pay_and_drain_cost(reconf_c, engine.local_player_id, {"is_activated": true}):
+						engine.zone_manager.attach_card_to_creature(card_node, tgt, false)
+				, "creature you control", card_node)
+		)
+		vbox.add_child(rec_btn)
+	var fort_c: String = str(kw_c.get("fortify", ""))
+	if not fort_c.is_empty():
+		var f_btn := Button.new()
+		f_btn.text = "Fortify (%s)" % fort_c
+		f_btn.disabled = not engine.turn_manager.can_act_sorcery_speed(engine.local_player_id)
+		f_btn.pressed.connect(func():
+			popup.queue_free()
+			start_generic_targeting("FORTIFY — TARGET LAND", func(tgt):
+				if tgt is Node3D and is_instance_valid(tgt) and engine.can_pay_and_drain_cost(fort_c, engine.local_player_id, {"is_activated": true}):
+					engine.zone_manager.attach_card_to_creature(card_node, tgt, false)
+			, "land you control", card_node)
+		)
+		vbox.add_child(f_btn)
+	var kw_n_m: Dictionary = card_node.parsed_abilities.get("kw_numbers", {}) if "parsed_abilities" in card_node else {}
+	var adapt_n: int = int(kw_n_m.get("adapt", 0))
+	if adapt_n > 0:
+		var ad_btn := Button.new()
+		ad_btn.text = "Adapt %d" % adapt_n
+		ad_btn.pressed.connect(func():
+			popup.queue_free()
+			if card_node.counter_amount == 0 and card_node.has_method("modify_counters"):
+				card_node.modify_counters(adapt_n)
+		)
+		vbox.add_child(ad_btn)
+	var mon_n: int = int(kw_n_m.get("monstrosity", 0))
+	if mon_n > 0 and not (card_node.has_meta("is_monstrous") and bool(card_node.get_meta("is_monstrous"))):
+		var mn_btn := Button.new()
+		mn_btn.text = "Monstrosity %d" % mon_n
+		mn_btn.pressed.connect(func():
+			popup.queue_free()
+			card_node.set_meta("is_monstrous", true)
+			if card_node.has_method("modify_counters"): card_node.modify_counters(mon_n)
+		)
+		vbox.add_child(mn_btn)
+	if card_node.has_method("has_keyword") and bool(card_node.has_keyword("station")):
+		var st_btn := Button.new()
+		st_btn.text = "Station (Tap another creature for charge counters)"
+		st_btn.disabled = not engine.turn_manager.can_act_sorcery_speed(engine.local_player_id)
+		st_btn.pressed.connect(func():
+			popup.queue_free()
+			start_generic_targeting("STATION — TAP ANOTHER CREATURE", func(tgt):
+				if tgt is Node3D and is_instance_valid(tgt) and tgt != card_node and not tgt.is_tapped and MagicRules.is_creature(tgt.card_data, 0, tgt):
+					tgt.toggle_tap()
+					var p_add := maxi(0, int(tgt.dynamic_power))
+					if p_add > 0 and card_node.has_method("modify_named_counter"):
+						card_node.modify_named_counter("charge", p_add)
+			, "creature you control", card_node)
+		)
+		vbox.add_child(st_btn)
 	if can_transform:
 		var tr_btn := Button.new()
 		var next_face: int = 1 - card_node.active_face_index
@@ -1653,7 +2179,7 @@ func open_counter_manager(card_node: Node3D) -> void:
 		var val_lbl := Label.new()
 		val_lbl.custom_minimum_size = Vector2(30, 0)
 		val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		val_lbl.text = str(card_node.counter_amount if ct == "+1/+1" else card_node.get_named_counter(ct))
+		val_lbl.text = str(int(card_node.counter_amount) if ct == "+1/+1" else int(card_node.get_named_counter(ct)))
 
 		var minus_btn := Button.new()
 		minus_btn.text = "-"
@@ -1687,7 +2213,21 @@ func open_counter_manager(card_node: Node3D) -> void:
 	apply_custom_font(popup)
 
 
+func open_put_from_hand_on_library(count: int, to_bottom: bool = false) -> void:
+	if count <= 0 or engine.hand_cards.is_empty(): return
+	var remaining := mini(count, engine.hand_cards.size())
+	var dest_lbl := "BOTTOM" if to_bottom else "TOP"
+	var title_str := "PUT %d CARD(S) FROM HAND ON %s OF LIBRARY" % [remaining, dest_lbl]
+	open_zone_viewer(title_str, engine.hand_cards, engine.local_player_id, func(chosen_c: Node3D):
+		if is_instance_valid(chosen_c):
+			if to_bottom: engine.zone_manager.move_to_bottom_library(chosen_c)
+			else: engine.zone_manager.move_to_top_library(chosen_c)
+		if remaining - 1 > 0 and not engine.hand_cards.is_empty():
+			call_deferred("open_put_from_hand_on_library", remaining - 1, to_bottom)
+	)
+
 func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Callable) -> void:
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	var existing := engine.get_node_or_null("GenericChoiceUI")
 	if existing: existing.queue_free()
 
@@ -1739,6 +2279,12 @@ func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Call
 			on_chosen.call(idx)
 		)
 		vbox.add_child(btn)
+
+	var cancel_c_btn := Button.new()
+	cancel_c_btn.text = "Cancel"
+	cancel_c_btn.custom_minimum_size = Vector2(300, 36)
+	cancel_c_btn.pressed.connect(func(): popup.queue_free())
+	vbox.add_child(cancel_c_btn)
 
 	apply_custom_font(popup)
 
@@ -1851,7 +2397,9 @@ func show_mana_choice_popup(card_node: Node3D, colors: Array) -> void:
 			engine.mana_pool[color] += 1
 			engine.event_ledger.log_event(GameEventLedger.EventType.MANA_ADDED, {"color": color, "amount": 1})
 			var c_ref := instance_from_id(card_id) as Node3D if card_id != 0 else null
-			var anim_tgt: Variant = c_ref if (c_ref and is_instance_valid(c_ref)) else spawn_pos
+			var anim_tgt: Variant = spawn_pos
+			if c_ref and is_instance_valid(c_ref):
+				anim_tgt = c_ref
 			engine.spawn_mana_produced_animation(anim_tgt, [color])
 			update_mana_ui()
 			popup.queue_free()
@@ -2611,6 +3159,24 @@ func toggle_settings_menu() -> void:
 	vbox.add_child(title)
 	vbox.add_child(HSeparator.new())
 
+	var jit_btn := Button.new()
+	var _jit_lbl := func() -> String:
+		var on_v: bool = bool(engine.organic_card_jitter) if "organic_card_jitter" in engine else true
+		return "Natural Card Placement: ON" if on_v else "Natural Card Placement: OFF"
+	jit_btn.text = _jit_lbl.call()
+	jit_btn.custom_minimum_size = Vector2(0, 38)
+	jit_btn.pressed.connect(func():
+		if "organic_card_jitter" in engine:
+			engine.organic_card_jitter = not engine.organic_card_jitter
+			if engine.has_method("_save_table_settings"): engine._save_table_settings()
+			if engine.zone_manager:
+				engine.zone_manager.update_battlefield_positions(true)
+				if engine.zone_manager.has_method("reposition_all_piles"):
+					engine.zone_manager.reposition_all_piles()
+			jit_btn.text = _jit_lbl.call()
+	)
+	vbox.add_child(jit_btn)
+
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 12)
@@ -2969,9 +3535,9 @@ func update_prefetch_progress(done: int, total: int) -> void:
 		var pill := PanelContainer.new()
 		pill.name = "Pill"
 		pill.anchor_left = 1.0; pill.anchor_right = 1.0
-		pill.anchor_top = 1.0; pill.anchor_bottom = 1.0
+		pill.anchor_top = 0.0; pill.anchor_bottom = 0.0
 		pill.offset_left = -250; pill.offset_right = -16
-		pill.offset_top = -54; pill.offset_bottom = -16
+		pill.offset_top = 74; pill.offset_bottom = 110
 		canvas.add_child(pill)
 		var lbl := Label.new()
 		lbl.name = "Lbl"
@@ -3221,33 +3787,86 @@ func open_multiplayer_lobby() -> void:
 	engine.add_child(lobby_canvas)
 
 	var bg := ColorRect.new()
-	bg.color = Color(0, 0, 0, 0.78)
+	bg.color = Color(0.02, 0.03, 0.06, 0.80)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	lobby_canvas.add_child(bg)
+
+	var vp_sz := engine.get_viewport().get_visible_rect().size
+	var is_compact := vp_sz.x < 820.0 or vp_sz.y < 520.0
+
+	var pill_btn := StyleBoxFlat.new()
+	pill_btn.bg_color = Color(0.13, 0.17, 0.26, 0.96); pill_btn.border_color = Color(0.45, 0.58, 0.78, 0.85); pill_btn.set_border_width_all(1)
+	pill_btn.set_corner_radius_all(12); pill_btn.content_margin_left = 12; pill_btn.content_margin_right = 12
+	var hover_btn := pill_btn.duplicate() as StyleBoxFlat
+	hover_btn.bg_color = Color(0.20, 0.26, 0.38, 1.0); hover_btn.border_color = Color(0.95, 0.80, 0.42, 1.0)
+	var del_style := pill_btn.duplicate() as StyleBoxFlat
+	del_style.bg_color = Color(0.38, 0.13, 0.14, 0.96); del_style.border_color = Color(0.88, 0.35, 0.35, 0.95)
+	var start_style := pill_btn.duplicate() as StyleBoxFlat
+	start_style.bg_color = Color(0.14, 0.38, 0.22, 0.98); start_style.border_color = Color(0.42, 0.85, 0.52, 1.0); start_style.set_border_width_all(2)
+	var showcase_style := StyleBoxFlat.new()
+	showcase_style.bg_color = Color(0.05, 0.07, 0.12, 0.94); showcase_style.border_color = Color(0.86, 0.72, 0.34, 0.92)
+	showcase_style.set_border_width_all(2); showcase_style.set_corner_radius_all(10); showcase_style.set_content_margin_all(8)
+	var showcase_hover := showcase_style.duplicate() as StyleBoxFlat
+	showcase_hover.border_color = Color(0.98, 0.85, 0.45, 1.0)
 
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	lobby_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	var vp_sz := engine.get_viewport().get_visible_rect().size
-	panel.custom_minimum_size = Vector2(minf(540.0, vp_sz.x - 24.0), 0)
+	panel.custom_minimum_size = Vector2(minf(840.0, vp_sz.x - 16.0), minf(600.0, vp_sz.y - 16.0))
+	var p_style := StyleBoxFlat.new()
+	p_style.bg_color = Color(0.06, 0.07, 0.11, 0.96); p_style.border_color = Color(0.90, 0.75, 0.38, 0.92); p_style.set_border_width_all(2)
+	p_style.set_corner_radius_all(18)
+	p_style.content_margin_left = 14 if is_compact else 24; p_style.content_margin_right = 14 if is_compact else 24
+	p_style.content_margin_top = 12 if is_compact else 18; p_style.content_margin_bottom = 12 if is_compact else 18
+	panel.add_theme_stylebox_override("panel", p_style)
 	center.add_child(panel)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(vbox)
+	var outer_vbox := VBoxContainer.new()
+	outer_vbox.add_theme_constant_override("separation", 10)
+	panel.add_child(outer_vbox)
+
+	# Header matching Single Player Setup
+	var hdr_hbox := HBoxContainer.new()
+	hdr_hbox.add_theme_constant_override("separation", 10)
+	outer_vbox.add_child(hdr_hbox)
+
+	var back_btn := Button.new()
+	back_btn.text = "← Main Menu"
+	back_btn.custom_minimum_size = Vector2(124, 38)
+	back_btn.add_theme_stylebox_override("normal", pill_btn)
+	back_btn.add_theme_stylebox_override("hover", hover_btn)
+	back_btn.pressed.connect(func(): open_multiplayer_lobby())
+	hdr_hbox.add_child(back_btn)
 
 	var title := Label.new()
-	title.text = "P2P 4-PLAYER LOBBY (ENET)"
+	title.text = "MULTIPLAYER SETUP"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 18)
-	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
-	vbox.add_child(title)
+	title.add_theme_font_size_override("font_size", 22)
+	title.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50, 1.0))
+	hdr_hbox.add_child(title)
+
+	var hdr_sp := Control.new()
+	hdr_sp.custom_minimum_size = Vector2(124, 38)
+	hdr_hbox.add_child(hdr_sp)
+
+	outer_vbox.add_child(HSeparator.new())
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer_vbox.add_child(scroll)
+
+	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", 10)
+	scroll.add_child(vbox)
 
 	var nm: NetworkManager = engine.network_manager
 	var status_lbl := Label.new()
-	status_lbl.text = "Status: %s" % ("Host / Connected" if (nm and nm.is_network_active()) else "Offline (Solo / AI Mode)")
+	status_lbl.text = "Status: %s" % ("Host / Connected" if (nm and nm.is_network_active()) else "Offline (Host or Join a LAN Game)")
 	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	status_lbl.add_theme_font_size_override("font_size", 13)
 	status_lbl.add_theme_color_override("font_color", Color(0.65, 0.9, 1.0, 1.0))
@@ -3255,7 +3874,7 @@ func open_multiplayer_lobby() -> void:
 
 	var seats_lbl := Label.new()
 	seats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	seats_lbl.add_theme_font_size_override("font_size", 13)
+	seats_lbl.add_theme_font_size_override("font_size", 12)
 	vbox.add_child(seats_lbl)
 
 	var refresh_seats := func():
@@ -3266,7 +3885,7 @@ func open_multiplayer_lobby() -> void:
 			if nm.seat_to_peer.has(s):
 				parts.append("Seat %d: %s%s" % [s, str(nm.seat_names.get(s, "Human")), d_ready])
 			else:
-				parts.append("Seat %d: AI Bot" % s)
+				parts.append("Seat %d: AI Bot (Random Deck)" % s)
 		seats_lbl.text = "\n".join(parts)
 	refresh_seats.call()
 
@@ -3276,24 +3895,36 @@ func open_multiplayer_lobby() -> void:
 			if is_instance_valid(status_lbl): status_lbl.text = "Status: " + txt
 		)
 
-	vbox.add_child(HSeparator.new())
-
 	var host_row := HBoxContainer.new()
 	host_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(host_row)
 	var port_in := LineEdit.new()
 	port_in.text = str(NetworkManager.DEFAULT_PORT)
 	port_in.placeholder_text = "Port (7777)"
-	port_in.custom_minimum_size = Vector2(110, 40)
+	port_in.custom_minimum_size = Vector2(96, 38)
 	host_row.add_child(port_in)
 	var host_btn := Button.new()
 	host_btn.text = "Host Game"
 	host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	host_btn.custom_minimum_size = Vector2(0, 40)
+	host_btn.custom_minimum_size = Vector2(0, 38)
+	host_btn.add_theme_stylebox_override("normal", pill_btn)
+	host_btn.add_theme_stylebox_override("hover", hover_btn)
 	host_btn.pressed.connect(func():
 		if nm: nm.host_game(int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT)
 	)
 	host_row.add_child(host_btn)
+	var copy_ip_btn := Button.new()
+	copy_ip_btn.text = "Copy LAN IP"
+	copy_ip_btn.custom_minimum_size = Vector2(104, 38)
+	copy_ip_btn.add_theme_stylebox_override("normal", pill_btn)
+	copy_ip_btn.add_theme_stylebox_override("hover", hover_btn)
+	copy_ip_btn.pressed.connect(func():
+		if nm:
+			var addr := "%s:%d" % [nm.get_local_lan_ip(), int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT]
+			DisplayServer.clipboard_set(addr)
+			show_toast("Copied LAN address: " + addr, Color(0.55, 0.92, 0.65, 1.0))
+	)
+	host_row.add_child(copy_ip_btn)
 
 	var join_row := HBoxContainer.new()
 	join_row.add_theme_constant_override("separation", 8)
@@ -3301,32 +3932,49 @@ func open_multiplayer_lobby() -> void:
 	var ip_in := LineEdit.new()
 	ip_in.placeholder_text = "Host IP (e.g. 192.168.1.50)"
 	ip_in.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ip_in.custom_minimum_size = Vector2(0, 40)
+	ip_in.custom_minimum_size = Vector2(0, 38)
 	join_row.add_child(ip_in)
 	var join_btn := Button.new()
 	join_btn.text = "Join Game"
-	join_btn.custom_minimum_size = Vector2(120, 40)
+	join_btn.custom_minimum_size = Vector2(120, 38)
+	join_btn.add_theme_stylebox_override("normal", pill_btn)
+	join_btn.add_theme_stylebox_override("hover", hover_btn)
 	join_btn.pressed.connect(func():
 		if nm: nm.join_game(ip_in.text, int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT)
 	)
 	join_row.add_child(join_btn)
 
 	vbox.add_child(HSeparator.new())
+
+	# Deck Row matching Single Player Setup
 	var deck_row := HBoxContainer.new()
 	deck_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(deck_row)
+	var d_prev := Button.new(); d_prev.text = "◀"; d_prev.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_prev)
 	var my_deck_opt := OptionButton.new()
 	my_deck_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	my_deck_opt.custom_minimum_size = Vector2(0, 38)
+	my_deck_opt.custom_minimum_size = Vector2(0, 40)
+	my_deck_opt.clip_text = true
 	var cached_decks: Dictionary = engine.deck_loader._load_deck_cache() if engine.deck_loader else {}
 	for dk in cached_decks.keys():
 		my_deck_opt.add_item(str(cached_decks[dk].get("deckName", str(dk))))
 		my_deck_opt.set_item_metadata(my_deck_opt.get_item_count() - 1, dk)
 	deck_row.add_child(my_deck_opt)
+	var d_next := Button.new(); d_next.text = "▶"; d_next.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_next)
+	d_prev.pressed.connect(func():
+		var cnt := my_deck_opt.get_item_count()
+		if cnt > 0: my_deck_opt.select((my_deck_opt.selected - 1 + cnt) % cnt)
+	)
+	d_next.pressed.connect(func():
+		var cnt := my_deck_opt.get_item_count()
+		if cnt > 0: my_deck_opt.select((my_deck_opt.selected + 1) % cnt)
+	)
 
 	var submit_deck_btn := Button.new()
-	submit_deck_btn.text = "Ready / Sync Deck & Mat"
-	submit_deck_btn.custom_minimum_size = Vector2(180, 38)
+	submit_deck_btn.text = "Ready / Sync"
+	submit_deck_btn.custom_minimum_size = Vector2(130, 40)
+	submit_deck_btn.add_theme_stylebox_override("normal", pill_btn)
+	submit_deck_btn.add_theme_stylebox_override("hover", hover_btn)
 	submit_deck_btn.pressed.connect(func():
 		if not nm or not nm.is_network_active():
 			show_toast("Connect or Host first!")
@@ -3339,65 +3987,168 @@ func open_multiplayer_lobby() -> void:
 		var slv_p := str(engine.player_sleeves.get(my_seat, engine.player_sleeves.get(1, "")))
 		var mat_p := str(engine.player_playmats.get(my_seat, engine.player_playmats.get(1, "")))
 		nm.submit_local_cosmetics(slv_p, mat_p)
-		submit_deck_btn.text = "Synced!"
+		submit_deck_btn.text = "Synced ✓"
 	)
 	deck_row.add_child(submit_deck_btn)
 
+	# Large Showcase Thumbnails for Sleeve & Playmat
+	var _make_mp_slv_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and FileAccess.file_exists(path):
+			var img := Image.load_from_file(path)
+			if img and not img.is_empty():
+				img.resize(130, 180, Image.INTERPOLATE_LANCZOS)
+				return ImageTexture.create_from_image(img)
+		var def_tex: Texture2D = load("res://card_back.jpg") as Texture2D
+		if def_tex != null:
+			var def_img := def_tex.get_image()
+			if def_img and not def_img.is_empty():
+				var dup_img := def_img.duplicate() as Image
+				dup_img.resize(130, 180, Image.INTERPOLATE_LANCZOS)
+				return ImageTexture.create_from_image(dup_img)
+		var fb := Image.create(130, 180, false, Image.FORMAT_RGBA8); fb.fill(Color(0.10, 0.17, 0.34, 1.0))
+		return ImageTexture.create_from_image(fb)
+
+	var _make_mp_mat_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and FileAccess.file_exists(path):
+			var img := Image.load_from_file(path)
+			if img and not img.is_empty():
+				img.resize(240, 140, Image.INTERPOLATE_LANCZOS)
+				return ImageTexture.create_from_image(img)
+		var def_tex: Texture2D = engine._get_default_player_playmat_texture() if engine.has_method("_get_default_player_playmat_texture") else null
+		if def_tex != null:
+			var def_img := def_tex.get_image()
+			if def_img and not def_img.is_empty():
+				var dup_img := def_img.duplicate()
+				dup_img.resize(240, 140, Image.INTERPOLATE_LANCZOS)
+				return ImageTexture.create_from_image(dup_img)
+		var fb := Image.create(240, 140, false, Image.FORMAT_RGBA8); fb.fill(Color(0.11, 0.13, 0.17, 1.0))
+		return ImageTexture.create_from_image(fb)
+
+	var my_seat_init: int = nm.get_local_seat_id() if nm else 1
 	var cos_row := HBoxContainer.new()
-	cos_row.add_theme_constant_override("separation", 8)
+	cos_row.add_theme_constant_override("separation", 14)
+	cos_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(cos_row)
 
-	var mp_slv_btn := Button.new()
-	mp_slv_btn.text = "🃏 Choose Sleeve..."
-	mp_slv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mp_slv_btn.custom_minimum_size = Vector2(0, 36)
-	mp_slv_btn.pressed.connect(func():
+	# Sleeve Showcase
+	var slv_panel := PanelContainer.new()
+	slv_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slv_panel.add_theme_stylebox_override("panel", showcase_style)
+	cos_row.add_child(slv_panel)
+	var slv_vbox := VBoxContainer.new(); slv_vbox.add_theme_constant_override("separation", 5); slv_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; slv_panel.add_child(slv_vbox)
+	var slv_hdr := Label.new(); slv_hdr.text = "CARD SLEEVE"; slv_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	slv_hdr.add_theme_font_size_override("font_size", 11); slv_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0)); slv_vbox.add_child(slv_hdr)
+	var cur_slv_mp := str(engine.player_sleeves.get(my_seat_init, engine.player_sleeves.get(1, "")))
+	var slv_cc := CenterContainer.new(); slv_vbox.add_child(slv_cc)
+	var mp_slv_btn := Button.new(); mp_slv_btn.text = ""; mp_slv_btn.icon = _make_mp_slv_thumb.call(cur_slv_mp)
+	mp_slv_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_slv_btn.expand_icon = true
+	mp_slv_btn.custom_minimum_size = Vector2(80 if is_compact else 104, 112 if is_compact else 142)
+	mp_slv_btn.add_theme_stylebox_override("normal", showcase_style); mp_slv_btn.add_theme_stylebox_override("hover", showcase_hover)
+	slv_cc.add_child(mp_slv_btn)
+	var slv_lbl := Label.new(); slv_lbl.text = cur_slv_mp.get_file() if not cur_slv_mp.is_empty() else "Default Card Back"; slv_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; slv_lbl.clip_text = true; slv_lbl.add_theme_font_size_override("font_size", 11); slv_vbox.add_child(slv_lbl)
+	var mp_slv_opt := OptionButton.new(); mp_slv_opt.custom_minimum_size = Vector2(170, 28)
+	mp_slv_opt.add_item("Preset: Default Card Back", 0); mp_slv_opt.set_item_metadata(0, "")
+	var mp_b_slvs: Array = engine.get_builtin_cosmetics_list("sleeve") if engine.has_method("get_builtin_cosmetics_list") else []
+	for bi in range(mp_b_slvs.size()):
+		var b_i: Dictionary = mp_b_slvs[bi]
+		mp_slv_opt.add_item("Preset: " + str(b_i["name"]), bi + 1); mp_slv_opt.set_item_metadata(bi + 1, str(b_i["path"]))
+		if str(b_i["path"]) == cur_slv_mp: mp_slv_opt.selected = bi + 1
+	slv_vbox.add_child(mp_slv_opt)
+	var slv_b_row := HBoxContainer.new(); slv_b_row.alignment = BoxContainer.ALIGNMENT_CENTER; slv_b_row.add_theme_constant_override("separation", 6); slv_vbox.add_child(slv_b_row)
+	var slv_pick := Button.new(); slv_pick.text = "Choose Art"; slv_pick.custom_minimum_size = Vector2(90, 32); slv_pick.add_theme_stylebox_override("normal", pill_btn); slv_pick.add_theme_stylebox_override("hover", hover_btn); slv_b_row.add_child(slv_pick)
+	var slv_rst := Button.new(); slv_rst.text = "Reset"; slv_rst.custom_minimum_size = Vector2(58, 32); slv_rst.add_theme_stylebox_override("normal", del_style); slv_b_row.add_child(slv_rst)
+	var _pick_mp_slv := func():
 		if OS.get_name() == "Android": OS.request_permissions()
-		var fd := FileDialog.new()
-		fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		fd.access = FileDialog.ACCESS_FILESYSTEM
-		fd.use_native_dialog = true
-		fd.title = "Select Your Custom Sleeve"
-		fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files")
-		lobby_canvas.add_child(fd)
+		var fd := FileDialog.new(); fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE; fd.access = FileDialog.ACCESS_FILESYSTEM; fd.use_native_dialog = true
+		fd.title = "Select Your Custom Sleeve"; fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files"); lobby_canvas.add_child(fd)
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
 			engine.set_player_sleeve(my_s, path)
-			mp_slv_btn.text = "🃏 Sleeve: " + path.get_file().left(12)
+			mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file()
 			fd.queue_free()
 		)
-		fd.canceled.connect(func(): fd.queue_free())
-		fd.popup_centered(Vector2i(700, 500))
+		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
+	mp_slv_btn.pressed.connect(_pick_mp_slv); slv_pick.pressed.connect(_pick_mp_slv)
+	mp_slv_opt.item_selected.connect(func(idx: int):
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		var p_path := str(mp_slv_opt.get_item_metadata(idx))
+		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = mp_slv_opt.get_item_text(idx).replace("Preset: ", "")
 	)
-	cos_row.add_child(mp_slv_btn)
+	slv_rst.pressed.connect(func():
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		mp_slv_opt.selected = 0
+		engine.set_player_sleeve(my_s, ""); mp_slv_btn.icon = _make_mp_slv_thumb.call(""); slv_lbl.text = "Default Card Back"
+	)
 
-	var mp_mat_btn := Button.new()
-	mp_mat_btn.text = "🖼 Choose Playmat..."
-	mp_mat_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mp_mat_btn.custom_minimum_size = Vector2(0, 36)
-	mp_mat_btn.pressed.connect(func():
+	# Playmat Showcase
+	var mat_panel := PanelContainer.new()
+	mat_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mat_panel.add_theme_stylebox_override("panel", showcase_style)
+	cos_row.add_child(mat_panel)
+	var mat_vbox := VBoxContainer.new(); mat_vbox.add_theme_constant_override("separation", 5); mat_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; mat_panel.add_child(mat_vbox)
+	var mat_hdr := Label.new(); mat_hdr.text = "PLAYMAT ART"; mat_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mat_hdr.add_theme_font_size_override("font_size", 11); mat_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0)); mat_vbox.add_child(mat_hdr)
+	var cur_mat_mp := str(engine.player_playmats.get(my_seat_init, engine.player_playmats.get(1, "")))
+	var mat_cc := CenterContainer.new(); mat_vbox.add_child(mat_cc)
+	var mp_mat_btn := Button.new(); mp_mat_btn.text = ""; mp_mat_btn.icon = _make_mp_mat_thumb.call(cur_mat_mp)
+	mp_mat_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_mat_btn.expand_icon = true
+	mp_mat_btn.custom_minimum_size = Vector2(156 if is_compact else 210, 112 if is_compact else 142)
+	mp_mat_btn.add_theme_stylebox_override("normal", showcase_style); mp_mat_btn.add_theme_stylebox_override("hover", showcase_hover)
+	mat_cc.add_child(mp_mat_btn)
+	var mat_lbl := Label.new(); mat_lbl.text = cur_mat_mp.get_file() if not cur_mat_mp.is_empty() else "Default Table Mat"; mat_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; mat_lbl.clip_text = true; mat_lbl.add_theme_font_size_override("font_size", 11); mat_vbox.add_child(mat_lbl)
+	var mp_mat_opt := OptionButton.new(); mp_mat_opt.custom_minimum_size = Vector2(185, 28)
+	mp_mat_opt.add_item("Preset: Default Table Mat", 0); mp_mat_opt.set_item_metadata(0, "")
+	var mp_b_mats: Array = engine.get_builtin_cosmetics_list("playmat") if engine.has_method("get_builtin_cosmetics_list") else []
+	for mi in range(mp_b_mats.size()):
+		var m_i: Dictionary = mp_b_mats[mi]
+		mp_mat_opt.add_item("Preset: " + str(m_i["name"]), mi + 1); mp_mat_opt.set_item_metadata(mi + 1, str(m_i["path"]))
+		if str(m_i["path"]) == cur_mat_mp: mp_mat_opt.selected = mi + 1
+	mat_vbox.add_child(mp_mat_opt)
+	var mat_b_row := HBoxContainer.new(); mat_b_row.alignment = BoxContainer.ALIGNMENT_CENTER; mat_b_row.add_theme_constant_override("separation", 6); mat_vbox.add_child(mat_b_row)
+	var mat_pick := Button.new(); mat_pick.text = "Choose Art"; mat_pick.custom_minimum_size = Vector2(90, 32); mat_pick.add_theme_stylebox_override("normal", pill_btn); mat_pick.add_theme_stylebox_override("hover", hover_btn); mat_b_row.add_child(mat_pick)
+	var mat_rst := Button.new(); mat_rst.text = "Reset"; mat_rst.custom_minimum_size = Vector2(58, 32); mat_rst.add_theme_stylebox_override("normal", del_style); mat_b_row.add_child(mat_rst)
+	var _pick_mp_mat := func():
 		if OS.get_name() == "Android": OS.request_permissions()
-		var fd := FileDialog.new()
-		fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		fd.access = FileDialog.ACCESS_FILESYSTEM
-		fd.use_native_dialog = true
-		fd.title = "Select Your Custom Playmat"
-		fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files")
-		lobby_canvas.add_child(fd)
+		var fd := FileDialog.new(); fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE; fd.access = FileDialog.ACCESS_FILESYSTEM; fd.use_native_dialog = true
+		fd.title = "Select Your Custom Playmat"; fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files"); lobby_canvas.add_child(fd)
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
 			engine.set_player_playmat(my_s, path)
-			mp_mat_btn.text = "🖼 Mat: " + path.get_file().left(12)
+			mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file()
 			fd.queue_free()
 		)
-		fd.canceled.connect(func(): fd.queue_free())
-		fd.popup_centered(Vector2i(700, 500))
+		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
+	mp_mat_btn.pressed.connect(_pick_mp_mat); mat_pick.pressed.connect(_pick_mp_mat)
+	mp_mat_opt.item_selected.connect(func(idx: int):
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		var p_path := str(mp_mat_opt.get_item_metadata(idx))
+		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mp_mat_opt.get_item_text(idx).replace("Preset: ", "")
 	)
-	cos_row.add_child(mp_mat_btn)
+	mat_rst.pressed.connect(func():
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		mp_mat_opt.selected = 0
+		engine.set_player_playmat(my_s, ""); mp_mat_btn.icon = _make_mp_mat_thumb.call(""); mat_lbl.text = "Default Table Mat"
+	)
+
+	var foot_row := HBoxContainer.new()
+	foot_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(foot_row)
+
+	var disc_btn := Button.new()
+	disc_btn.text = "Disconnect"
+	disc_btn.custom_minimum_size = Vector2(130, 44)
+	disc_btn.add_theme_stylebox_override("normal", del_style)
+	disc_btn.pressed.connect(func():
+		if nm: nm.disconnect_game()
+	)
+	foot_row.add_child(disc_btn)
 
 	var start_mp_btn := Button.new()
-	start_mp_btn.text = "🚀 Start Synchronized Match (Host)"
+	start_mp_btn.text = "START MULTIPLAYER MATCH (HOST)"
+	start_mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	start_mp_btn.custom_minimum_size = Vector2(0, 44)
+	start_mp_btn.add_theme_stylebox_override("normal", start_style)
+	start_mp_btn.add_theme_stylebox_override("hover", start_style)
 	start_mp_btn.disabled = not (nm and nm.is_hosting and nm.is_network_active())
 	start_mp_btn.pressed.connect(func():
 		if not nm or not nm.is_hosting or not nm.is_network_active(): return
@@ -3411,34 +4162,14 @@ func open_multiplayer_lobby() -> void:
 		nm.submit_local_cosmetics(str(engine.player_sleeves.get(my_s, "")), str(engine.player_playmats.get(my_s, "")))
 		nm.host_start_network_match(1, final_decks)
 	)
-	vbox.add_child(start_mp_btn)
+	foot_row.add_child(start_mp_btn)
 	if nm:
 		nm.lobby_updated.connect(func():
 			if is_instance_valid(start_mp_btn):
 				start_mp_btn.disabled = not (nm.is_hosting and nm.is_network_active())
 		)
 
-	var btn_row := HBoxContainer.new()
-	btn_row.add_theme_constant_override("separation", 10)
-	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_child(btn_row)
-
-	var disc_btn := Button.new()
-	disc_btn.text = "Disconnect / Solo"
-	disc_btn.custom_minimum_size = Vector2(160, 40)
-	disc_btn.pressed.connect(func():
-		if nm: nm.disconnect_game()
-	)
-	btn_row.add_child(disc_btn)
-
-	var close_btn := Button.new()
-	close_btn.text = "Close"
-	close_btn.custom_minimum_size = Vector2(120, 40)
-	close_btn.pressed.connect(func(): open_multiplayer_lobby())
-	btn_row.add_child(close_btn)
-
 	apply_custom_font(lobby_canvas)
-
 
 func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	var popup := CanvasLayer.new()
@@ -4060,3 +4791,176 @@ func open_proliferate_popup(candidates: Array, on_confirmed: Callable) -> void:
 	btn_row.add_child(none_btn)
 
 	apply_custom_font(popup)
+
+func open_commander_damage_matrix() -> void:
+	var existing := engine.get_node_or_null("CmdDmgMatrixUI")
+	if existing: existing.queue_free(); return
+	var canvas := CanvasLayer.new()
+	canvas.name = "CmdDmgMatrixUI"
+	canvas.layer = 110
+	engine.add_child(canvas)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0, 0, 0, 0.72)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.gui_input.connect(func(ev):
+		if ev is InputEventMouseButton and ev.pressed: canvas.queue_free()
+	)
+	canvas.add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	canvas.add_child(center)
+
+	var panel := PanelContainer.new()
+	var st := StyleBoxFlat.new()
+	st.bg_color = engine.UI_BACKGROUND; st.border_color = engine.UI_BORDER; st.set_border_width_all(2)
+	st.set_corner_radius_all(12); st.set_content_margin_all(18)
+	panel.add_theme_stylebox_override("panel", st)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	vbox.add_child(hdr)
+	var tl := Label.new()
+	tl.text = "COMMANDER DAMAGE MATRIX (21 = Lethal)"
+	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tl.add_theme_font_size_override("font_size", 16)
+	tl.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4))
+	hdr.add_child(tl)
+	var cb := Button.new()
+	cb.text = "✕"
+	cb.custom_minimum_size = Vector2(32, 32)
+	cb.pressed.connect(func(): canvas.queue_free())
+	hdr.add_child(cb)
+
+	var grid := GridContainer.new()
+	grid.columns = 5
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	vbox.add_child(grid)
+
+	var corner := Label.new(); corner.text = "Attacker \\ Victim"; corner.custom_minimum_size = Vector2(120, 28)
+	grid.add_child(corner)
+	for v_pid in [1, 2, 3, 4]:
+		var vl := Label.new()
+		vl.text = "P%d (%s)" % [v_pid, engine.get_player_display_name(v_pid).left(8)]
+		vl.custom_minimum_size = Vector2(90, 28)
+		vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		vl.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0))
+		grid.add_child(vl)
+
+	for a_pid in [1, 2, 3, 4]:
+		var al := Label.new()
+		al.text = "P%d Cmdr" % a_pid
+		al.custom_minimum_size = Vector2(120, 28)
+		al.add_theme_color_override("font_color", Color(1.0, 0.85, 0.5))
+		grid.add_child(al)
+		for v_pid in [1, 2, 3, 4]:
+			var max_d := 0
+			var v_map: Dictionary = engine.commander_damage.get(v_pid, {})
+			for k in v_map.keys():
+				if k is Node3D and is_instance_valid(k) and engine.get_card_owner_id(k) == a_pid:
+					max_d = maxi(max_d, int(v_map[k]))
+			var dl := Label.new()
+			dl.text = "—" if a_pid == v_pid else str(max_d)
+			dl.custom_minimum_size = Vector2(90, 28)
+			dl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			if max_d >= 21: dl.add_theme_color_override("font_color", Color(1.0, 0.25, 0.25))
+			elif max_d >= 15: dl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.25))
+			grid.add_child(dl)
+
+	apply_custom_font(canvas)
+
+func open_card_zoom_popup(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	var existing := engine.get_node_or_null("CardZoomUI")
+	if existing: existing.queue_free()
+	var canvas := CanvasLayer.new()
+	canvas.name = "CardZoomUI"
+	canvas.layer = 115
+	engine.add_child(canvas)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0, 0, 0, 0.78)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.gui_input.connect(func(ev):
+		if ev is InputEventMouseButton and ev.pressed: canvas.queue_free()
+	)
+	canvas.add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	canvas.add_child(center)
+
+	var panel := PanelContainer.new()
+	var st := StyleBoxFlat.new()
+	st.bg_color = engine.UI_BACKGROUND; st.border_color = engine.UI_BORDER; st.set_border_width_all(2)
+	st.set_corner_radius_all(14); st.set_content_margin_all(18)
+	panel.add_theme_stylebox_override("panel", st)
+	center.add_child(panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 18)
+	panel.add_child(hbox)
+
+	var img_rect := TextureRect.new()
+	img_rect.custom_minimum_size = Vector2(260, 364)
+	img_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	img_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	if "stored_front_texture" in card_node and card_node.stored_front_texture != null:
+		img_rect.texture = card_node.stored_front_texture
+	hbox.add_child(img_rect)
+
+	var info_v := VBoxContainer.new()
+	info_v.custom_minimum_size = Vector2(320, 0)
+	info_v.add_theme_constant_override("separation", 8)
+	hbox.add_child(info_v)
+
+	var face_idx: int = int(card_node.get("active_face_index")) if "active_face_index" in card_node else 0
+	var cname := str(MagicRules.get_card_attribute(card_node.card_data, "name", "Card", face_idx))
+	var mcost := str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", "", face_idx))
+	var tl := MagicRules.get_card_type_line(card_node.card_data, face_idx)
+	var oracle := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx))
+
+	var title_l := Label.new()
+	title_l.text = "%s  %s" % [cname, mcost]
+	title_l.add_theme_font_size_override("font_size", 18)
+	title_l.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4))
+	info_v.add_child(title_l)
+
+	var type_l := Label.new()
+	type_l.text = tl
+	type_l.add_theme_font_size_override("font_size", 13)
+	type_l.add_theme_color_override("font_color", Color(0.7, 0.85, 1.0))
+	info_v.add_child(type_l)
+
+	if MagicRules.is_creature(card_node.card_data, face_idx, card_node):
+		var pt_l := Label.new()
+		pt_l.text = "P/T: %d / %d (Marked Damage: %d)" % [int(card_node.dynamic_power), int(card_node.dynamic_toughness), int(card_node.get("marked_damage"))]
+		pt_l.add_theme_font_size_override("font_size", 13)
+		info_v.add_child(pt_l)
+
+	info_v.add_child(HSeparator.new())
+
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(320, 220)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info_v.add_child(scroll)
+	var or_l := Label.new()
+	or_l.text = oracle if not oracle.is_empty() else "(No rules text)"
+	or_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	or_l.custom_minimum_size = Vector2(305, 0)
+	or_l.add_theme_font_size_override("font_size", 13)
+	scroll.add_child(or_l)
+
+	var close_b := Button.new()
+	close_b.text = "Close"
+	close_b.custom_minimum_size = Vector2(120, 36)
+	close_b.pressed.connect(func(): canvas.queue_free())
+	info_v.add_child(close_b)
+
+	apply_custom_font(canvas)

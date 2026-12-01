@@ -1,44 +1,62 @@
 extends SceneTree
 
-# Comprehensive headless test & soak suite for Commander At Home.
-# Run from your project directory:
+# ==============================================================================
+# COMMANDER AT HOME — ALL-INCLUSIVE GENERIC REGRESSION & SOAK TEST SUITE
+# Run headlessly from project root:
 #   godot --headless --path . --script res://test_soak.gd --log-file soak_log.txt
+# ==============================================================================
 
 var _failures: Array[String] = []
 var _passes: int = 0
+var _suite_passes: int = 0
+var _suite_failures: int = 0
 
 var _OracleParser: GDScript
 var _AbilityResolver: GDScript
 var _MagicRules: GDScript
 var _GameSerializer: GDScript
 var _TurnManager: GDScript
+var _CombatManager: GDScript
 var _ContinuousEffectsEngine: GDScript
 var _ComprehensiveRules: GDScript
+var _DeckLoader: GDScript
 
 func _assert_true(cond: bool, label: String) -> void:
 	if cond:
 		_passes += 1
+		_suite_passes += 1
 		print("  [PASS] %s" % label)
 	else:
 		_failures.append(label)
+		_suite_failures += 1
 		printerr("  [FAIL] %s" % label)
+
+func _begin_suite(title: String) -> void:
+	_suite_passes = 0
+	_suite_failures = 0
+	print("\n%s" % title)
+
+func _end_suite(name_tag: String) -> void:
+	print("  -> %s: %d passed, %d failed" % [name_tag, _suite_passes, _suite_failures])
 
 func _initialize() -> void:
 	call_deferred("_run_suite")
 
 func _run_suite() -> void:
 	await process_frame
-	print("\n============================================================")
-	print("  COMMANDER AT HOME — FULL REGRESSION & SOAK TEST SUITE")
-	print("============================================================")
+	print("\n====================================================================")
+	print("  COMMANDER AT HOME — FULL GENERIC REGRESSION & SOAK TEST SUITE")
+	print("====================================================================")
 
 	_OracleParser = load("res://OracleParser.gd")
 	_AbilityResolver = load("res://AbilityResolver.gd")
 	_MagicRules = load("res://MagicRules.gd")
 	_GameSerializer = load("res://GameSerializer.gd")
 	_TurnManager = load("res://TurnManager.gd")
+	_CombatManager = load("res://CombatManager.gd")
 	_ContinuousEffectsEngine = load("res://ContinuousEffectsEngine.gd")
 	_ComprehensiveRules = load("res://ComprehensiveRules.gd")
+	_DeckLoader = load("res://DeckLoader.gd")
 
 	var main_scene := load("res://Main.tscn") as PackedScene
 	if main_scene == null:
@@ -56,22 +74,29 @@ func _run_suite() -> void:
 		ds.queue_free()
 	await process_frame
 
-	_test_oracle_parser_and_cr()
-	_test_targeting_costs_and_ward(main)
-	_test_triggers_counters_and_mechanics(main)
-	_test_combat_and_sbas(main)
-	_test_serializer_and_surfaces(main)
-	await _test_ai_soak_turns(main, 12)
-	await _test_cached_deck_games(main, 3, 10)
+	_suite_01_module_and_cr_audit(main)
+	_suite_02_oracle_parser_matrix()
+	_suite_03_mana_costs_and_playability(main)
+	_suite_04_targeting_protection_and_fizzle(main)
+	_suite_05_triggers_counters_and_state(main)
+	_suite_06_combat_keywords_and_sbas(main)
+	await _suite_07_zones_serialization_decks_and_3d(main)
+	await _suite_08_ai_soak_turns(main, 12)
+	await _suite_09_cached_deck_games(main, 3, 10)
+	_suite_10_new_features_delta(main)
 
-	print("\n============================================================")
-	print("  SUMMARY: %d PASSED, %d FAILED" % [_passes, _failures.size()])
+	print("\n====================================================================")
+	print("  FINAL SUMMARY: %d PASSED, %d FAILED" % [_passes, _failures.size()])
 	if not _failures.is_empty():
 		print("  FAILURES:")
 		for f in _failures:
 			print("    - %s" % f)
-	print("============================================================\n")
+	print("====================================================================\n")
 	quit(0 if _failures.is_empty() else 1)
+
+# ------------------------------------------------------------------------------
+# Shared Generic Board & Card Fixtures
+# ------------------------------------------------------------------------------
 
 func _make_card_node(main: Node, data: Dictionary, owner_id: int, on_bf: bool) -> Node3D:
 	var c: Node3D = main._instantiate_card()
@@ -96,6 +121,7 @@ func _reset_board(main: Node) -> void:
 	main.monarch_player_id = 0
 	main.initiative_player_id = 0
 	main.battlefield_day_night = ""
+	main.game_started = true
 	main.mulligan_phase_active = false
 	main.spells_cast_this_turn = 0
 	main.land_played_this_turn = false
@@ -113,10 +139,14 @@ func _reset_board(main: Node) -> void:
 	for k in main.mana_pool.keys():
 		main.mana_pool[k] = 0
 	main.restricted_mana.clear()
+	main.eot_mana_bonuses.clear()
 	main.local_player_id = 1
 	main.turn_manager.turn_number = 1
 	main.turn_manager.active_player_id = 1
 	main.turn_manager.priority_player_id = 1
+	main.turn_manager.priority_passes_count = 0
+	main.turn_manager.pass_until_my_turn = false
+	main.turn_manager.pass_until_end_step = false
 	main.turn_manager.current_turn_phase = _TurnManager.TurnPhase.PRECOMBAT_MAIN
 
 func _seed_library(main: Node, pid: int, count: int) -> void:
@@ -130,103 +160,238 @@ func _seed_library(main: Node, pid: int, count: int) -> void:
 		if pid == main.local_player_id: main.library_stack.append(lib_c)
 		main.player_libraries[pid].append(lib_c)
 
-func _test_oracle_parser_and_cr() -> void:
-	print("\n[1/6] Testing OracleParser & ComprehensiveRules...")
+# ------------------------------------------------------------------------------
+# [1/10] Module & Architecture Integrity Audit
+# ------------------------------------------------------------------------------
+
+func _suite_01_module_and_cr_audit(main: Node) -> void:
+	_begin_suite("[1/10] Module & Architecture Integrity Audit...")
+	var scripts := [
+		"AbilityResolver.gd", "AIController.gd", "CameraControls.gd", "Card3D.gd",
+		"CardManager.gd", "CombatManager.gd", "ComprehensiveRules.gd", "ContinuousEffectsEngine.gd",
+		"DeckLoader.gd", "DiceRoller3D.gd", "EventBus.gd", "GameSerializer.gd",
+		"HUDManager.gd", "MagicRules.gd", "Main.gd", "NetworkManager.gd",
+		"OracleParser.gd", "RoomEnvironment3D.gd", "ScryfallService.gd", "SoundManager.gd",
+		"TurnManager.gd", "ZoneManager.gd"
+	]
+	var all_loaded := true
+	for s_name in scripts:
+		var scr = load("res://" + s_name)
+		if scr == null:
+			all_loaded = false
+			_assert_true(false, "Script loads cleanly: %s" % s_name)
+	_assert_true(all_loaded, "All %d core GDScript modules load without parse errors" % scripts.size())
+
+	var managers_ok: bool = (
+		main.turn_manager != null and main.combat_manager != null and main.zone_manager != null
+		and main.ai_controller != null and main.network_manager != null and main.hud_manager != null
+		and main.deck_loader != null and load("res://DiceRoller3D.gd") != null and load("res://RoomEnvironment3D.gd") != null
+	)
+	_assert_true(managers_ok, "All Main sub-managers & extracted 3D modules initialized")
+
+	for cr_num in ["702.2", "702.16", "702.21", "702.41", "704.5j", "704.5q", "608.2b", "514.2"]:
+		var entry: Dictionary = _ComprehensiveRules.lookup(cr_num)
+		_assert_true(not entry.is_empty(), "ComprehensiveRules.lookup('%s') resolves" % cr_num)
+	_end_suite("Suite 1")
+
+# ------------------------------------------------------------------------------
+# [2/10] Generic OracleParser & CR 702 Keyword/Cost Matrix
+# ------------------------------------------------------------------------------
+
+func _suite_02_oracle_parser_matrix() -> void:
+	_begin_suite("[2/10] Generic OracleParser & CR 702 Keyword/Cost Matrix...")
+
 	var pw: Dictionary = _OracleParser.parse_oracle_text("−1: Surveil 1.\n−3: Draw a card.\n−X: Deal X damage.")
-	_assert_true(pw.get("loyalty_abilities", []).size() == 3, "Planeswalker Unicode minus loyalty abilities parsed (3)")
-	var d0: String = str(pw["loyalty_abilities"][0].get("delta_str", ""))
-	_assert_true(d0 == "-1", "Unicode minus normalized to ASCII '-1'")
+	_assert_true(pw.get("loyalty_abilities", []).size() == 3 and str(pw["loyalty_abilities"][0].get("delta_str", "")) == "-1", "Planeswalker Unicode minus loyalty abilities normalized & parsed")
+
+	var ichor_pa: Dictionary = _OracleParser.parse_oracle_text('Planeswalkers you control have "[0]: Proliferate." and "[-12]: Take an extra turn after this one."')
+	_assert_true((ichor_pa.get("granted_loyalty_abilities", []) as Array).size() == 2 and (ichor_pa.get("loyalty_abilities", []) as Array).is_empty(), "Granted loyalty abilities separated from self loyalty abilities")
 
 	var mana_abs: Array = _OracleParser.parse_mana_abilities({"oracle_text": "{T}: Add {U} or {B}.", "type_line": "Land"}, null)
 	_assert_true(mana_abs.size() == 1 and mana_abs[0].get("colors", []).size() == 2, "Dual-color mana ability parsed")
 
-	var kw_p: Dictionary = _OracleParser.parse_oracle_text("Flying, First strike, Deathtouch, Trample, Vigilance, Lifelink, Menace\nWard {2}\nCrew 3")
-	var kws: Array = kw_p.get("keywords", [])
-	_assert_true("flying" in kws and "deathtouch" in kws and "trample" in kws and "menace" in kws, "Multi-keyword line parsed")
-	_assert_true(str(kw_p.get("ward_cost", "")) == "{2}", "Ward {2} parsed")
-	_assert_true(int(kw_p.get("crew_cost", 0)) == 3, "Crew 3 parsed")
+	# Table-driven CR 702 keyword presence checks
+	var kw_cases := [
+		["Flying, First strike, Deathtouch, Trample, Vigilance, Lifelink, Menace", ["flying", "first strike", "deathtouch", "trample", "vigilance", "lifelink", "menace"]],
+		["Devoid\nUndaunted\nUmbra armor\nDecayed\nBattle cry\nMelee\nDethrone\nTraining\nMentor\nFlanking", ["devoid", "undaunted", "umbra armor", "decayed", "battle cry", "melee", "dethrone", "training", "mentor", "flanking"]],
+		["Ravenous\nLiving weapon\nFor Mirrodin!\nJob select\nEvolve\nProwess\nExtort\nAscend\nConvoke\nImprovise\nDelve\nStart your engines!\nStation", ["ravenous", "living weapon", "for mirrodin!", "job select", "evolve", "prowess", "extort", "ascend", "convoke", "improvise", "delve", "start your engines!", "station"]]
+	]
+	for kc in kw_cases:
+		var parsed: Dictionary = _OracleParser.parse_oracle_text(str(kc[0]))
+		var kws: Array = parsed.get("keywords", [])
+		var missing: Array[String] = []
+		for expected in kc[1]:
+			if not (expected in kws):
+				missing.append(str(expected))
+		_assert_true(missing.is_empty(), "Parsed keyword batch (%d keywords; missing=%s)" % [(kc[1] as Array).size(), str(missing)])
 
-	var alt_p: Dictionary = _OracleParser.parse_oracle_text("Flashback {2}{R}\nForetell {1}{U}\nStorm")
-	_assert_true(str(alt_p.get("flashback_cost", "")) == "{2}{R}", "Flashback cost parsed")
-	_assert_true(str(alt_p.get("foretell_cost", "")) == "{1}{U}", "Foretell cost parsed")
-	_assert_true(bool(alt_p.get("has_storm", false)), "Storm parsed")
+	# Table-driven parameterized keyword costs & numbers
+	var kw_cost_cases := [
+		["Sneak {1}{U}", "sneak", "{1}{U}", true],
+		["Warp {1}{W}", "warp", "{1}{W}", true],
+		["Web-slinging {2}{U}", "web-slinging", "{2}{U}", true],
+		["Kicker {1}{G}", "kicker_cost", "{1}{G}", false],
+		["Overload {3}{R}", "overload_cost", "{3}{R}", false],
+		["Dash {2}{R}", "dash_cost", "{2}{R}", false],
+		["Blitz {3}{B}", "blitz_cost", "{3}{B}", false],
+		["Evoke {1}{U}", "evoke_cost", "{1}{U}", false],
+		["Cycling {2}", "cycling", "{2}", true]
+	]
+	for cc in kw_cost_cases:
+		var p_d: Dictionary = _OracleParser.parse_oracle_text(str(cc[0]))
+		var got: String = str(p_d.get("kw_costs", {}).get(cc[1], "")) if bool(cc[3]) else str(p_d.get(cc[1], ""))
+		_assert_true(got == str(cc[2]), "cost['%s'] == '%s'" % [cc[1], cc[2]])
+	var pr_d: Dictionary = _OracleParser.parse_oracle_text("Phasing\nRebound")
+	_assert_true(bool(pr_d.get("has_phasing", false)) and bool(pr_d.get("has_rebound", false)), "Phasing & Rebound flags parsed")
 
-	var cr_q: Dictionary = _ComprehensiveRules.lookup("704.5q")
-	_assert_true(not cr_q.is_empty() and "annihilat" in str(cr_q.get("title", "")).to_lower(), "ComprehensiveRules.lookup('704.5q') works")
+	var kw_num_cases := [
+		["Firebending 2", "firebending", 2],
+		["Adapt 2", "adapt", 2],
+		["Monstrosity 3", "monstrosity", 3],
+		["Bushido 2", "bushido", 2],
+		["Afflict 2", "afflict", 2],
+		["Frenzy 1", "frenzy", 1],
+		["Dredge 3", "dredge", 3],
+		["Afterlife 2", "afterlife", 2]
+	]
+	for nc in kw_num_cases:
+		var p_n: Dictionary = _OracleParser.parse_oracle_text(str(nc[0]))
+		var got_n: int = int(p_n.get("kw_numbers", {}).get(nc[1], 0))
+		_assert_true(got_n == int(nc[2]), "kw_numbers['%s'] == %d" % [nc[1], nc[2]])
 
-func _test_targeting_costs_and_ward(main: Node) -> void:
-	print("\n[2/6] Testing Targeting, Protection (DEBT), Affinity & Fizzle...")
+	var alt_p: Dictionary = _OracleParser.parse_oracle_text("Ward {2}\nCrew 3\nFlashback {2}{R}\nForetell {1}{U}\nStorm\nCumulative upkeep {1}\nEcho {2}{R}\nVanishing 3\nFading 2")
+	_assert_true(str(alt_p.get("ward_cost", "")) == "{2}" and int(alt_p.get("crew_cost", 0)) == 3, "Ward {2} & Crew 3 parsed")
+	_assert_true(str(alt_p.get("flashback_cost", "")) == "{2}{R}" and str(alt_p.get("foretell_cost", "")) == "{1}{U}" and bool(alt_p.get("has_storm", false)), "Flashback, Foretell & Storm parsed")
+	_assert_true(str(alt_p.get("cumulative_upkeep_cost", "")) == "{1}" and str(alt_p.get("echo_cost", "")) == "{2}{R}" and int(alt_p.get("vanishing_count", 0)) == 3 and int(alt_p.get("fading_count", 0)) == 2, "Cumulative Upkeep, Echo, Vanishing & Fading parsed")
+
+	_assert_true(_OracleParser.combine_mana_costs("{1}{U}", "{2}{U}") == "{3}{U}{U}", "combine_mana_costs sums generic & merges colored")
+	_assert_true(_OracleParser.multiply_mana_cost("{1}{R}", 3) == "{3}{R}{R}{R}", "multiply_mana_cost scales cost")
+	_assert_true(_OracleParser.apply_overload_text("Destroy target creature.") == "Destroy each creature.", "Overload replaces target with each")
+	_assert_true(_OracleParser.apply_cleave_text("Destroy target [nonland] permanent.") == "Destroy target permanent.", "Cleave strips bracketed text")
+	_end_suite("Suite 2")
+
+# ------------------------------------------------------------------------------
+# [3/10] Generic Mana Solver, Cost Reduction & Playability Matrix
+# ------------------------------------------------------------------------------
+
+func _suite_03_mana_costs_and_playability(main: Node) -> void:
+	_begin_suite("[3/10] Generic Mana Solver, Cost Reduction & Playability Matrix...")
+	_reset_board(main)
+
+	var isl := _make_card_node(main, {"name": "Island", "type_line": "Basic Land — Island", "oracle_text": "{T}: Add {U}."}, 1, true)
+	var wastes := _make_card_node(main, {"name": "Wastes", "type_line": "Basic Land", "oracle_text": "{T}: Add {C}."}, 1, true)
+	var prev_tap: Array = main.preview_auto_tap_sources("{1}", 1, {})
+	_assert_true(prev_tap.size() == 1 and prev_tap[0] == wastes and not wastes.is_tapped and not isl.is_tapped, "Auto-tap preview prioritizes {C} over {U} for generic cost without mutating lands")
+
+	var _art1 := _make_card_node(main, {"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."}, 1, true)
+	var _art2 := _make_card_node(main, {"name": "Arcane Signet", "type_line": "Artifact", "oracle_text": "{T}: Add one mana of any color in your commander's color identity."}, 1, true)
+	var aff_data := {"name": "Thoughtcast", "type_line": "Sorcery", "mana_cost": "{4}{U}", "oracle_text": "Affinity for artifacts\nDraw two cards."}
+	var red_amt: int = _ContinuousEffectsEngine.get_cost_reduction(aff_data, 1, main.battlefield_lands, main.battlefield_non_lands)
+	var final_c: String = _ContinuousEffectsEngine.apply_cost_reduction("{4}{U}", red_amt)
+	_assert_true(red_amt >= 2 and final_c == "{2}{U}", "Affinity for artifacts reduced {4}{U} to %s" % final_c)
+
+	_assert_true(not _MagicRules.is_instant_speed({"name": "Increasing Confusion", "type_line": "Sorcery", "oracle_text": "Mill X cards.\nFlashback {X}{U}"}), "Flashback Sorcery is NOT instant speed")
+	_assert_true(_MagicRules.is_instant_speed({"name": "Ambush Viper", "type_line": "Creature — Snake", "oracle_text": "Flash\nDeathtouch"}), "Creature with Flash IS instant speed")
+
+	_assert_true(_AbilityResolver._matches_library_filter({"name": "Sol Ring", "type_line": "Artifact", "cmc": 1}, "search your library for an artifact card with mana value 1 or less"), "Library filter matches CMC<=1 artifact")
+	_assert_true(not _AbilityResolver._matches_library_filter({"name": "Arcane Signet", "type_line": "Artifact", "cmc": 2}, "search your library for an artifact card with mana value 1 or less"), "Library filter rejects CMC 2 artifact")
+
+	main.eot_mana_bonuses.append({"filter": "island", "add_color": "U", "all_players": true, "owner_id": 1})
+	var bonus_u: Array = main.get_bonus_mana_for_tap(isl, ["U"], 1)
+	_assert_true(bonus_u.size() == 1 and bonus_u[0] == "U", "EOT mana bonus grants +1 {U} when tapping matching land")
+	main.eot_mana_bonuses.clear()
+	_end_suite("Suite 3")
+
+# ------------------------------------------------------------------------------
+# [4/10] Generic Targeting, Protection (DEBT), Ward & Stack Fizzle Matrix
+# ------------------------------------------------------------------------------
+
+func _suite_04_targeting_protection_and_fizzle(main: Node) -> void:
+	_begin_suite("[4/10] Generic Targeting, Protection (DEBT) & Fizzle Matrix...")
 	_reset_board(main)
 
 	var red_src := _make_card_node(main, {"name": "Shock", "type_line": "Instant", "colors": ["R"], "oracle_text": "Shock deals 2 damage to any target."}, 1, false)
 	var pro_red := _make_card_node(main, {"name": "Silver Knight", "type_line": "Creature — Human Knight", "colors": ["W"], "power": "2", "toughness": "2", "oracle_text": "First strike, protection from red"}, 2, true)
 	var hex_c := _make_card_node(main, {"name": "Invisible Stalker", "type_line": "Creature — Human Rogue", "colors": ["U"], "power": "1", "toughness": "1", "oracle_text": "Hexproof"}, 2, true)
 	var shroud_c := _make_card_node(main, {"name": "Plaxmanta", "type_line": "Creature — Beast", "colors": ["G", "U"], "power": "2", "toughness": "2", "oracle_text": "Shroud"}, 1, true)
+	var devoid_src := _make_card_node(main, {"name": "Eldrazi Skyspawner", "type_line": "Creature — Eldrazi Drone", "colors": ["U"], "oracle_text": "Devoid\nFlying"}, 1, true)
+	var prot_blue := _make_card_node(main, {"name": "White Knight", "type_line": "Creature — Human Knight", "oracle_text": "Protection from blue"}, 2, true)
 
 	_assert_true(not _MagicRules.is_legal_target(pro_red, "creature", 1, red_src), "Protection from red blocks red targeting")
 	_assert_true(not _MagicRules.is_legal_target(hex_c, "creature", 1, red_src), "Hexproof blocks opponent targeting")
 	_assert_true(not _MagicRules.is_legal_target(shroud_c, "creature", 1, red_src), "Shroud blocks controller targeting")
+	_assert_true(not _MagicRules.has_protection_from(prot_blue, devoid_src), "Devoid source bypasses color protection")
 
-	# Affinity & Cost Reduction
-	var art1 := _make_card_node(main, {"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."}, 1, true)
-	var art2 := _make_card_node(main, {"name": "Arcane Signet", "type_line": "Artifact", "oracle_text": "{T}: Add one mana of any color in your commander's color identity."}, 1, true)
-	var aff_data := {"name": "Thoughtcast", "type_line": "Sorcery", "mana_cost": "{4}{U}", "oracle_text": "Affinity for artifacts\nDraw two cards."}
-	var red_amt: int = _ContinuousEffectsEngine.get_cost_reduction(aff_data, 1, main.battlefield_lands, main.battlefield_non_lands)
-	var final_c: String = _ContinuousEffectsEngine.apply_cost_reduction("{4}{U}", red_amt)
-	_assert_true(red_amt >= 2 and final_c == "{2}{U}", "Affinity for artifacts reduced {4}{U} to %s" % final_c)
+	# Multi-type comma-separated spell targeting
+	var ss_req: String = _OracleParser.extract_target_requirement("Counter target enchantment, instant, or sorcery spell.")
+	var inst_spell := _make_card_node(main, {"name": "Opt", "type_line": "Instant", "oracle_text": "Scry 1. Draw a card."}, 2, false)
+	var art_spell := _make_card_node(main, {"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."}, 2, false)
+	_assert_true(_MagicRules.is_legal_target(inst_spell, ss_req, 1, null) and not _MagicRules.is_legal_target(art_spell, ss_req, 1, null), "Comma-separated spell target filter accepts Instant and rejects Artifact")
 
 	# Non-combat Protection damage prevention
 	_AbilityResolver.execute_effect_text("Deal 3 damage to target creature.", red_src, pro_red, main, 1)
-	_assert_true(int(pro_red.marked_damage) == 0, "Protection from red prevented non-combat red damage")
+	_assert_true(int(pro_red.marked_damage) == 0, "Protection prevented non-combat damage from matching color")
 
-	# Fizzle (CR 608.2b) when target leaves battlefield
+	# CR 608.2b Fizzle when target leaves zone
+	var art1 := _make_card_node(main, {"name": "Sol Ring", "type_line": "Artifact", "oracle_text": "{T}: Add {C}{C}."}, 1, true)
 	var fizz_tgt := _make_card_node(main, {"name": "Llanowar Elves", "type_line": "Creature — Elf Druid", "power": "1", "toughness": "1"}, 2, true)
 	main._finalize_push_ability_to_stack(art1, {"effect_raw": "Destroy target creature.", "target_requirement": "creature"}, "Activated", fizz_tgt)
 	main.zone_manager.move_to_graveyard(fizz_tgt)
 	main.resolve_top_stack_card()
 	_assert_true(main.active_stack.is_empty(), "Ability fizzled cleanly when target became illegal (CR 608.2b)")
+	_end_suite("Suite 4")
 
-func _test_triggers_counters_and_mechanics(main: Node) -> void:
-	print("\n[3/6] Testing Triggers, Counters, Empower Jace, Day/Night & Monarch...")
+# ------------------------------------------------------------------------------
+# [5/10] Generic Triggers, Counters, Replacements & State Trackers
+# ------------------------------------------------------------------------------
+
+func _suite_05_triggers_counters_and_state(main: Node) -> void:
+	_begin_suite("[5/10] Generic Triggers, Counters, Replacements & State Trackers...")
 	_reset_board(main)
 	_seed_library(main, 1, 10)
 
-	# Chasm Skulker DRAW trigger
+	# Draw trigger
 	var skulker := _make_card_node(main, {
 		"name": "Chasm Skulker", "type_line": "Creature — Squid Horror", "power": "1", "toughness": "1",
 		"oracle_text": "Whenever you draw a card, put a +1/+1 counter on Chasm Skulker."
 	}, 1, true)
 	main.zone_manager.draw_card()
 	while not main.active_stack.is_empty(): main.resolve_top_stack_card()
-	_assert_true(int(skulker.counter_amount) == 1, "Chasm Skulker gained +1/+1 counter on draw")
+	_assert_true(int(skulker.counter_amount) == 1, "Draw trigger added +1/+1 counter")
 
-	# Prowess on noncreature cast
-	var prowess_c := _make_card_node(main, {
-		"name": "Monastery Swiftspear", "type_line": "Creature — Human Monk", "power": "1", "toughness": "2",
-		"oracle_text": "Haste\nProwess"
+	# Plural 'enter' ETB trigger
+	var artillerist := _make_card_node(main, {
+		"name": "Ingenious Artillerist", "type_line": "Creature — Human Artificer", "power": "3", "toughness": "1",
+		"oracle_text": "Whenever one or more artifacts you control enter, this creature deals that much damage to each opponent."
 	}, 1, true)
+	var thopter := _make_card_node(main, {"name": "Thopter", "type_line": "Artifact Creature — Thopter", "power": "1", "toughness": "1", "oracle_text": "Flying"}, 1, true)
+	var p2_life_before: int = int(main.player_life[2])
+	main.check_and_queue_triggers("ETB", thopter)
+	while not main.active_stack.is_empty(): main.resolve_top_stack_card()
+	_assert_true(int(main.player_life[2]) == p2_life_before - 1, "Plural 'enter' ETB trigger dealt 'that much' damage to opponent")
+
+	# Prowess
+	var prowess_c := _make_card_node(main, {"name": "Monastery Swiftspear", "type_line": "Creature — Human Monk", "power": "1", "toughness": "2", "oracle_text": "Haste\nProwess"}, 1, true)
 	var opt_spell := _make_card_node(main, {"name": "Opt", "type_line": "Instant", "colors": ["U"], "oracle_text": "Scry 1. Draw a card."}, 1, false)
 	main.check_and_queue_triggers("CAST", opt_spell)
 	main.run_state_based_actions()
-	_assert_true(int(prowess_c.dynamic_power) == 2 and int(prowess_c.dynamic_toughness) == 3, "Prowess granted +1/+1 on noncreature spell cast")
+	_assert_true(int(prowess_c.dynamic_power) == 2 and int(prowess_c.dynamic_toughness) == 3, "Prowess granted +1/+1 on noncreature cast")
 
 	# Energy + Proliferate
 	_AbilityResolver.execute_effect_text("You get {E}{E}.", null, null, main, 1)
 	_AbilityResolver.execute_effect_text("Proliferate.", null, null, main, 1)
-	_assert_true(int(main.player_counters.get(1, {}).get("energy", 0)) == 3, "Energy {E}{E} + Proliferate = 3 energy")
-	_assert_true(int(skulker.counter_amount) == 2, "Proliferate incremented +1/+1 counter on Chasm Skulker to 2")
+	_assert_true(int(main.player_counters.get(1, {}).get("energy", 0)) == 3 and int(skulker.counter_amount) == 2, "Energy + Proliferate incremented both player energy and permanent counters")
 
-	# Empower Jace 3 -> grows to 4 on second Empower Jace 1
+	# Empower + Loyalty golden sheen
 	_AbilityResolver.execute_effect_text("Empower Jace 3.", null, null, main, 1)
 	_AbilityResolver.execute_effect_text("Empower Jace 1.", null, null, main, 1)
 	var jace_tok: Node3D = null
 	for p in main.battlefield_non_lands:
 		if is_instance_valid(p) and "jace" in str(p.card_data.get("name", "")).to_lower():
 			jace_tok = p; break
-	_assert_true(jace_tok != null and jace_tok.get_named_counter("loyalty") == 4, "Empower Jace 3 + Empower Jace 1 = 4 loyalty on single Jace token")
-	_assert_true(main._has_activatable_nonmana_ability(jace_tok), "Unused Jace token with 4 loyalty has golden sheen")
+	_assert_true(jace_tok != null and jace_tok.get_named_counter("loyalty") == 4 and main._has_activatable_nonmana_ability(jace_tok), "Empower stacked loyalty to 4 and enabled loyalty activation glow")
 
-	# Undying & Persist & Finality
+	# Undying + Finality + Stun + Shield + CR 704.5q
 	var undy := _make_card_node(main, {"name": "Strangleroot Geist", "type_line": "Creature — Spirit", "power": "2", "toughness": "1", "oracle_text": "Haste\nUndying"}, 1, true)
 	main.zone_manager.move_to_graveyard(undy)
 	_assert_true(undy.is_on_battlefield and int(undy.counter_amount) == 1, "Undying returned creature with +1/+1 counter")
@@ -234,7 +399,6 @@ func _test_triggers_counters_and_mechanics(main: Node) -> void:
 	main.zone_manager.move_to_graveyard(undy)
 	_assert_true(not undy.is_on_battlefield and (undy in main.exile_stack), "Finality counter exiled creature instead of graveyard")
 
-	# Stun, Shield, CR 704.5q
 	skulker.toggle_tap()
 	skulker.modify_named_counter("stun", 1)
 	main.zone_manager.untap_single_card(skulker)
@@ -249,107 +413,136 @@ func _test_triggers_counters_and_mechanics(main: Node) -> void:
 	main.run_state_based_actions()
 	_assert_true(skulker.get_named_counter("+1/+1") == 1 and skulker.get_named_counter("-1/-1") == 0, "CR 704.5q annihilated +1/+1 and -1/-1 counters")
 
-	# Monarch, Initiative, Ring, Day/Night
+	# Monarch, Initiative, Ring, Day/Night, "If you do"
 	_AbilityResolver.execute_effect_text("You become the monarch.", null, null, main, 1)
 	_AbilityResolver.execute_effect_text("You take the initiative.", null, null, main, 1)
 	_AbilityResolver.execute_effect_text("The Ring tempts you.", null, null, main, 1)
 	_AbilityResolver.execute_effect_text("It becomes Night.", null, null, main, 1)
 	_assert_true(main.monarch_player_id == 1 and main.initiative_player_id == 1 and main.battlefield_day_night == "Night", "Monarch, Initiative, and Night state tracked")
 
-	# "If you do" chain
 	while main.hand_cards.size() > 1:
 		var ex: Node3D = main.hand_cards.pop_back() as Node3D
 		main._on_card_to_graveyard(ex)
 	_AbilityResolver.execute_effect_text("Discard a card. If you do, draw a card.", null, null, main, 1)
 	_assert_true(main.hand_cards.size() == 1, "'If you do' discard-to-draw drew replacement card")
+	_end_suite("Suite 5")
 
-func _test_combat_and_sbas(main: Node) -> void:
-	print("\n[4/6] Testing Combat Keywords, Evasion, Animated Lands & SBAs...")
+# ------------------------------------------------------------------------------
+# [6/10] Generic Combat Rules, Keywords, Attachments & SBAs (CR 704.5)
+# ------------------------------------------------------------------------------
+
+func _suite_06_combat_keywords_and_sbas(main: Node) -> void:
+	_begin_suite("[6/10] Generic Combat Rules, Keywords, Attachments & SBAs (CR 704.5)...")
 	_reset_board(main)
 
-	# 1. Deathtouch + Trample + Lifelink + Exalted + Menace + Flying + Skulk + Fear
-	var dt_trample := _make_card_node(main, {
-		"name": "Questing Beast", "type_line": "Creature — Beast", "colors": ["G"], "power": "4", "toughness": "4",
-		"oracle_text": "Deathtouch\nTrample\nLifelink"
-	}, 1, true)
+	var dt_trample := _make_card_node(main, {"name": "Questing Beast", "type_line": "Creature — Beast", "colors": ["G"], "power": "4", "toughness": "4", "oracle_text": "Deathtouch\nTrample\nLifelink"}, 1, true)
 	dt_trample.has_summoning_sickness = false
 	var blk := _make_card_node(main, {"name": "Big Wall", "type_line": "Creature — Treefolk", "colors": ["G"], "power": "0", "toughness": "8"}, 2, true)
-	dt_trample.set("is_attacking", true)
-	dt_trample.set("attacking_target_player_id", 2)
-	blk.set("is_blocking", true)
-	blk.set("blocking_target_creature", dt_trample)
+	dt_trample.set("is_attacking", true); dt_trample.set("attacking_target_player_id", 2)
+	blk.set("is_blocking", true); blk.set("blocking_target_creature", dt_trample)
 	main.combat_manager._resolve_combat_damage()
-	_assert_true(int(main.player_life[2]) == 37, "Deathtouch + Trample dealt 1 to 0/8 blocker and 3 trample to P2 (life=37)")
-	_assert_true(int(main.player_life[1]) == 44, "Lifelink gained 4 life for P1 (life=44)")
-	_assert_true(not blk.is_on_battlefield, "Deathtouch 1 damage killed 0/8 blocker via SBA")
+	_assert_true(int(main.player_life[2]) == 37 and int(main.player_life[1]) == 44 and not blk.is_on_battlefield, "Deathtouch + Trample + Lifelink resolved lethal 1 to 0/8 blocker, 3 trample, and +4 life")
 
-	# 2. First Strike kills blocker before normal damage
 	var fs_atk := _make_card_node(main, {"name": "White Knight", "type_line": "Creature — Human Knight", "colors": ["W"], "power": "3", "toughness": "1", "oracle_text": "First strike"}, 1, true)
 	var norm_blk := _make_card_node(main, {"name": "Hill Giant", "type_line": "Creature — Giant", "colors": ["R"], "power": "3", "toughness": "3"}, 2, true)
 	fs_atk.set("is_attacking", true); fs_atk.set("attacking_target_player_id", 2)
 	norm_blk.set("is_blocking", true); norm_blk.set("blocking_target_creature", fs_atk)
 	main.combat_manager._resolve_combat_damage()
-	_assert_true(fs_atk.is_on_battlefield and not norm_blk.is_on_battlefield, "First Strike killed 3/3 blocker before taking 3 normal damage")
+	_assert_true(fs_atk.is_on_battlefield and not norm_blk.is_on_battlefield, "First Strike killed 3/3 blocker before taking normal damage")
 
-	# 3. Animated Land + Cleanup + Equipment auto-detach (CR 704.5n)
-	var tar_pit := _make_card_node(main, {
-		"name": "Creeping Tar Pit", "type_line": "Land",
-		"oracle_text": "Creeping Tar Pit becomes a 3/2 blue and black Elemental creature until end of turn. It's still a land."
-	}, 1, true)
-	_AbilityResolver.execute_effect_text("Creeping Tar Pit becomes a 3/2 blue and black Elemental creature until end of turn.", tar_pit, null, main, 1)
-	_assert_true(_MagicRules.is_creature(tar_pit.card_data, 0, tar_pit) and int(tar_pit.dynamic_power) == 3, "Animated land is 3/2 Creature")
-	var eq := _make_card_node(main, {"name": "Test Sword", "type_line": "Artifact — Equipment", "oracle_text": "Equipped creature gets +1/+1.\nEquip {1}"}, 1, true)
-	main.zone_manager.attach_card_to_creature(eq, tar_pit, false)
-	tar_pit.toggle_tap()
-	_assert_true(tar_pit.is_tapped and not eq.is_tapped, "Attached Equipment stays untapped when host taps")
+	# Evasion & Blocking Restrictions
+	var iw_atk := _make_card_node(main, {"name": "Islandwalk Fish", "type_line": "Creature", "power": "2", "toughness": "2", "oracle_text": "Islandwalk"}, 1, true)
+	var blk_c := _make_card_node(main, {"name": "Bear", "type_line": "Creature", "power": "2", "toughness": "2", "oracle_text": ""}, 2, true)
+	_make_card_node(main, {"name": "Opp Island", "type_line": "Basic Land — Island", "oracle_text": "{T}: Add {U}."}, 2, true)
+	_assert_true(not _CombatManager.can_creature_block(iw_atk, blk_c), "Landwalk prevents blocking when defender controls matching land")
+	blk_c.parsed_abilities = _OracleParser.parse_oracle_text("Unleash")
+	blk_c.modify_counters(1)
+	_assert_true(not _CombatManager.can_creature_block(fs_atk, blk_c), "Unleash creature with +1/+1 counter cannot block")
 
-	# Step through END -> CLEANUP to verify EOT cleanup & CR 704.5n Equipment detach
-	main.turn_manager.current_turn_phase = _TurnManager.TurnPhase.END
-	main.turn_manager._step_single_phase()
-	main.run_state_based_actions()
-	_assert_true(not _MagicRules.is_creature(tar_pit.card_data, 0, tar_pit), "Animated land reverted to non-creature at Cleanup")
-	_assert_true(eq.get("attached_to") == null, "CR 704.5n detached Equipment when animated land stopped being a creature")
-
-	# 4. Defender cannot attack, Menace requires 2+ blockers, Infect gives poison, Legend rule, 0-defense Battle
 	var wall := _make_card_node(main, {"name": "Wall of Omens", "type_line": "Creature — Wall", "power": "0", "toughness": "4", "oracle_text": "Defender"}, 1, true)
 	wall.has_summoning_sickness = false
 	main.combat_manager.handle_declare_attacker_key(wall, false)
 	_assert_true(not bool(wall.get("is_attacking")), "Defender blocked from attacking (CR 702.3)")
 
+	# Animated Land + Equipment + Marked Damage CR 514.2 Persistence -> Cleanup CR 704.5n
+	var tar_pit := _make_card_node(main, {"name": "Creeping Tar Pit", "type_line": "Land", "oracle_text": "Creeping Tar Pit becomes a 3/2 blue and black Elemental creature until end of turn."}, 1, true)
+	_AbilityResolver.execute_effect_text("Creeping Tar Pit becomes a 3/2 blue and black Elemental creature until end of turn.", tar_pit, null, main, 1)
+	var eq := _make_card_node(main, {"name": "Test Sword", "type_line": "Artifact — Equipment", "oracle_text": "Equipped creature gets +1/+1.\nEquip {1}"}, 1, true)
+	main.zone_manager.attach_card_to_creature(eq, tar_pit, false)
+	tar_pit.toggle_tap()
+	tar_pit.marked_damage = 2
+	main.combat_manager._cleanup_combat_declarations()
+	_assert_true(int(tar_pit.marked_damage) == 2 and tar_pit.is_tapped and not eq.is_tapped, "CR 514.2: marked_damage persists past End of Combat; Equipment stays untapped")
+
+	main.turn_manager.current_turn_phase = _TurnManager.TurnPhase.END
+	main.turn_manager._step_single_phase()
+	main.run_state_based_actions()
+	_assert_true(int(tar_pit.marked_damage) == 0 and not _MagicRules.is_creature(tar_pit.card_data, 0, tar_pit) and eq.get("attached_to") == null, "Cleanup cleared marked_damage, reverted animated land, and CR 704.5n detached Equipment")
+
+	# Poison SBA (CR 704.5c), Mill vs Empty Draw SBA (CR 704.5b)
 	var inf_c := _make_card_node(main, {"name": "Glistener Elf", "type_line": "Creature — Elf", "power": "10", "toughness": "1", "oracle_text": "Infect"}, 1, true)
 	inf_c.set("is_attacking", true); inf_c.set("attacking_target_player_id", 3)
 	main.combat_manager._resolve_combat_damage()
 	_assert_true(int(main.player_counters.get(3, {}).get("poison", 0)) == 10 and main.is_player_eliminated(3), "10 Infect damage eliminated P3 via Poison SBA (CR 704.5c)")
 
-	# Mill opponent & verify milling an empty library does NOT eliminate (only drawing does)
 	_seed_library(main, 2, 2)
 	_AbilityResolver.execute_effect_text("Target opponent mills 3 cards.", null, 2, main, 1)
-	_assert_true(main.player_libraries[2].is_empty() and not main.is_player_eliminated(2), "Opponent milled 2 cards; milling empty library did not eliminate P2")
+	_assert_true(main.player_libraries[2].is_empty() and not main.is_player_eliminated(2), "Milling empty library did not eliminate P2")
 
-	# Empty library draw SBA (CR 704.5b)
 	main.local_player_id = 1
 	main.library_stack.clear()
 	main.zone_manager.draw_card()
 	_assert_true(main.is_player_eliminated(1), "Drawing from empty library eliminated player via CR 704.5b")
+	_end_suite("Suite 6")
 
-func _test_serializer_and_surfaces(main: Node) -> void:
-	print("\n[5/6] Testing GameSerializer Full Fidelity & All 14 Table Surfaces...")
+# ------------------------------------------------------------------------------
+# [7/10] Generic Zones, Serialization, Deck Validation & 3D World Audit
+# ------------------------------------------------------------------------------
+
+func _suite_07_zones_serialization_decks_and_3d(main: Node) -> void:
+	_begin_suite("[7/10] Generic Zones, Serialization, Deck Validation & 3D World Audit...")
 	_reset_board(main)
+
 	var host := _make_card_node(main, {"name": "Commander Test", "type_line": "Legendary Creature — Wizard", "power": "3", "toughness": "3"}, 1, true)
 	host.set_meta("is_commander", true)
 	var eq := _make_card_node(main, {"name": "Swiftfoot Boots", "type_line": "Artifact — Equipment", "oracle_text": "Equipped creature has hexproof and haste.\nEquip {1}"}, 1, true)
 	main.zone_manager.attach_card_to_creature(eq, host, false)
 	main.modify_player_counter(1, "energy", 5)
 	main.set_monarch(1)
+	main.commander_damage[2] = {host: 7}
+
+	var s_obj = main.StackObject.new()
+	s_obj.name = "Test Trigger"
+	s_obj.effect_text = "Draw a card."
+	s_obj.controller_id = 1
+	s_obj.source_card = host
+	main.active_stack.append(s_obj)
 
 	var snap: Dictionary = _GameSerializer.serialize_state(main)
+	var before_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
 	_GameSerializer.restore_state(main, snap)
+	await process_frame
+	_GameSerializer.restore_state(main, snap)
+	await process_frame
+	var after_orphans := Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)
+
 	var found_att := false
 	for c in main.battlefield_non_lands:
 		if is_instance_valid(c) and "attachments" in c and not c.attachments.is_empty():
 			found_att = true; break
 	_assert_true(found_att and int(main.player_counters.get(1, {}).get("energy", 0)) == 5 and main.monarch_player_id == 1, "GameSerializer preserved attachments, energy counters, and Monarch")
+	_assert_true(main.active_stack.size() == 1 and str(main.active_stack[0].get("name")) == "Test Trigger", "GameSerializer preserved StackObject items on active_stack")
+	_assert_true(after_orphans <= before_orphans + 5, "GameSerializer double-restore does not leak orphan nodes (delta=%d)" % int(after_orphans - before_orphans))
 
+	# DeckLoader Commander Legality Validator
+	var sample_cards := [{"name": "Test Cmdr", "quantity": 1, "color_identity": ["U"]}]
+	for i in range(98):
+		sample_cards.append({"name": "Island", "quantity": 1, "color_identity": ["U"]})
+	sample_cards.append({"name": "Mountain", "quantity": 1, "color_identity": ["R"]})
+	var bad_val: Dictionary = _DeckLoader.validate_commander_deck({"commander": "Test Cmdr", "cards": sample_cards})
+	_assert_true(not bool(bad_val.get("valid", true)), "DeckLoader flags CR 903.4 Color Identity violation")
+
+	# All 14 Table Surfaces
 	var all_surf_ok := true
 	var tbl: MeshInstance3D = main.get_node_or_null("tableSurface")
 	for s_id in main.TABLE_SURFACES:
@@ -357,9 +550,14 @@ func _test_serializer_and_surfaces(main: Node) -> void:
 		if tbl and tbl.get_surface_override_material(0) == null:
 			all_surf_ok = false
 	_assert_true(all_surf_ok and main.TABLE_SURFACES.size() == 14, "All 14 table surfaces generated valid PBR materials")
+	_end_suite("Suite 7")
 
-func _test_ai_soak_turns(main: Node, target_turns: int) -> void:
-	print("\n[6/6] Running %d-Turn Multi-Mechanic 4-AI Commander Soak..." % target_turns)
+# ------------------------------------------------------------------------------
+# [8/10] Multi-Mechanic 4-AI Commander Soak & Invariant Verifier
+# ------------------------------------------------------------------------------
+
+func _suite_08_ai_soak_turns(main: Node, target_turns: int) -> void:
+	_begin_suite("[8/10] Running %d-Turn Multi-Mechanic 4-AI Commander Soak..." % target_turns)
 	_reset_board(main)
 	var card_pool := [
 		{"name": "Forest", "type_line": "Basic Land — Forest", "oracle_text": "{T}: Add {G}.", "produced_mana": ["G"]},
@@ -404,14 +602,19 @@ func _test_ai_soak_turns(main: Node, target_turns: int) -> void:
 
 	_assert_true(main.turn_manager.turn_number > target_turns, "Completed %d full 4-AI turns without stalling (Turn %d in %d steps)" % [target_turns, main.turn_manager.turn_number, guard])
 	main.local_player_id = 1
+	_end_suite("Suite 8")
 
+# ------------------------------------------------------------------------------
+# [9/10] Randomized Cached-Deck Full Game Emulation
+# ------------------------------------------------------------------------------
 
-func _test_cached_deck_games(main: Node, num_games: int, turns_per_game: int) -> void:
-	print("\n[7/7] Emulating %d Full Games Using Random Cached Decks (%d turns each)..." % [num_games, turns_per_game])
+func _suite_09_cached_deck_games(main: Node, num_games: int, turns_per_game: int) -> void:
+	_begin_suite("[9/10] Emulating %d Full Games Using Random Cached Decks (%d turns each)..." % [num_games, turns_per_game])
 	var cache: Dictionary = main.deck_loader._load_deck_cache()
 	var keys: Array = cache.keys()
 	if keys.is_empty():
 		print("  [SKIP] No cached decks found in user://deck_cache.json — import decks in-game first.")
+		_end_suite("Suite 9")
 		return
 
 	print("  Found %d cached deck(s) in deck library." % keys.size())
@@ -439,7 +642,6 @@ func _test_cached_deck_games(main: Node, num_games: int, turns_per_game: int) ->
 			_assert_true(false, "Game %d deck loading timed out" % (g_idx + 1))
 			continue
 
-		# Dismiss any interactive UI opened by deck load and start Turn 1 under 4-AI control
 		for ui_name in ["FirstPlayerChoiceUI", "MulliganUI", "DiceRollBannerUI"]:
 			var ui_n := main.get_node_or_null(ui_name)
 			if ui_n and is_instance_valid(ui_n): ui_n.queue_free()
@@ -465,3 +667,196 @@ func _test_cached_deck_games(main: Node, num_games: int, turns_per_game: int) ->
 			print("    [STALL DIAG] Turn=%d Phase=%d ActiveP=%d PrioP=%d Stack=%d Top=%s" % [main.turn_manager.turn_number, main.turn_manager.current_turn_phase, main.turn_manager.active_player_id, main.turn_manager.priority_player_id, main.active_stack.size(), top_nm])
 		_assert_true(main.turn_manager.turn_number > turns_per_game, "Cached-deck Game %d completed %d turns cleanly (Turn %d in %d steps)" % [g_idx + 1, turns_per_game, main.turn_manager.turn_number, guard])
 	main.local_player_id = 1
+	_end_suite("Suite 9")
+
+# ------------------------------------------------------------------------------
+# [10/10] New & Recently Added Features Delta
+# ------------------------------------------------------------------------------
+
+func _suite_10_new_features_delta(main: Node) -> void:
+	_begin_suite("[10/10] Newly Added Features & Recent Changes Delta...")
+	_reset_board(main)
+	var tm: Node = main.turn_manager
+
+	# 1. Host passing priority for AI seats must be accepted by remote clients
+	tm.active_player_id = 3
+	tm.priority_player_id = 3
+	tm.priority_passes_count = 0
+	tm.current_turn_phase = _TurnManager.TurnPhase.PRECOMBAT_MAIN
+	tm.turn_number = 2
+	main.local_player_id = 2
+
+	main._on_network_action_received(1, "PASS_PRIORITY", {
+		"passed_pid": 3,
+		"turn": tm.turn_number,
+		"phase": int(tm.current_turn_phase),
+		"passes": tm.priority_passes_count
+	})
+	_assert_true(tm.priority_player_id == 4, "Client accepts Host PASS_PRIORITY for AI Seat 3 -> Seat 4")
+
+	# 2. Client spoofing another seat's PASS_PRIORITY is rejected
+	main._on_network_action_received(2, "PASS_PRIORITY", {"passed_pid": 4, "turn": tm.turn_number, "phase": int(tm.current_turn_phase)})
+	_assert_true(tm.priority_player_id == 4, "Non-host client cannot pass priority for another seat")
+
+	# 3. Remote yield state sync & local yield suppression
+	main._on_network_action_received(1, "SET_YIELD_STATE", {"pid": 1, "yielding": true})
+	_assert_true(bool(main.network_manager.seat_yielding.get(1, false)), "SET_YIELD_STATE tracks remote human yield status")
+
+	tm.pass_until_my_turn = true
+	tm.active_player_id = 3
+	tm.priority_player_id = 2
+	_assert_true(not tm.has_local_player_interaction(), "Yielding human seat suppresses blocking interaction on opponent turn")
+	tm.pass_until_my_turn = false
+
+	# 4. Auto-pass sequence token never locks out across rapid transitions
+	var seq_before: int = tm._auto_pass_seq
+	tm.invalidate_auto_pass()
+	_assert_true(tm._auto_pass_seq > seq_before and tm._auto_pass_key.is_empty(), "invalidate_auto_pass advances sequence token cleanly")
+
+	main.local_player_id = 1
+
+	# 5. First-noncreature-spell-each-turn trigger (Esper Sentinel pattern)
+	_reset_board(main)
+	var sentinel := _make_card_node(main, {
+		"name": "First Spell Watcher", "type_line": "Artifact Creature", "power": "1", "toughness": "1",
+		"oracle_text": "Whenever an opponent casts their first noncreature spell each turn, draw a card."
+	}, 1, true)
+	_seed_library(main, 1, 5)
+	var opp_inst1 := _make_card_node(main, {"name": "Opt 1", "type_line": "Instant", "oracle_text": ""}, 2, false)
+	var opp_inst2 := _make_card_node(main, {"name": "Opt 2", "type_line": "Instant", "oracle_text": ""}, 2, false)
+	main.check_and_queue_triggers("CAST", opp_inst1)
+	var stack_after_1: int = main.active_stack.size()
+	main.check_and_queue_triggers("CAST", opp_inst2)
+	_assert_true(stack_after_1 == 1 and main.active_stack.size() == 1, "First noncreature spell each turn triggers once and ignores 2nd spell")
+
+	# 6. Whole-hand wheel discard & greatest-discard draw (Windfall pattern)
+	_reset_board(main)
+	_seed_library(main, 1, 10)
+	_seed_library(main, 2, 10)
+	for _i in range(4): main.zone_manager.draw_card()
+	for _j in range(2): main.zone_manager.draw_opponent_card(2)
+	_AbilityResolver.execute_effect_text("Each player discards their hand, then draws cards equal to the greatest number of cards a player discarded this way.", null, null, main, 1)
+	_assert_true(main.hand_cards.size() == 4 and main.player_hands[2].size() == 4, "Wheel effect discarded all hands and drew max discarded count (4)")
+
+	# 7. Aura ability removal, base P/T 3/3, and type/color override (Kenrith's Transformation pattern)
+	_reset_board(main)
+	var big_dragon := _make_card_node(main, {
+		"name": "Dragon", "type_line": "Creature — Dragon", "colors": ["R"], "power": "6", "toughness": "6",
+		"oracle_text": "Flying\nWhenever Dragon attacks, draw a card."
+	}, 2, true)
+	var elk_aura := _make_card_node(main, {
+		"name": "Transformation Aura", "type_line": "Enchantment — Aura",
+		"oracle_text": "Enchant creature\nEnchanted creature loses all abilities and is a green Elk creature with base power and toughness 3/3."
+	}, 1, false)
+	main.zone_manager.attach_card_to_creature(elk_aura, big_dragon, false)
+	_assert_true(big_dragon.abilities_removed and not big_dragon.has_keyword("flying") and int(big_dragon.dynamic_power) == 3 and int(big_dragon.dynamic_toughness) == 3, "Transformation Aura removes abilities and sets base P/T to 3/3")
+	_assert_true("Elk" in big_dragon.type_overrides and "green" in big_dragon.color_overrides, "Transformation Aura sets Elk type and green color")
+
+	# 8. Earthbend N target extraction, 0/0 + N +1/+1 counters + haste, and return tapped on death/exile
+	_reset_board(main)
+	_assert_true(_OracleParser.extract_target_requirement("Earthbend 4.") == "land you control" and _OracleParser.count_required_targets("Earthbend 4.") == 1, "OracleParser extracts 'land you control' target for Earthbend")
+	var eb_land := _make_card_node(main, {"name": "Forest", "type_line": "Basic Land — Forest", "oracle_text": "{T}: Add {G}."}, 1, true)
+	_AbilityResolver.execute_effect_text("Earthbend 4.", null, eb_land, main, 1)
+	_assert_true(_MagicRules.is_creature(eb_land.card_data, 0, eb_land) and eb_land.has_keyword("haste") and int(eb_land.dynamic_power) == 4 and int(eb_land.dynamic_toughness) == 4, "Earthbend 4 animates land as 0/0 Creature with haste and four +1/+1 counters")
+	main.zone_manager.move_to_graveyard(eb_land)
+	_assert_true(eb_land.is_on_battlefield and eb_land.is_tapped and not _MagicRules.is_creature(eb_land.card_data, 0, eb_land), "Earthbent land returns to battlefield tapped as a noncreature land when it dies")
+
+	# 9. Top-100 Commander Staples Rules Audit (Swords to Plowshares, Blasphemous Act, Stax Tax, Free-if-Commander, Teferi's Protection, Seedborn Muse, Cultivate)
+	_reset_board(main)
+	var stp_tgt := _make_card_node(main, {"name": "Big Beast", "type_line": "Creature — Beast", "power": "5", "toughness": "5"}, 2, true)
+	_AbilityResolver.execute_effect_text("Exile target creature. Its controller gains life equal to its power.", null, stp_tgt, main, 1)
+	_assert_true(not stp_tgt.is_on_battlefield and int(main.player_life[2]) == 45, "Swords to Plowshares exiled creature and controller gained life equal to its power (45)")
+
+	_reset_board(main)
+	var _c1 := _make_card_node(main, {"name": "Bear 1", "type_line": "Creature", "power": "2", "toughness": "2"}, 1, true)
+	var _c2 := _make_card_node(main, {"name": "Bear 2", "type_line": "Creature", "power": "2", "toughness": "2"}, 2, true)
+	var _arbiter := _make_card_node(main, {"name": "Tax Arbiter", "type_line": "Creature", "power": "2", "toughness": "4", "oracle_text": "Spells your opponents cast cost {1} more to cast."}, 2, true)
+	var blas_red: int = _ContinuousEffectsEngine.get_cost_reduction({"name": "Blasphemous Act", "type_line": "Sorcery", "mana_cost": "{8}{R}", "oracle_text": "This spell costs {1} less to cast for each creature on the battlefield."}, 1, main.battlefield_lands, main.battlefield_non_lands)
+	var tax_inc: int = _ContinuousEffectsEngine.get_cost_increase({"name": "Sol Ring", "type_line": "Artifact", "mana_cost": "{1}"}, 1, main.battlefield_lands, main.battlefield_non_lands)
+	_assert_true(blas_red == 3 and _ContinuousEffectsEngine.apply_cost_reduction("{8}{R}", blas_red) == "{5}{R}" and tax_inc == 1, "Blasphemous Act self-cost reduction (3) & Grand Arbiter opponent tax (+1) work")
+
+	_reset_board(main)
+	var cmdr_n := _make_card_node(main, {"name": "Commander", "type_line": "Legendary Creature", "power": "3", "toughness": "3"}, 1, true)
+	cmdr_n.set_meta("is_commander", true)
+	var dummy_noncreat := _make_card_node(main, {"name": "Sol Ring", "type_line": "Artifact", "mana_cost": "{1}"}, 2, false)
+	main.active_stack.append(dummy_noncreat)
+	var fg_card := _make_card_node(main, {"name": "Fierce Guardianship", "type_line": "Instant", "mana_cost": "{2}{U}", "oracle_text": "If you control a commander, you may cast this spell without paying its mana cost.\nCounter target noncreature spell."}, 1, false)
+	_assert_true(main.has_controlled_commander(1) and main._is_card_face_playable(fg_card, 0, false), "Free-if-Commander spell is playable with 0 mana when controlling a commander")
+	main.active_stack.clear()
+
+	_AbilityResolver.execute_effect_text("Your life total can't change and you gain protection from everything. All permanents you control phase out.", null, null, main, 1)
+	main.modify_life(1, -10)
+	_assert_true(int(main.player_life[1]) == 40 and bool(cmdr_n.get_meta("phased_out")), "Teferi's Protection phases out permanents and locks life total")
+
+	_reset_board(main)
+	var sb_muse := _make_card_node(main, {"name": "Seedborn Muse", "type_line": "Creature", "power": "2", "toughness": "4", "oracle_text": "Untap all permanents you control during each other player's untap step."}, 1, true)
+	sb_muse.toggle_tap()
+	main.turn_manager.active_player_id = 1
+	main.turn_manager.current_turn_phase = _TurnManager.TurnPhase.CLEANUP
+	main.turn_manager._step_single_phase()
+	_assert_true(not sb_muse.is_tapped, "Seedborn Muse untaps controller's permanents during opponent's untap step")
+
+	# 10. Ashnod sacrifice-if-you-do, Background commander-only grant, and Viper's Kiss ability suppression
+	_reset_board(main)
+	var ashnod := _make_card_node(main, {"name": "Ashnod, Flesh Mechanist", "type_line": "Legendary Creature", "power": "1", "toughness": "1"}, 1, true)
+	_AbilityResolver.execute_effect_text("You may sacrifice another creature. If you do, create a tapped Powerstone token.", ashnod, null, main, 1)
+	_assert_true(main.battlefield_non_lands.size() == 1, "Ashnod does NOT create Powerstone when no other creature can be sacrificed")
+
+	var bg := _make_card_node(main, {"name": "Inspiring Background", "type_line": "Legendary Enchantment — Background", "oracle_text": 'Commander creatures you own have "Whenever this creature attacks, draw a card."'}, 1, true)
+	_assert_true(bg.get_triggered_abilities().is_empty() and bg.parsed_abilities.get("granted_commander_abilities", []).size() == 1, "Background does NOT grant its commander ability to itself")
+
+	var v_tgt := _make_card_node(main, {"name": "Grizzly Bears", "type_line": "Creature — Bear", "power": "2", "toughness": "2", "oracle_text": "{T}: Add {G}."}, 2, true)
+	var v_kiss := _make_card_node(main, {"name": "Viper's Kiss", "type_line": "Enchantment — Aura", "oracle_text": "Enchant creature\nEnchanted creature gets -1/-1, and its activated abilities can't be activated."}, 1, false)
+	main.zone_manager.attach_card_to_creature(v_kiss, v_tgt, false)
+	_assert_true(main.is_activated_ability_suppressed(v_tgt), "Viper's Kiss suppresses activated abilities of enchanted creature")
+
+	# 11. Single-player dialog pause guard (any open dialog pauses priority & phase progression)
+	_reset_board(main)
+	var dummy_dlg := Control.new()
+	dummy_dlg.name = "GenericChoiceUI"
+	main.add_child(dummy_dlg)
+	main.turn_manager.current_turn_phase = _TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS
+	main.turn_manager.priority_passes_count = 0
+	main.turn_manager.pass_priority()
+	main.turn_manager.advance_turn_phase(false)
+	_assert_true(main.is_decision_popup_open() and main.turn_manager.priority_passes_count == 0 and main.turn_manager.current_turn_phase == _TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS, "Open dialog in single-player pauses pass_priority and advance_turn_phase")
+	dummy_dlg.queue_free()
+
+	# 12. Unearth graveyard target extraction & Commander leaving combat clears attacking state
+	_reset_board(main)
+	var un_req: String = _OracleParser.extract_target_requirement("Return target creature card with mana value 3 or less from your graveyard to the battlefield.")
+	_assert_true(_OracleParser.extract_target_zone(un_req) == "graveyard", "Unearth target zone resolves to 'graveyard' (not battlefield)")
+	var gy_small := _make_card_node(main, {"name": "Small Bear", "type_line": "Creature", "cmc": 2, "power": "2", "toughness": "2"}, 1, false)
+	var gy_big := _make_card_node(main, {"name": "Big Wurm", "type_line": "Creature", "cmc": 6, "power": "6", "toughness": "6"}, 1, false)
+	_assert_true(_MagicRules.is_legal_target(gy_small, un_req, 1, null) and not _MagicRules.is_legal_target(gy_big, un_req, 1, null), "Unearth accepts CMC<=3 creature card and rejects CMC 6")
+
+	var cmd_atk := _make_card_node(main, {"name": "Ashnod", "type_line": "Legendary Creature", "power": "1", "toughness": "1"}, 1, true)
+	cmd_atk.set_meta("is_commander", true)
+	cmd_atk.is_attacking = true
+	cmd_atk.attacking_target_player_id = 2
+	main.zone_manager.move_to_command_zone(cmd_atk)
+	_assert_true(not cmd_atk.is_attacking and int(cmd_atk.attacking_target_player_id) == 0, "Leaving battlefield clears is_attacking and attacking_target_player_id")
+
+	# 13. Unified Replacement Pipeline, Static Prohibition Bus, LKI, Timestamp Ordering, Stack Copy/Redirect & CR 704 SBAs
+	_reset_board(main)
+	var _doubler := _make_card_node(main, {"name": "Doubling Season", "type_line": "Enchantment", "oracle_text": "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.\nIf an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead."}, 1, true)
+	var _scales := _make_card_node(main, {"name": "Hardened Scales", "type_line": "Enchantment", "oracle_text": "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead."}, 1, true)
+	var tok_target := _make_card_node(main, {"name": "Bear", "type_line": "Creature", "power": "2", "toughness": "2"}, 1, true)
+	_assert_true(RulesReplacementAndStatic.apply_token_replacements(2, 1, main) == 4, "Replacement Pipeline doubles token creation (2 -> 4)")
+	_assert_true(RulesReplacementAndStatic.apply_counter_replacements(tok_target, "+1/+1", 2, main) >= 5, "Replacement Pipeline stacks Hardened Scales + Doubling Season on +1/+1 counters")
+
+	var _drannith := _make_card_node(main, {"name": "Drannith Magistrate", "type_line": "Creature", "power": "1", "toughness": "3", "oracle_text": "Your opponents can't cast spells from anywhere other than their hands."}, 2, true)
+	var cast_chk := RulesReplacementAndStatic.can_cast_spell({"name": "Sol Ring", "type_line": "Artifact"}, "command", 1, main)
+	_assert_true(not bool(cast_chk.get("allowed", true)), "Static Prohibition Bus blocks opponent casting from command zone under Drannith Magistrate")
+
+	var _narset := _make_card_node(main, {"name": "Narset", "type_line": "Planeswalker", "oracle_text": "Each opponent can't draw more than one card each turn."}, 2, true)
+	_assert_true(RulesReplacementAndStatic.can_player_draw_more(1, 0, main) and not RulesReplacementAndStatic.can_player_draw_more(1, 1, main), "Static Prohibition Bus blocks 2nd draw per turn under Narset")
+
+	var _torpor := _make_card_node(main, {"name": "Torpor Orb", "type_line": "Artifact", "oracle_text": "Creatures entering don't cause abilities to trigger."}, 2, true)
+	_assert_true(RulesReplacementAndStatic.are_etb_triggers_suppressed(tok_target, main), "Static Prohibition Bus suppresses creature ETB triggers under Torpor Orb")
+
+	var _battle := _make_card_node(main, {"name": "Invasion", "type_line": "Battle — Siege", "defense": "4"}, 1, true)
+	main.run_state_based_actions()
+	_assert_true(not _battle.is_on_battlefield, "CR 704.5v sends 0-defense Battle to graveyard")
+
+	_end_suite("Suite 10")

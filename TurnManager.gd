@@ -49,14 +49,59 @@ var turn_number: int = 1
 
 var phase_stops: Dictionary = {}
 var pass_until_end_step: bool = false
+var pass_until_my_turn: bool = false
 var extra_turn_queue: Array[int] = []
 var extra_combat_phases: int = 0
 var delayed_triggers: Array[Dictionary] = []
-var _auto_pass_timer_active: bool = false
+var _auto_pass_seq: int = 0
+var _auto_pass_key: String = ""
+var _last_priority_change_msec: int = 0
+var _mp_watchdog_accum: float = 0.0
 var _cleanup_discard_pending: bool = false
 
 func setup(main_engine: Node) -> void:
 	engine = main_engine
+	_last_priority_change_msec = Time.get_ticks_msec()
+
+func invalidate_auto_pass() -> void:
+	_auto_pass_seq += 1
+	_auto_pass_key = ""
+
+func _mark_priority_changed() -> void:
+	_last_priority_change_msec = Time.get_ticks_msec()
+	invalidate_auto_pass()
+
+func sync_local_yield_state() -> void:
+	if not engine or not engine.network_manager:
+		return
+	var is_y: bool = pass_until_my_turn or pass_until_end_step
+	engine.network_manager.seat_yielding[engine.local_player_id] = is_y
+	if engine.is_network_multiplayer():
+		engine.network_manager.dispatch_game_action("SET_YIELD_STATE", {"pid": engine.local_player_id, "yielding": is_y})
+
+func _process(delta: float) -> void:
+	if not engine or not engine.is_network_multiplayer() or not engine.network_manager.is_hosting:
+		return
+	if engine.mulligan_phase_active or (engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open()):
+		return
+	_mp_watchdog_accum += delta
+	if _mp_watchdog_accum < 0.75:
+		return
+	_mp_watchdog_accum = 0.0
+	var elapsed := Time.get_ticks_msec() - _last_priority_change_msec
+	if elapsed < 1600:
+		return
+	if not engine.is_human_seat(priority_player_id):
+		if engine.ai_controller and engine.ai_controller.should_ai_act_on_priority(priority_player_id):
+			if not engine.ai_controller._is_thinking:
+				engine.ai_controller.schedule_ai_action(priority_player_id)
+		else:
+			pass_priority()
+	elif priority_player_id != engine.local_player_id and elapsed >= 2200:
+		var remote_yielding := bool(engine.network_manager.seat_yielding.get(priority_player_id, false))
+		if remote_yielding and engine.active_stack.is_empty():
+			if not (current_turn_phase == TurnPhase.COMBAT_DECLARE_BLOCKERS and engine.combat_manager.has_attackers_declared()):
+				pass_priority()
 
 
 func get_next_player_id(current_pid: int) -> int:
@@ -69,6 +114,7 @@ func get_next_player_id(current_pid: int) -> int:
 	return CLOCKWISE_ORDER[(idx + 1) % CLOCKWISE_ORDER.size()]
 
 func set_starting_player(pid: int) -> void:
+	if engine: engine.game_started = true
 	active_player_id = pid
 	priority_player_id = pid
 	priority_passes_count = 0
@@ -83,12 +129,19 @@ func set_starting_player(pid: int) -> void:
 func has_local_player_interaction() -> bool:
 	if bool(phase_stops.get(current_turn_phase, false)):
 		return true
+	if pass_until_my_turn and active_player_id != engine.local_player_id and engine.active_stack.is_empty():
+		if current_turn_phase == TurnPhase.COMBAT_DECLARE_BLOCKERS and engine.combat_manager.has_attackers_declared():
+			pass
+		else:
+			return false
 	if current_turn_phase == TurnPhase.COMBAT_DECLARE_BLOCKERS and engine.combat_manager.has_attackers_declared():
 		for c in engine.battlefield_non_lands + engine.battlefield_lands:
 			if is_instance_valid(c) and bool(c.get("is_attacking")) and int(c.get("attacking_target_player_id")) == engine.local_player_id:
 				for blk in engine.battlefield_non_lands + engine.battlefield_lands:
 					if is_instance_valid(blk) and engine.get_card_controller_id(blk) == engine.local_player_id and MagicRules.is_creature(blk.card_data, 0, blk) and not blk.is_tapped:
 						return true
+	if active_player_id == engine.local_player_id and current_turn_phase == TurnPhase.COMBAT_DECLARE_ATTACKERS and not _get_undeclared_must_attack_creatures(engine.local_player_id).is_empty():
+		return true
 	if active_player_id == engine.local_player_id and not pass_until_end_step:
 		if current_turn_phase == TurnPhase.COMBAT_DECLARE_ATTACKERS and (_has_eligible_attackers(engine.local_player_id) or engine.combat_manager.has_attackers_declared()):
 			return true
@@ -97,19 +150,25 @@ func has_local_player_interaction() -> bool:
 	return false
 
 func _schedule_paced_auto_pass() -> void:
-	if engine and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
+	if not engine or not engine.game_started or engine.mulligan_phase_active:
 		return
-	if _auto_pass_timer_active:
+	if engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
 		return
-	_auto_pass_timer_active = true
+	var key := "%d|%d|%d|%d" % [priority_player_id, int(current_turn_phase), priority_passes_count, engine.active_stack.size()]
+	if _auto_pass_key == key:
+		return
+	_auto_pass_seq += 1
+	_auto_pass_key = key
+	var my_seq := _auto_pass_seq
 	var tree := get_tree()
 	if tree == null:
-		_auto_pass_timer_active = false
+		_auto_pass_key = ""
 		return
-	tree.create_timer(0.48).timeout.connect(func():
-		_auto_pass_timer_active = false
-		if not is_instance_valid(engine): return
-		if engine.mulligan_phase_active: return
+	var delay := 0.28 if (pass_until_my_turn or pass_until_end_step) else 0.45
+	tree.create_timer(delay).timeout.connect(func():
+		if my_seq != _auto_pass_seq: return
+		_auto_pass_key = ""
+		if not is_instance_valid(engine) or not engine.game_started or engine.mulligan_phase_active: return
 		if engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open(): return
 		if priority_player_id == engine.local_player_id and not has_local_player_interaction():
 			pass_priority()
@@ -138,7 +197,20 @@ func request_primary_action() -> void:
 
 func request_pass_turn() -> void:
 	pass_until_end_step = true
-	pass_priority()
+	sync_local_yield_state()
+	if not engine.is_network_multiplayer() or priority_player_id == engine.local_player_id or engine.network_manager.is_hosting:
+		pass_priority()
+
+func toggle_yield_until_my_turn() -> void:
+	pass_until_my_turn = not pass_until_my_turn
+	sync_local_yield_state()
+	EventBus.notify_phase(current_turn_phase)
+	if pass_until_my_turn and priority_player_id == engine.local_player_id and engine.active_stack.is_empty():
+		pass_priority()
+	elif not pass_until_my_turn:
+		invalidate_auto_pass()
+		if engine and engine.has_method("refresh_playable_card_glows"):
+			engine.refresh_playable_card_glows()
 
 func get_active_player_count() -> int:
 	var cnt := 0
@@ -148,9 +220,30 @@ func get_active_player_count() -> int:
 	return maxi(1, cnt)
 
 func pass_priority(from_network: bool = false) -> void:
+	if not from_network and engine and (not engine.game_started or engine.mulligan_phase_active):
+		return
+	if not from_network and engine and not engine.is_network_multiplayer() and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
+		return
+	if not from_network and engine and current_turn_phase == TurnPhase.COMBAT_DECLARE_ATTACKERS and priority_player_id == active_player_id and engine.active_stack.is_empty():
+		var must_atks := _get_undeclared_must_attack_creatures(active_player_id)
+		if not must_atks.is_empty():
+			if active_player_id == engine.local_player_id:
+				pass_until_end_step = false
+				pass_until_my_turn = false
+				if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+					engine.hud_manager.show_toast("%s is goaded / must attack if able!" % str(must_atks[0].card_data.get("name", "Creature")), Color(1.0, 0.42, 0.24, 1.0))
+				return
+	_mark_priority_changed()
 	if not from_network and engine.is_network_multiplayer():
 		if priority_player_id == engine.local_player_id or engine.network_manager.is_hosting:
-			engine.network_manager.dispatch_game_action("PASS_PRIORITY", {})
+			engine.network_manager.dispatch_game_action("PASS_PRIORITY", {
+				"passed_pid": priority_player_id,
+				"turn": turn_number,
+				"phase": int(current_turn_phase),
+				"passes": priority_passes_count
+			})
+		else:
+			return
 	priority_passes_count += 1
 	engine.event_ledger.log_event(GameEventLedger.EventType.PRIORITY_PASSED, {
 		"passed_by": priority_player_id,
@@ -164,11 +257,13 @@ func pass_priority(from_network: bool = false) -> void:
 			engine.resolve_top_stack_card()
 			if engine.is_network_multiplayer() and engine.network_manager.is_hosting and engine.has_method("sync_network_state"):
 				engine.sync_network_state()
+			var paused_by_ui: bool = (not engine.is_network_multiplayer()) and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open()
 			var can_drive_ai: bool = (not engine.is_network_multiplayer()) or engine.network_manager.is_hosting
-			if engine.ai_controller and engine.ai_controller.should_ai_act_on_priority(priority_player_id):
-				engine.ai_controller.schedule_ai_action(priority_player_id)
-			elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai and not engine.is_human_seat(priority_player_id)):
-				_schedule_paced_auto_pass()
+			if not paused_by_ui:
+				if engine.ai_controller and engine.ai_controller.should_ai_act_on_priority(priority_player_id):
+					engine.ai_controller.schedule_ai_action(priority_player_id)
+				elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai and not engine.is_human_seat(priority_player_id)):
+					_schedule_paced_auto_pass()
 		else:
 			advance_turn_phase(false)
 	else:
@@ -186,6 +281,11 @@ func pass_priority(from_network: bool = false) -> void:
 	EventBus.notify_priority(priority_player_id, priority_passes_count)
 
 func advance_turn_phase(force_manual: bool = false) -> void:
+	if not force_manual and engine and (not engine.game_started or engine.mulligan_phase_active):
+		return
+	if not force_manual and engine and not engine.is_network_multiplayer() and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
+		return
+	_mark_priority_changed()
 	var steps_guard := 0
 	while steps_guard < 14:
 		steps_guard += 1
@@ -199,18 +299,27 @@ func advance_turn_phase(force_manual: bool = false) -> void:
 		if engine.ai_controller: engine.ai_controller.assign_ai_blockers()
 
 	var ai_will_act: bool = engine.ai_controller != null and engine.ai_controller.should_ai_act_on_priority(priority_player_id)
+	var yield_changed := false
+	if pass_until_my_turn and active_player_id == engine.local_player_id and current_turn_phase in [TurnPhase.UNTAP, TurnPhase.UPKEEP, TurnPhase.DRAW_STEP, TurnPhase.PRECOMBAT_MAIN]:
+		pass_until_my_turn = false
+		yield_changed = true
 	if pass_until_end_step:
 		var hit_end: bool = (current_turn_phase == TurnPhase.END and active_player_id == engine.local_player_id)
 		if hit_end or not engine.active_stack.is_empty() or bool(phase_stops.get(current_turn_phase, false)):
 			pass_until_end_step = false
-		elif not ai_will_act:
+			yield_changed = true
+		elif not ai_will_act and priority_player_id == engine.local_player_id:
 			_schedule_paced_auto_pass()
+	if yield_changed:
+		sync_local_yield_state()
 
+	var paused_by_ui3: bool = (not engine.is_network_multiplayer()) and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open()
 	var can_drive_ai3: bool = (not engine.is_network_multiplayer()) or engine.network_manager.is_hosting
-	if ai_will_act:
-		engine.ai_controller.schedule_ai_action(priority_player_id)
-	elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai3 and not engine.is_human_seat(priority_player_id)):
-		_schedule_paced_auto_pass()
+	if not paused_by_ui3:
+		if ai_will_act:
+			engine.ai_controller.schedule_ai_action(priority_player_id)
+		elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai3 and not engine.is_human_seat(priority_player_id)):
+			_schedule_paced_auto_pass()
 
 	EventBus.notify_phase(current_turn_phase)
 
@@ -254,7 +363,74 @@ func _step_single_phase() -> void:
 			current_turn_phase = TurnPhase.UPKEEP
 			if engine.initiative_player_id == active_player_id and engine.has_method("advance_dungeon_for_player"):
 				engine.advance_dungeon_for_player(active_player_id, "Undercity")
+			# Upkeep keyword triggers: Cumulative Upkeep, Echo, Vanishing, Fading, Rebound
+			for uc in (engine.battlefield_non_lands + engine.battlefield_lands).duplicate():
+				if not is_instance_valid(uc) or not uc.is_on_battlefield: continue
+				if uc.has_meta("phased_out") and bool(uc.get_meta("phased_out")): continue
+				if engine.get_card_controller_id(uc) != active_player_id: continue
+				var pa: Dictionary = uc.parsed_abilities if "parsed_abilities" in uc else {}
+				var u_name: String = str(uc.card_data.get("name", "Permanent"))
+				var cu_cost: String = str(pa.get("cumulative_upkeep_cost", ""))
+				if not cu_cost.is_empty():
+					if uc.has_method("modify_named_counter"): uc.modify_named_counter("age", 1)
+					var age_n: int = uc.get_named_counter("age") if uc.has_method("get_named_counter") else 1
+					var tot_cu: String = OracleParser.multiply_mana_cost(cu_cost, age_n)
+					if active_player_id == engine.local_player_id and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+						var uc_ref: Node3D = uc as Node3D
+						engine.hud_manager.open_choice_popup("CUMULATIVE UPKEEP — %s (%d Age)" % [u_name, age_n], ["Pay %s" % tot_cu, "Sacrifice %s" % u_name], func(c_i: int):
+							if not is_instance_valid(uc_ref): return
+							if c_i == 0 and engine.can_pay_and_drain_cost(tot_cu, active_player_id):
+								pass
+							else:
+								engine.zone_manager.move_to_graveyard(uc_ref)
+						)
+					elif not engine.can_pay_and_drain_cost(tot_cu, active_player_id):
+						engine.zone_manager.move_to_graveyard(uc)
+						continue
+				if uc.has_meta("echo_pending") and bool(uc.get_meta("echo_pending")):
+					uc.remove_meta("echo_pending")
+					var ec_cost: String = str(pa.get("echo_cost", ""))
+					if not ec_cost.is_empty():
+						if active_player_id == engine.local_player_id and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+							var ec_ref: Node3D = uc as Node3D
+							engine.hud_manager.open_choice_popup("ECHO — %s" % u_name, ["Pay Echo (%s)" % ec_cost, "Sacrifice %s" % u_name], func(e_i: int):
+								if not is_instance_valid(ec_ref): return
+								if e_i == 0 and engine.can_pay_and_drain_cost(ec_cost, active_player_id):
+									pass
+								else:
+									engine.zone_manager.move_to_graveyard(ec_ref)
+							)
+						elif not engine.can_pay_and_drain_cost(ec_cost, active_player_id):
+							engine.zone_manager.move_to_graveyard(uc)
+							continue
+				if bool(pa.get("has_vanishing", false)) and uc.has_method("get_named_counter"):
+					var vt: int = uc.get_named_counter("time")
+					if vt > 0:
+						uc.modify_named_counter("time", -1)
+						if uc.get_named_counter("time") <= 0:
+							engine.zone_manager.move_to_graveyard(uc)
+							continue
+				if bool(pa.get("has_fading", false)) and uc.has_method("get_named_counter"):
+					var ft: int = uc.get_named_counter("fade")
+					if ft > 0:
+						uc.modify_named_counter("fade", -1)
+					else:
+						engine.zone_manager.move_to_graveyard(uc)
+						continue
 			var ex_pool: Array = engine.exile_stack if active_player_id == engine.local_player_id else engine.player_exile.get(active_player_id, [])
+			for rc in ex_pool.duplicate():
+				if is_instance_valid(rc) and rc.has_meta("rebound_pending") and bool(rc.get_meta("rebound_pending")):
+					rc.remove_meta("rebound_pending")
+					if active_player_id == engine.local_player_id and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+						var rc_ref: Node3D = rc as Node3D
+						engine.hud_manager.open_choice_popup("REBOUND — %s" % str(rc.card_data.get("name", "Spell")), ["Cast Without Paying Mana Cost", "Leave in Exile"], func(r_i: int):
+							if r_i == 0 and is_instance_valid(rc_ref):
+								ex_pool.erase(rc_ref)
+								engine.zone_manager.move_to_stack(rc_ref)
+						)
+					else:
+						ex_pool.erase(rc)
+						engine.zone_manager.move_to_stack(rc)
 			for sc in ex_pool.duplicate():
 				if is_instance_valid(sc) and sc.has_meta("suspended") and bool(sc.get_meta("suspended")) and sc.has_method("get_named_counter"):
 					var t_cnt: int = sc.get_named_counter("time")
@@ -286,6 +462,36 @@ func _step_single_phase() -> void:
 			current_turn_phase = TurnPhase.COMBAT_DECLARE_BLOCKERS
 		TurnPhase.COMBAT_DECLARE_BLOCKERS:
 			engine.empty_mana_pool()
+			for atk in engine.battlefield_non_lands + engine.battlefield_lands:
+				if not is_instance_valid(atk) or not bool(atk.get("is_attacking")): continue
+				var blk_list: Array = []
+				for blk in engine.battlefield_non_lands + engine.battlefield_lands:
+					if is_instance_valid(blk) and bool(blk.get("is_blocking")) and blk.get("blocking_target_creature") == atk:
+						blk_list.append(blk)
+				var atk_kw_n: Dictionary = atk.parsed_abilities.get("kw_numbers", {}) if "parsed_abilities" in atk else {}
+				if blk_list.is_empty():
+					var fr_n: int = int(atk_kw_n.get("frenzy", 0))
+					if fr_n > 0:
+						atk.temp_power_modifier += fr_n; atk.refresh_visual_status()
+				else:
+					var aff_n: int = int(atk_kw_n.get("afflict", 0))
+					var def_p: int = int(atk.get("attacking_target_player_id"))
+					if aff_n > 0 and def_p > 0: engine.modify_life(def_p, -aff_n)
+					var bsh_n: int = int(atk_kw_n.get("bushido", 0))
+					if bsh_n > 0:
+						atk.temp_power_modifier += bsh_n; atk.temp_toughness_modifier += bsh_n; atk.refresh_visual_status()
+					var rmp_n: int = int(atk_kw_n.get("rampage", 0))
+					if rmp_n > 0 and blk_list.size() > 1:
+						var rb := rmp_n * (blk_list.size() - 1)
+						atk.temp_power_modifier += rb; atk.temp_toughness_modifier += rb; atk.refresh_visual_status()
+					var atk_flank: bool = atk.has_method("has_keyword") and bool(atk.has_keyword("flanking"))
+					for b_c in blk_list:
+						var b_kw_n: Dictionary = b_c.parsed_abilities.get("kw_numbers", {}) if "parsed_abilities" in b_c else {}
+						var b_bsh: int = int(b_kw_n.get("bushido", 0))
+						if b_bsh > 0:
+							b_c.temp_power_modifier += b_bsh; b_c.temp_toughness_modifier += b_bsh; b_c.refresh_visual_status()
+						if atk_flank and not (b_c.has_method("has_keyword") and bool(b_c.has_keyword("flanking"))):
+							b_c.temp_power_modifier -= 1; b_c.temp_toughness_modifier -= 1; b_c.refresh_visual_status()
 			if engine.combat_manager.has_method("prompt_damage_order_if_needed"):
 				engine.combat_manager.prompt_damage_order_if_needed()
 			current_turn_phase = TurnPhase.COMBAT_DAMAGE
@@ -351,6 +557,9 @@ func _step_single_phase() -> void:
 				if is_instance_valid(c):
 					c.temp_power_modifier = 0
 					c.temp_toughness_modifier = 0
+					if "marked_damage" in c: c.marked_damage = 0
+					if "has_deathtouch_damage" in c: c.has_deathtouch_damage = false
+					if c.has_method("refresh_visual_status"): c.refresh_visual_status()
 					if c.has_meta("temp_granted_keywords"): c.remove_meta("temp_granted_keywords")
 					if c.has_meta("base_pt_override") and (c.has_meta("base_pt_until_eot") or c.has_meta("animated_until_eot") or not MagicRules.is_land(c.card_data)):
 						c.remove_meta("base_pt_override")
@@ -375,6 +584,17 @@ func _step_single_phase() -> void:
 			elif engine.battlefield_day_night == "Night" and engine.spells_cast_this_turn >= 2:
 				engine.set_day_night("Day")
 			engine.spells_cast_this_turn = 0
+			engine.spells_cast_by_player_this_turn = {1: 0, 2: 0, 3: 0, 4: 0}
+			engine.draws_by_player_this_turn = {1: 0, 2: 0, 3: 0, 4: 0}
+			engine.noncreature_spells_cast_by_player_this_turn = {1: 0, 2: 0, 3: 0, 4: 0}
+			engine._counted_cast_spell_ids.clear()
+			if "delayed_spell_copy_triggers" in engine:
+				engine.delayed_spell_copy_triggers.clear()
+			for eot_c in engine.battlefield_non_lands + engine.battlefield_lands:
+				if is_instance_valid(eot_c):
+					if eot_c.has_meta("exile_on_death_until_eot"): eot_c.remove_meta("exile_on_death_until_eot")
+					if eot_c.has_meta("lost_indestructible_until_eot"): eot_c.remove_meta("lost_indestructible_until_eot")
+					if eot_c.has_meta("temp_granted_abilities"): eot_c.remove_meta("temp_granted_abilities")
 			if not extra_turn_queue.is_empty():
 				active_player_id = int(extra_turn_queue.pop_front())
 			else:
@@ -384,7 +604,34 @@ func _step_single_phase() -> void:
 				turn_number += 1
 			current_turn_phase = TurnPhase.UNTAP
 			engine.land_played_this_turn = false
+			# CR 702.26 Phasing happens during Untap before untapping
+			var to_phase_out: Array[Node3D] = []
+			var to_phase_in: Array[Node3D] = []
+			for pc in engine.battlefield_non_lands + engine.battlefield_lands:
+				if not is_instance_valid(pc): continue
+				if engine.get_card_controller_id(pc) != active_player_id: continue
+				if pc.has_meta("phased_out") and bool(pc.get_meta("phased_out")):
+					to_phase_in.append(pc)
+				elif "parsed_abilities" in pc and bool(pc.parsed_abilities.get("has_phasing", false)):
+					to_phase_out.append(pc)
+			for po in to_phase_out:
+				po.set_meta("phased_out", true)
+				po.visible = false
+			for pi in to_phase_in:
+				pi.remove_meta("phased_out")
+				pi.visible = true
 			engine.zone_manager.untap_all(active_player_id)
+			if engine.player_statuses.has(active_player_id):
+				(engine.player_statuses[active_player_id] as Array).erase("Protected")
+				(engine.player_statuses[active_player_id] as Array).erase("Life Locked")
+			for other_pid in [1, 2, 3, 4]:
+				if other_pid == active_player_id: continue
+				for sb in engine.battlefield_non_lands + engine.battlefield_lands:
+					if is_instance_valid(sb) and engine.get_card_controller_id(sb) == other_pid:
+						var sb_ol := str(MagicRules.get_card_attribute(sb.card_data, "oracle_text", "")).to_lower()
+						if "each other player's untap step" in sb_ol and "untap" in sb_ol:
+							engine.zone_manager.untap_all(other_pid)
+							break
 			EventBus.notify_turn(active_player_id, turn_number)
 
 	engine.event_ledger.log_event(GameEventLedger.EventType.PHASE_CHANGED, {
@@ -408,12 +655,31 @@ func _has_upkeep_or_draw_trigger(phase: TurnPhase) -> bool:
 			return true
 	return false
 
+func _get_undeclared_must_attack_creatures(pid: int) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if not engine: return out
+	for card in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(card) or not card.is_on_battlefield: continue
+		if engine.get_card_controller_id(card) != pid: continue
+		if not MagicRules.is_creature(card.card_data, 0, card): continue
+		if card.is_tapped or bool(card.get("is_attacking")): continue
+		if card.has_method("has_keyword") and bool(card.has_keyword("defender")): continue
+		var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
+		if card.has_summoning_sickness and not has_haste: continue
+		var is_goaded: bool = ("goaded_by_player_id" in card) and int(card.goaded_by_player_id) > 0
+		var ol := str(MagicRules.get_card_attribute(card.card_data, "oracle_text", "")).to_lower()
+		var must_atk: bool = is_goaded or ("attacks each combat if able" in ol) or ("must attack each combat if able" in ol)
+		if must_atk:
+			out.append(card)
+	return out
+
 func _has_eligible_attackers(pid: int) -> bool:
 	for card in engine.battlefield_non_lands + engine.battlefield_lands:
 		if not is_instance_valid(card) or not card.is_on_battlefield: continue
-		if engine.get_card_owner_id(card) != pid: continue
+		if engine.get_card_controller_id(card) != pid: continue
 		if not MagicRules.is_creature(card.card_data, 0, card): continue
 		if card.is_tapped: continue
+		if card.has_method("has_keyword") and bool(card.has_keyword("defender")): continue
 		var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
 		if not card.has_summoning_sickness or has_haste:
 			return true
@@ -423,7 +689,14 @@ func _has_beginning_of_combat_trigger() -> bool:
 	for perm in engine.battlefield_lands + engine.battlefield_non_lands:
 		if not is_instance_valid(perm) or not perm.has_method("get_triggered_abilities"): continue
 		var perm_owner: int = engine.get_card_owner_id(perm)
-		for trig in perm.get_triggered_abilities():
+		var boc_trigs: Array = perm.get_triggered_abilities().duplicate()
+		if perm.has_meta("is_commander") and bool(perm.get_meta("is_commander")) and MagicRules.is_creature(perm.card_data, 0, perm):
+			for bg in engine.battlefield_lands + engine.battlefield_non_lands:
+				if is_instance_valid(bg) and bg != perm and engine.get_card_owner_id(bg) == perm_owner and "parsed_abilities" in bg:
+					for gca in bg.parsed_abilities.get("granted_commander_abilities", []):
+						for g_tr in gca.get("triggered_abilities", []):
+							boc_trigs.append(g_tr)
+		for trig in boc_trigs:
 			var ev := str(trig.get("trigger_event_raw", "")).to_lower()
 			if "beginning of combat" in ev:
 				if ("on your turn" in ev or "your combat" in ev) and perm_owner != active_player_id:
