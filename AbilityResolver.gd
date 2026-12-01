@@ -1797,6 +1797,9 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 		search_pids.append(owner_id)
 
 	var to_battlefield := "onto the battlefield" in c
+	var to_top := (not to_battlefield) and ("on top of" in c or "put that card on top" in c or "put it on top" in c or "then shuffle and put that card on top" in c)
+	var to_graveyard := (not to_battlefield) and (not to_top) and ("into your graveyard" in c or "into a graveyard" in c)
+	var to_exile := (not to_battlefield) and (not to_top) and (not to_graveyard) and ("into exile" in c or "exile that card" in c or "exile it" in c)
 	var enter_tapped := "tapped" in c
 
 	for spid in search_pids:
@@ -1833,6 +1836,21 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 			var chosen: Node3D = matches[0]
 			if to_battlefield:
 				engine.put_library_card_onto_battlefield(chosen, spid, enter_tapped)
+			elif to_top:
+				lib.erase(chosen)
+				lib.shuffle()
+				EventBus.play_sfx("shuffle")
+				engine.zone_manager.move_to_top_library(chosen)
+			elif to_graveyard:
+				lib.erase(chosen)
+				lib.shuffle()
+				EventBus.play_sfx("shuffle")
+				engine.zone_manager.move_to_graveyard(chosen)
+			elif to_exile:
+				lib.erase(chosen)
+				lib.shuffle()
+				EventBus.play_sfx("shuffle")
+				engine.zone_manager.move_to_exile(chosen)
 			else:
 				lib.erase(chosen)
 				lib.shuffle()
@@ -1842,12 +1860,24 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 				engine.zone_manager.update_opponent_hand_positions(spid, true)
 			continue
 
-		var label_dest := "Battlefield" if to_battlefield else "Hand"
+		var label_dest := "Battlefield" if to_battlefield else ("Top of Library" if to_top else ("Graveyard" if to_graveyard else ("Exile" if to_exile else "Hand")))
 		var title := "SEARCH LIBRARY -> %s (%d matching)" % [label_dest.to_upper(), matches.size()]
 		var cap_spid := spid
 		engine.hud_manager.open_zone_viewer(title, matches, cap_spid, func(chosen_card: Node3D):
 			if to_battlefield:
 				engine.put_library_card_onto_battlefield(chosen_card, cap_spid, enter_tapped)
+			elif to_top:
+				engine.library_stack.erase(chosen_card)
+				engine.zone_manager.shuffle_library()
+				engine.zone_manager.move_to_top_library(chosen_card)
+			elif to_graveyard:
+				engine.library_stack.erase(chosen_card)
+				engine.zone_manager.shuffle_library()
+				engine.zone_manager.move_to_graveyard(chosen_card)
+			elif to_exile:
+				engine.library_stack.erase(chosen_card)
+				engine.zone_manager.shuffle_library()
+				engine.zone_manager.move_to_exile(chosen_card)
 			else:
 				engine._on_tutor_card_selected(chosen_card)
 		)

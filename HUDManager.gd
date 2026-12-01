@@ -3520,34 +3520,11 @@ func show_game_over_banner(winner_pid: int) -> void:
 	vbox.add_child(restart_btn)
 	apply_custom_font(canvas)
 
-func update_prefetch_progress(done: int, total: int) -> void:
+func update_prefetch_progress(_done: int, _total: int) -> void:
 	if not is_instance_valid(engine): return
 	var existing := engine.get_node_or_null("PrefetchProgressUI")
-	if total <= 0 or done >= total:
-		if existing: existing.queue_free()
-		return
-	var canvas: CanvasLayer = existing as CanvasLayer
-	if canvas == null:
-		canvas = CanvasLayer.new()
-		canvas.name = "PrefetchProgressUI"
-		canvas.layer = 95
-		engine.add_child(canvas)
-		var pill := PanelContainer.new()
-		pill.name = "Pill"
-		pill.anchor_left = 1.0; pill.anchor_right = 1.0
-		pill.anchor_top = 0.0; pill.anchor_bottom = 0.0
-		pill.offset_left = -250; pill.offset_right = -16
-		pill.offset_top = 74; pill.offset_bottom = 110
-		canvas.add_child(pill)
-		var lbl := Label.new()
-		lbl.name = "Lbl"
-		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		lbl.add_theme_font_size_override("font_size", 13)
-		pill.add_child(lbl)
-	var lbl_node: Label = canvas.get_node_or_null("Pill/Lbl")
-	if lbl_node:
-		lbl_node.text = "Caching Deck Art: %d / %d" % [done, total]
+	if existing:
+		existing.queue_free()
 
 func open_damage_order_popup(attacker: Node3D, blockers: Array, on_confirmed: Callable) -> void:
 	var existing := engine.get_node_or_null("DamageOrderUI")

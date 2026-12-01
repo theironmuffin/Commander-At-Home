@@ -358,6 +358,50 @@ func show_deck_selector_ui() -> void:
 	import_btn.add_theme_stylebox_override("hover", pill_btn_style)
 	import_hbox.add_child(import_btn)
 
+	var bulk_hbox := HBoxContainer.new()
+	bulk_hbox.add_theme_constant_override("separation", 10)
+	page_library.add_child(bulk_hbox)
+
+	var site_opt := OptionButton.new()
+	site_opt.custom_minimum_size = Vector2(130, 40)
+	site_opt.add_item("Archidekt")
+	site_opt.add_item("Moxfield")
+	site_opt.add_theme_stylebox_override("normal", pill_input_style)
+	bulk_hbox.add_child(site_opt)
+
+	var user_input := LineEdit.new()
+	user_input.placeholder_text = "Username (import all Commander decks)..."
+	user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	user_input.custom_minimum_size = Vector2(0, 40)
+	user_input.add_theme_stylebox_override("normal", pill_input_style)
+	bulk_hbox.add_child(user_input)
+
+	var bulk_btn := Button.new()
+	bulk_btn.text = "IMPORT ALL"
+	bulk_btn.custom_minimum_size = Vector2(128, 40)
+	bulk_btn.add_theme_stylebox_override("normal", pill_btn_style)
+	bulk_btn.add_theme_stylebox_override("hover", pill_btn_style)
+	bulk_hbox.add_child(bulk_btn)
+
+	var bulk_status_vbox := VBoxContainer.new()
+	bulk_status_vbox.add_theme_constant_override("separation", 6)
+	bulk_status_vbox.visible = false
+	page_library.add_child(bulk_status_vbox)
+
+	var bulk_progress := ProgressBar.new()
+	bulk_progress.min_value = 0.0
+	bulk_progress.max_value = 100.0
+	bulk_progress.value = 0.0
+	bulk_progress.custom_minimum_size = Vector2(0, 20)
+	bulk_progress.show_percentage = true
+	bulk_status_vbox.add_child(bulk_progress)
+
+	var bulk_status_lbl := Label.new()
+	bulk_status_lbl.text = ""
+	bulk_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bulk_status_lbl.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0, 1.0))
+	bulk_status_vbox.add_child(bulk_status_lbl)
+
 	var manage_hbox := HBoxContainer.new()
 	manage_hbox.add_theme_constant_override("separation", 10)
 	page_library.add_child(manage_hbox)
@@ -908,6 +952,23 @@ func show_deck_selector_ui() -> void:
 			import_deck_from_url_multi(url, url_input, import_btn, populate_all_dropdowns)
 	)
 
+	bulk_btn.pressed.connect(func():
+		if _bulk_import_active:
+			_bulk_cancel_requested = true
+			bulk_btn.disabled = true
+			bulk_btn.text = "STOPPING..."
+			return
+		var uname := user_input.text.strip_edges()
+		if uname.is_empty():
+			bulk_status_vbox.visible = true
+			bulk_progress.visible = false
+			bulk_status_lbl.text = "Enter an Archidekt or Moxfield username first."
+			bulk_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.30, 1.0))
+			return
+		var site_name := site_opt.get_item_text(site_opt.selected)
+		import_user_commander_decks(site_name, uname, bulk_btn, bulk_status_vbox, bulk_progress, bulk_status_lbl, populate_all_dropdowns)
+	)
+
 	var load_btn := Button.new()
 	load_btn.text = "START COMMANDER MATCH"
 	load_btn.custom_minimum_size = Vector2(0, 48)
@@ -1091,6 +1152,359 @@ func import_deck_from_url_multi(url: String, line_edit: LineEdit, import_btn: Bu
 	import_btn.text = "IMPORT"
 	http.queue_free()
 
+var _bulk_import_active: bool = false
+var _bulk_cancel_requested: bool = false
+
+func _save_deck_entry_with_status(cache_key: String, deck_name: String, commander: String, cards_array: Array, updated_at: String) -> Dictionary:
+	if cards_array.is_empty():
+		return {"status": "error", "name": ""}
+	var deck_hash: String = str((deck_name + "|" + commander + "|" + JSON.stringify(cards_array)).hash())
+	var cache := _load_deck_cache()
+	var status := "new"
+	if cache.has(cache_key) and cache[cache_key] is Dictionary:
+		var prev: Dictionary = cache[cache_key]
+		var prev_hash := str(prev.get("deck_hash", ""))
+		if prev_hash.is_empty():
+			prev_hash = str((str(prev.get("deckName", "")) + "|" + str(prev.get("commander", "")) + "|" + JSON.stringify(prev.get("cards", []))).hash())
+		status = "unchanged" if prev_hash == deck_hash else "updated"
+	cache[cache_key] = {
+		"deckName": deck_name,
+		"commander": commander,
+		"cards": cards_array,
+		"updated_at": updated_at,
+		"deck_hash": deck_hash
+	}
+	_save_deck_cache(cache)
+	return {"status": status, "name": deck_name}
+
+const ALLOWED_ARCHIDEKT_FORMATS := [3, 17] # 3 = Commander/EDH/cEDH, 17 = Pauper EDH
+const ALLOWED_MOXFIELD_FORMATS := ["commander", "cedh", "pauperedh", "pauper_edh", "paupercommander", "pedh"]
+
+func _is_allowed_archidekt_format(data: Dictionary) -> bool:
+	var raw_df: Variant = data.get("deckFormat", data.get("format", null))
+	if raw_df == null:
+		return true
+	if raw_df is int or raw_df is float:
+		return int(raw_df) in ALLOWED_ARCHIDEKT_FORMATS
+	if raw_df is Dictionary:
+		var df_id := int((raw_df as Dictionary).get("id", -1))
+		if df_id in ALLOWED_ARCHIDEKT_FORMATS:
+			return true
+		var df_name := str((raw_df as Dictionary).get("name", "")).to_lower()
+		return "commander" in df_name or "edh" in df_name or "cedh" in df_name
+	var s := str(raw_df).strip_edges().to_lower()
+	if s.is_valid_int():
+		return s.to_int() in ALLOWED_ARCHIDEKT_FORMATS
+	return "commander" in s or "edh" in s or "cedh" in s
+
+func _is_allowed_moxfield_format(data: Dictionary) -> bool:
+	var fmt := str(data.get("format", "")).strip_edges().to_lower()
+	if fmt.is_empty():
+		return true
+	return fmt in ALLOWED_MOXFIELD_FORMATS
+
+func _cache_archidekt_deck_dict(deck_id: String, data: Dictionary) -> Dictionary:
+	if not _is_allowed_archidekt_format(data):
+		return {"status": "unsupported_format", "name": str(data.get("name", "Deck"))}
+	var deck_name: String = str(data.get("name", "Archidekt Deck"))
+	var updated_at: String = str(data.get("updatedAt", "")).strip_edges()
+	var cards_array := []
+	var commander := ""
+	for item in data.get("cards", []):
+		var qty: int = item.get("quantity", 1)
+		var c_data: Dictionary = item.get("card", {})
+		var oracle: Dictionary = c_data.get("oracleCard", {})
+		var c_name: String = oracle.get("name", c_data.get("name", ""))
+		if c_name.is_empty(): continue
+		if "Commander" in item.get("categories", []):
+			commander = c_name if commander.is_empty() else (commander + " | " + c_name)
+		var entry := {"name": c_name, "quantity": qty}
+		var s_id: String = str(c_data.get("uid", "")).strip_edges()
+		var s_set: String = str(c_data.get("edition", {}).get("editioncode", "")).strip_edges().to_lower()
+		var s_cn: String = str(c_data.get("collectorNumber", "")).strip_edges()
+		if not s_id.is_empty(): entry["scryfall_id"] = s_id
+		if not s_set.is_empty(): entry["set"] = s_set
+		if not s_cn.is_empty(): entry["collector_number"] = s_cn
+		var mod_str: String = str(item.get("modifier", "")).strip_edges().to_lower()
+		if "foil" in mod_str or "etched" in mod_str: entry["is_foil"] = true
+		cards_array.append(entry)
+	return _save_deck_entry_with_status("archidekt_" + deck_id, deck_name, commander, cards_array, updated_at)
+
+func _cache_moxfield_deck_dict(deck_id: String, data: Dictionary) -> Dictionary:
+	if not _is_allowed_moxfield_format(data):
+		return {"status": "unsupported_format", "name": str(data.get("name", "Deck"))}
+	var deck_name: String = str(data.get("name", "Moxfield Deck"))
+	var updated_at: String = str(data.get("lastUpdatedAtUtc", "")).strip_edges()
+	var cards_array := []
+	var commander := ""
+	for c_name in data.get("commanders", {}).keys():
+		commander = c_name if commander.is_empty() else (commander + " | " + c_name)
+		var m_entry: Dictionary = data["commanders"][c_name]
+		var m_card: Dictionary = m_entry.get("card", {})
+		var entry := {"name": c_name, "quantity": m_entry.get("quantity", 1)}
+		var s_id: String = str(m_card.get("scryfall_id", "")).strip_edges()
+		var s_set: String = str(m_card.get("set", "")).strip_edges().to_lower()
+		var s_cn: String = str(m_card.get("cn", "")).strip_edges()
+		if not s_id.is_empty(): entry["scryfall_id"] = s_id
+		if not s_set.is_empty(): entry["set"] = s_set
+		if not s_cn.is_empty(): entry["collector_number"] = s_cn
+		var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
+		if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
+		cards_array.append(entry)
+	for c_name in data.get("mainboard", {}).keys():
+		var m_entry: Dictionary = data["mainboard"][c_name]
+		var m_card: Dictionary = m_entry.get("card", {})
+		var entry := {"name": c_name, "quantity": m_entry.get("quantity", 1)}
+		var s_id: String = str(m_card.get("scryfall_id", "")).strip_edges()
+		var s_set: String = str(m_card.get("set", "")).strip_edges().to_lower()
+		var s_cn: String = str(m_card.get("cn", "")).strip_edges()
+		if not s_id.is_empty(): entry["scryfall_id"] = s_id
+		if not s_set.is_empty(): entry["set"] = s_set
+		if not s_cn.is_empty(): entry["collector_number"] = s_cn
+		var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
+		if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
+		cards_array.append(entry)
+	return _save_deck_entry_with_status("moxfield_" + deck_id, deck_name, commander, cards_array, updated_at)
+
+func _http_get_json(url: String, headers: Array, status_lbl: Label = null) -> Dictionary:
+	var backoff := [2.5, 5.0, 8.0]
+	for attempt in range(4):
+		if _bulk_cancel_requested:
+			return {"ok": false, "code": 0, "err": ERR_SKIP, "data": null}
+		var http := HTTPRequest.new()
+		http.use_threads = true
+		http.timeout = 20.0
+		engine.add_child(http)
+		var err := http.request(url, headers)
+		if err != OK:
+			http.queue_free()
+			return {"ok": false, "code": 0, "err": err, "data": null}
+		var res_arr: Array = await http.request_completed
+		if is_instance_valid(http):
+			http.queue_free()
+		var res: int = int(res_arr[0])
+		var code: int = int(res_arr[1])
+		var resp_headers: PackedStringArray = res_arr[2]
+		var body: PackedByteArray = res_arr[3]
+		if code == 429 and attempt < backoff.size():
+			var wait_s: float = float(backoff[attempt])
+			for h in resp_headers:
+				var hl := h.to_lower()
+				if hl.begins_with("retry-after:"):
+					var ra := h.split(":", false, 1)
+					if ra.size() > 1 and ra[1].strip_edges().is_valid_float():
+						wait_s = clampf(ra[1].strip_edges().to_float(), 1.5, 15.0)
+			if status_lbl != null and is_instance_valid(status_lbl):
+				status_lbl.text = "Rate-limited (HTTP 429) — retrying in %.1fs..." % wait_s
+			await engine.get_tree().create_timer(wait_s).timeout
+			continue
+		if res != HTTPRequest.RESULT_SUCCESS or code != 200:
+			return {"ok": false, "code": code, "err": res, "data": null}
+		var json := JSON.new()
+		if json.parse(body.get_string_from_utf8()) == OK:
+			return {"ok": true, "code": code, "err": OK, "data": json.get_data()}
+		return {"ok": false, "code": code, "err": ERR_PARSE_ERROR, "data": null}
+	return {"ok": false, "code": 429, "err": HTTPRequest.RESULT_SUCCESS, "data": null}
+
+func _http_get_text(url: String, headers: Array, status_lbl: Label = null) -> Dictionary:
+	var backoff := [2.5, 5.0, 8.0]
+	for attempt in range(4):
+		if _bulk_cancel_requested:
+			return {"ok": false, "code": 0, "text": ""}
+		var http := HTTPRequest.new()
+		http.use_threads = true
+		http.timeout = 20.0
+		engine.add_child(http)
+		var err := http.request(url, headers)
+		if err != OK:
+			http.queue_free()
+			return {"ok": false, "code": 0, "text": ""}
+		var res_arr: Array = await http.request_completed
+		if is_instance_valid(http):
+			http.queue_free()
+		var res: int = int(res_arr[0])
+		var code: int = int(res_arr[1])
+		var body: PackedByteArray = res_arr[3]
+		if code == 429 and attempt < backoff.size():
+			var wait_s: float = float(backoff[attempt])
+			if status_lbl != null and is_instance_valid(status_lbl):
+				status_lbl.text = "Rate-limited (HTTP 429) — retrying in %.1fs..." % wait_s
+			await engine.get_tree().create_timer(wait_s).timeout
+			continue
+		if res != HTTPRequest.RESULT_SUCCESS or code != 200:
+			return {"ok": false, "code": code, "text": ""}
+		return {"ok": true, "code": code, "text": body.get_string_from_utf8()}
+	return {"ok": false, "code": 429, "text": ""}
+
+func import_user_commander_decks(site: String, username: String, bulk_btn: Button, status_vbox: Control, progress_bar: ProgressBar, status_lbl: Label, refresh_callback: Callable) -> void:
+	_bulk_import_active = true
+	_bulk_cancel_requested = false
+	bulk_btn.text = "CANCEL"
+	bulk_btn.disabled = false
+	status_vbox.visible = true
+	progress_bar.visible = true
+	progress_bar.min_value = 0.0
+	progress_bar.max_value = 100.0
+	progress_bar.value = 0.0
+	status_lbl.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0, 1.0))
+	status_lbl.text = "Fetching Commander deck list for %s on %s..." % [username, site]
+
+	var headers := ["User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept: application/json"]
+	var deck_queue: Array = []
+	var skipped_format_count: int = 0
+	var list_err_code: int = 0
+	var is_arch := (site.to_lower() == "archidekt")
+	var arch_base := "https://archidekt.com/api/decks/v3/"
+	var page := 1
+	var seen_ids := {}
+
+	while not _bulk_cancel_requested and page <= 25:
+		if not is_instance_valid(status_lbl):
+			_bulk_import_active = false
+			return
+		var list_url := ""
+		if is_arch:
+			list_url = "%s?ownerUsername=%s&pageSize=100&page=%d" % [arch_base, username.uri_encode(), page]
+		else:
+			list_url = "https://api2.moxfield.com/v2/decks/search-sfw?authorUserNames=%s&pageNumber=%d&pageSize=50" % [username.uri_encode(), page]
+		var resp: Dictionary = await _http_get_json(list_url, headers, status_lbl)
+		if not bool(resp.get("ok", false)) or not (resp.get("data") is Dictionary):
+			list_err_code = int(resp.get("code", 0))
+			break
+		var d: Dictionary = resp["data"]
+		if is_arch:
+			var results: Array = d.get("results", [])
+			for item in results:
+				if item is Dictionary and item.has("id"):
+					var did := str(int(item["id"]))
+					if seen_ids.has(did): continue
+					seen_ids[did] = true
+					if _is_allowed_archidekt_format(item):
+						deck_queue.append({"id": did, "name": str(item.get("name", "Archidekt Deck")), "updated_at": str(item.get("updatedAt", "")).strip_edges()})
+					else:
+						skipped_format_count += 1
+			var tot_pages_a: int = int(d.get("totalPages", 1))
+			if is_instance_valid(status_lbl):
+				status_lbl.text = "Found %d Commander deck(s) (page %d/%d)..." % [deck_queue.size(), page, maxi(1, tot_pages_a)]
+			if results.is_empty() or (d.has("totalPages") and page >= tot_pages_a) or (not d.has("totalPages") and d.get("next", null) == null):
+				break
+		else:
+			var results: Array = d.get("data", [])
+			for item in results:
+				if item is Dictionary and item.has("publicId"):
+					if _is_allowed_moxfield_format(item):
+						deck_queue.append({"id": str(item["publicId"]), "name": str(item.get("name", "Moxfield Deck")), "updated_at": str(item.get("lastUpdatedAtUtc", "")).strip_edges()})
+					else:
+						skipped_format_count += 1
+			var tot_pages: int = int(d.get("totalPages", 1))
+			if is_instance_valid(status_lbl):
+				status_lbl.text = "Found %d Commander deck(s) (page %d/%d)..." % [deck_queue.size(), page, maxi(1, tot_pages)]
+			if page >= tot_pages or results.is_empty():
+				break
+		page += 1
+		await engine.get_tree().create_timer(1.1).timeout
+
+	if _bulk_cancel_requested:
+		_bulk_import_active = false
+		if is_instance_valid(bulk_btn):
+			bulk_btn.text = "IMPORT ALL"
+			bulk_btn.disabled = false
+		if is_instance_valid(status_lbl):
+			status_lbl.text = "Import cancelled."
+			status_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.30, 1.0))
+		return
+
+	if deck_queue.is_empty():
+		_bulk_import_active = false
+		if is_instance_valid(bulk_btn):
+			bulk_btn.text = "IMPORT ALL"
+			bulk_btn.disabled = false
+		if is_instance_valid(progress_bar):
+			progress_bar.visible = false
+		if is_instance_valid(status_lbl):
+			if list_err_code == 403:
+				status_lbl.text = "%s returned HTTP 403 (blocked/rate-limited). Try single deck URLs." % site
+			elif list_err_code != 0:
+				status_lbl.text = "Could not fetch %s decks (HTTP %d)." % [site, list_err_code]
+			else:
+				status_lbl.text = "No public Commander decks found for '%s' on %s." % [username, site]
+			status_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.30, 1.0))
+		return
+
+	if is_instance_valid(progress_bar):
+		progress_bar.max_value = float(deck_queue.size())
+		progress_bar.value = 0.0
+
+	var new_count := 0
+	var updated_count := 0
+	var unchanged_count := 0
+	var failed_count := 0
+	var existing_cache := _load_deck_cache()
+	for i in range(deck_queue.size()):
+		if _bulk_cancel_requested or not is_instance_valid(status_lbl):
+			break
+		var entry: Dictionary = deck_queue[i]
+		var d_id: String = str(entry["id"])
+		var d_name: String = str(entry["name"])
+		var d_upd: String = str(entry.get("updated_at", ""))
+		var cache_key: String = ("archidekt_" if is_arch else "moxfield_") + d_id
+		var existing_entry: Variant = existing_cache.get(cache_key, null)
+		if existing_entry is Dictionary and not d_upd.is_empty() and str(existing_entry.get("updated_at", "")) == d_upd:
+			unchanged_count += 1
+			status_lbl.text = "Up to date (%d/%d): %s" % [i + 1, deck_queue.size(), d_name]
+			if is_instance_valid(progress_bar):
+				progress_bar.value = float(i + 1)
+			continue
+
+		status_lbl.text = "Importing %d/%d: %s..." % [i + 1, deck_queue.size(), d_name]
+
+		var res_info := {"status": "error", "name": ""}
+		if is_arch:
+			var d_resp: Dictionary = await _http_get_json("https://archidekt.com/api/decks/%s/" % d_id, headers, status_lbl)
+			if bool(d_resp.get("ok", false)) and d_resp.get("data") is Dictionary:
+				res_info = _cache_archidekt_deck_dict(d_id, d_resp["data"])
+		else:
+			var d_resp: Dictionary = await _http_get_json("https://api2.moxfield.com/v2/decks/all/%s" % d_id, headers, status_lbl)
+			if not bool(d_resp.get("ok", false)) and int(d_resp.get("code", 0)) == 403:
+				d_resp = await _http_get_json("https://api2.moxfield.com/v3/decks/all/%s" % d_id, headers, status_lbl)
+			if bool(d_resp.get("ok", false)) and d_resp.get("data") is Dictionary:
+				res_info = _cache_moxfield_deck_dict(d_id, d_resp["data"])
+
+		var st := str(res_info.get("status", "error"))
+		if st == "new":
+			new_count += 1
+			if refresh_callback.is_valid(): refresh_callback.call()
+		elif st == "updated":
+			updated_count += 1
+			if refresh_callback.is_valid(): refresh_callback.call()
+		elif st == "unchanged":
+			unchanged_count += 1
+		elif st == "unsupported_format":
+			skipped_format_count += 1
+		else:
+			failed_count += 1
+		if is_instance_valid(progress_bar):
+			progress_bar.value = float(i + 1)
+		if i + 1 < deck_queue.size() and not _bulk_cancel_requested:
+			await engine.get_tree().create_timer(1.1).timeout
+
+	_bulk_import_active = false
+	if is_instance_valid(bulk_btn):
+		bulk_btn.text = "IMPORT ALL"
+		bulk_btn.disabled = false
+	if is_instance_valid(status_lbl):
+		var total_ok := new_count + updated_count + unchanged_count
+		if _bulk_cancel_requested:
+			status_lbl.text = "Cancelled. %d new, %d updated, %d unchanged." % [new_count, updated_count, unchanged_count]
+			status_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.30, 1.0))
+		else:
+			var extra_notes: Array[String] = []
+			if skipped_format_count > 0: extra_notes.append("%d non-EDH/cEDH/PEDH skipped" % skipped_format_count)
+			if failed_count > 0: extra_notes.append("%d failed" % failed_count)
+			var extra_str := (" (" + ", ".join(extra_notes) + ")") if not extra_notes.is_empty() else ""
+			status_lbl.text = "Done for %s! %d new, %d updated, %d up-to-date%s." % [username, new_count, updated_count, unchanged_count, extra_str]
+			status_lbl.add_theme_color_override("font_color", Color(0.45, 0.92, 0.55, 1.0) if total_ok > 0 else Color(1.0, 0.72, 0.30, 1.0))
+
 func _on_archidekt_loaded_multi(res: int, code: int, body: PackedByteArray, deck_id: String, line_edit: LineEdit, import_btn: Button, refresh_callback: Callable, http_id: int) -> void:
 	var req := instance_from_id(http_id)
 	if req and is_instance_valid(req): req.queue_free()
@@ -1101,39 +1515,12 @@ func _on_archidekt_loaded_multi(res: int, code: int, body: PackedByteArray, deck
 		return
 
 	var json := JSON.new()
+	var st_a := ""
 	if json.parse(body.get_string_from_utf8()) == OK and json.get_data() is Dictionary:
-		var data: Dictionary = json.get_data()
-		var deck_name: String = data.get("name", "Archidekt Deck")
-		var cards_array := []
-		var commander := ""
-
-		for item in data.get("cards", []):
-			var qty: int = item.get("quantity", 1)
-			var c_data: Dictionary = item.get("card", {})
-			var oracle: Dictionary = c_data.get("oracleCard", {})
-			var c_name: String = oracle.get("name", c_data.get("name", ""))
-			if c_name.is_empty(): continue
-			if "Commander" in item.get("categories", []):
-				commander = c_name if commander.is_empty() else (commander + " | " + c_name)
-			var entry := {"name": c_name, "quantity": qty}
-			var s_id: String = str(c_data.get("uid", "")).strip_edges()
-			var s_set: String = str(c_data.get("edition", {}).get("editioncode", "")).strip_edges().to_lower()
-			var s_cn: String = str(c_data.get("collectorNumber", "")).strip_edges()
-			if not s_id.is_empty(): entry["scryfall_id"] = s_id
-			if not s_set.is_empty(): entry["set"] = s_set
-			if not s_cn.is_empty(): entry["collector_number"] = s_cn
-			var mod_str: String = str(item.get("modifier", "")).strip_edges().to_lower()
-			if "foil" in mod_str or "etched" in mod_str: entry["is_foil"] = true
-			cards_array.append(entry)
-
-		var cache_key := "archidekt_" + deck_id
-		var cache := _load_deck_cache()
-		cache[cache_key] = {"deckName": deck_name, "commander": commander, "cards": cards_array}
-		_save_deck_cache(cache)
-
+		var res_a := _cache_archidekt_deck_dict(deck_id, json.get_data())
+		st_a = str(res_a.get("status", ""))
 		if refresh_callback.is_valid(): refresh_callback.call()
 		if is_instance_valid(line_edit): line_edit.text = ""
-
 	else:
 		if is_instance_valid(import_btn):
 			import_btn.text = "BAD JSON"
@@ -1141,7 +1528,7 @@ func _on_archidekt_loaded_multi(res: int, code: int, body: PackedByteArray, deck
 		return
 
 	if is_instance_valid(import_btn):
-		import_btn.text = "IMPORT"
+		import_btn.text = "NOT EDH/PEDH" if st_a == "unsupported_format" else ("UPDATED" if st_a == "updated" else ("UP TO DATE" if st_a == "unchanged" else "IMPORT"))
 		import_btn.disabled = false
 
 func _on_moxfield_loaded_multi(res: int, code: int, body: PackedByteArray, deck_id: String, line_edit: LineEdit, import_btn: Button, refresh_callback: Callable, http_id: int) -> void:
@@ -1154,49 +1541,12 @@ func _on_moxfield_loaded_multi(res: int, code: int, body: PackedByteArray, deck_
 		return
 
 	var json := JSON.new()
+	var st_m := ""
 	if json.parse(body.get_string_from_utf8()) == OK and json.get_data() is Dictionary:
-		var data: Dictionary = json.get_data()
-		var deck_name: String = data.get("name", "Moxfield Deck")
-		var cards_array := []
-		var commander := ""
-
-		for c_name in data.get("commanders", {}).keys():
-			commander = c_name if commander.is_empty() else (commander + " | " + c_name)
-			var m_entry: Dictionary = data["commanders"][c_name]
-			var m_card: Dictionary = m_entry.get("card", {})
-			var entry := {"name": c_name, "quantity": m_entry.get("quantity", 1)}
-			var s_id: String = str(m_card.get("scryfall_id", "")).strip_edges()
-			var s_set: String = str(m_card.get("set", "")).strip_edges().to_lower()
-			var s_cn: String = str(m_card.get("cn", "")).strip_edges()
-			if not s_id.is_empty(): entry["scryfall_id"] = s_id
-			if not s_set.is_empty(): entry["set"] = s_set
-			if not s_cn.is_empty(): entry["collector_number"] = s_cn
-			var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
-			if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
-			cards_array.append(entry)
-
-		for c_name in data.get("mainboard", {}).keys():
-			var m_entry: Dictionary = data["mainboard"][c_name]
-			var m_card: Dictionary = m_entry.get("card", {})
-			var entry := {"name": c_name, "quantity": m_entry.get("quantity", 1)}
-			var s_id: String = str(m_card.get("scryfall_id", "")).strip_edges()
-			var s_set: String = str(m_card.get("set", "")).strip_edges().to_lower()
-			var s_cn: String = str(m_card.get("cn", "")).strip_edges()
-			if not s_id.is_empty(): entry["scryfall_id"] = s_id
-			if not s_set.is_empty(): entry["set"] = s_set
-			if not s_cn.is_empty(): entry["collector_number"] = s_cn
-			var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
-			if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
-			cards_array.append(entry)
-
-		var cache_key := "moxfield_" + deck_id
-		var cache := _load_deck_cache()
-		cache[cache_key] = {"deckName": deck_name, "commander": commander, "cards": cards_array}
-		_save_deck_cache(cache)
-
+		var res_m := _cache_moxfield_deck_dict(deck_id, json.get_data())
+		st_m = str(res_m.get("status", ""))
 		if refresh_callback.is_valid(): refresh_callback.call()
 		if is_instance_valid(line_edit): line_edit.text = ""
-
 	else:
 		if is_instance_valid(import_btn):
 			import_btn.text = "BAD JSON"
@@ -1204,7 +1554,7 @@ func _on_moxfield_loaded_multi(res: int, code: int, body: PackedByteArray, deck_
 		return
 
 	if is_instance_valid(import_btn):
-		import_btn.text = "IMPORT"
+		import_btn.text = "NOT EDH/PEDH" if st_m == "unsupported_format" else ("UPDATED" if st_m == "updated" else ("UP TO DATE" if st_m == "unchanged" else "IMPORT"))
 		import_btn.disabled = false
 
 func load_and_spawn_all_decks(selections: Dictionary) -> void:
