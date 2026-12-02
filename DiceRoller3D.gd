@@ -1,6 +1,10 @@
 class_name DiceRoller3D
 extends RefCounted
 
+static func _get_eb(engine: Node) -> Node:
+	return engine.get_node_or_null("/root/EventBus") if (engine and engine.is_inside_tree()) else null
+
+
 static func create_d20_die_node() -> Dictionary:
 	var root := Node3D.new()
 	var spin_node := Node3D.new()
@@ -52,8 +56,7 @@ static func create_d20_die_node() -> Dictionary:
 		var lbl := Label3D.new()
 		lbl.text = str(face_num)
 		lbl.modulate = Color(0.84, 0.72, 0.44, 0.92)
-		lbl.outline_modulate = Color(0.04, 0.07, 0.14, 0.80)
-		lbl.outline_size = 4
+		lbl.outline_size = 0
 		lbl.font_size = 24
 		lbl.pixel_size = 0.0044
 		lbl.double_sided = false
@@ -63,6 +66,7 @@ static func create_d20_die_node() -> Dictionary:
 		lbl.basis = Basis(right_tan, up_tan, n)
 		lbl.position = center + n * 0.0035
 		align_node.add_child(lbl)
+		MagicRules.apply_label3d_shadow(lbl, Vector3(0.004, -0.005, -0.001), 0.72)
 
 	var body_mi := MeshInstance3D.new()
 	body_mi.mesh = st.commit()
@@ -146,7 +150,7 @@ static func evaluate_top_d20_face(body: RigidBody3D, normals: Dictionary) -> int
 
 static func roll_3d_die_for_player(engine: Node, pid: int, sides: int = 20, reason: String = "") -> int:
 	var roll_val: int = randi_range(1, maxi(2, sides))
-	EventBus.play_sfx("dice")
+	if _get_eb(engine): _get_eb(engine).play_sfx("dice")
 	if engine.event_ledger:
 		engine.event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "P%d rolled %d (d%d)%s" % [pid, roll_val, sides, (" — " + reason) if not reason.is_empty() else ""]})
 	if engine.get_tree() != null and engine.player_playmat_meshes.has(pid):

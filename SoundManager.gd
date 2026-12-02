@@ -11,6 +11,29 @@ var _muted: bool = false
 var _last_stack_size: int = 0
 var master_volume: float = 0.85
 var sfx_volume: float = 0.85
+var music_volume: float = 0.75
+
+const GAME_MUSIC_TRACKS: Array[String] = [
+	"res://lofi-music.mp3",
+	"res://elegant-music.mp3",
+	"res://jazz-music.mp3",
+	"res://soul-music.mp3",
+	"res://abstract-music.mp3",
+	"res://study-music.mp3"
+]
+const MENU_MUSIC_TRACK := "res://mental-pressure.mp3"
+const CROSSFADE_SEC: float = 3.5
+
+var _music_decks: Array[AudioStreamPlayer] = []
+var _deck_gains: Array[float] = [0.0, 0.0]
+var _deck_targets: Array[float] = [0.0, 0.0]
+var _deck_fade_rates: Array[float] = [1.0, 1.0]
+var _active_deck: int = 0
+var _menu_music_active: bool = false
+var _game_playlist_active: bool = false
+var _playlist_bag: Array[String] = []
+var _last_track_path: String = ""
+var _crossfade_triggered: bool = false
 const AUDIO_SETTINGS_PATH := "user://audio_settings.json"
 
 func _ready() -> void:
@@ -21,6 +44,13 @@ func _ready() -> void:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		_players.append(p)
+	for di in range(2):
+		var mp := AudioStreamPlayer.new()
+		mp.name = "MusicDeck%d" % di
+		add_child(mp)
+		_music_decks.append(mp)
+		var deck_idx := di
+		mp.finished.connect(func(): _on_music_deck_finished(deck_idx))
 	_apply_volumes()
 
 	var eb := get_node_or_null("/root/EventBus")
@@ -95,12 +125,17 @@ func _load_audio_settings() -> void:
 				var d: Dictionary = j.get_data()
 				master_volume = clampf(float(d.get("master_volume", 0.85)), 0.0, 1.0)
 				sfx_volume = clampf(float(d.get("sfx_volume", 0.85)), 0.0, 1.0)
+				music_volume = clampf(float(d.get("music_volume", 0.75)), 0.0, 1.0)
 				_muted = bool(d.get("muted", false))
 
 func _save_audio_settings() -> void:
 	var f := FileAccess.open(AUDIO_SETTINGS_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"master_volume": master_volume, "sfx_volume": sfx_volume, "muted": _muted}))
+		f.store_string(JSON.stringify({"master_volume": master_volume, "sfx_volume": sfx_volume, "music_volume": music_volume, "muted": _muted}))
+
+func _get_deck_db(gain: float) -> float:
+	var combined_m: float = master_volume * music_volume * clampf(gain, 0.0, 1.0)
+	return -80.0 if (_muted or combined_m <= 0.0005) else linear_to_db(combined_m) - 6.0
 
 func _apply_volumes() -> void:
 	var combined: float = master_volume * sfx_volume
@@ -108,6 +143,147 @@ func _apply_volumes() -> void:
 	for p in _players:
 		if is_instance_valid(p):
 			p.volume_db = db
+	for di in range(_music_decks.size()):
+		if is_instance_valid(_music_decks[di]):
+			_music_decks[di].volume_db = _get_deck_db(_deck_gains[di])
+
+func _process(delta: float) -> void:
+	if _music_decks.size() < 2: return
+	# Cap frame step so synchronous loading spikes never snap-cut a fade
+	var dt := minf(delta, 0.05)
+	for di in range(2):
+		var mp := _music_decks[di]
+		if not is_instance_valid(mp): continue
+		var g := _deck_gains[di]
+		var tgt := _deck_targets[di]
+		if not is_equal_approx(g, tgt):
+			var step := _deck_fade_rates[di] * dt
+			if g < tgt:
+				g = minf(tgt, g + step)
+			else:
+				g = maxf(tgt, g - step)
+			_deck_gains[di] = g
+			mp.volume_db = _get_deck_db(g)
+			if tgt <= 0.0 and g <= 0.0005 and mp.playing:
+				mp.stop()
+		elif mp.playing:
+			mp.volume_db = _get_deck_db(g)
+
+	if _game_playlist_active and not _crossfade_triggered:
+		var act := _music_decks[_active_deck]
+		if is_instance_valid(act) and act.playing and act.stream != null:
+			var length_sec := act.stream.get_length()
+			if length_sec > CROSSFADE_SEC * 2.0:
+				var pos := act.get_playback_position()
+				if pos >= length_sec - CROSSFADE_SEC:
+					_crossfade_triggered = true
+					_crossfade_to_next_game_track(CROSSFADE_SEC)
+
+func _on_music_deck_finished(deck_idx: int) -> void:
+	if deck_idx != _active_deck: return
+	if _menu_music_active:
+		var mp := _music_decks[deck_idx]
+		if is_instance_valid(mp) and mp.stream != null:
+			mp.play()
+	elif _game_playlist_active and not _crossfade_triggered:
+		_crossfade_triggered = true
+		_crossfade_to_next_game_track(2.5)
+
+func set_music_volume(val: float) -> void:
+	music_volume = clampf(val, 0.0, 1.0)
+	_apply_volumes()
+	_save_audio_settings()
+
+func _load_audio_stream(track_path: String, should_loop: bool) -> AudioStream:
+	if not ResourceLoader.exists(track_path):
+		return null
+	var stream := ResourceLoader.load(track_path)
+	if stream is AudioStream:
+		if "loop" in stream:
+			stream.set("loop", should_loop)
+		return stream
+	return null
+
+func play_menu_music(track_path: String = MENU_MUSIC_TRACK) -> void:
+	if DisplayServer.get_name() == "headless": return
+	if _music_decks.size() < 2: return
+	_game_playlist_active = false
+	_menu_music_active = true
+	_crossfade_triggered = false
+	var act := _music_decks[_active_deck]
+	if is_instance_valid(act) and act.playing and act.stream != null and act.stream.resource_path == track_path:
+		_deck_targets[_active_deck] = 1.0
+		_deck_fade_rates[_active_deck] = 1.0
+		return
+	var stream := _load_audio_stream(track_path, true)
+	if stream == null: return
+	var other := 1 - _active_deck
+	if is_instance_valid(_music_decks[other]) and _music_decks[other].playing:
+		_deck_targets[other] = 0.0
+		_deck_fade_rates[other] = 1.0 / 1.5
+	act.stream = stream
+	_deck_gains[_active_deck] = 0.0
+	_deck_targets[_active_deck] = 1.0
+	_deck_fade_rates[_active_deck] = 1.0 / 1.0
+	act.volume_db = _get_deck_db(0.0)
+	act.play()
+
+func stop_menu_music(fade_sec: float = 2.2) -> void:
+	_menu_music_active = false
+	if _game_playlist_active: return
+	if _music_decks.size() < 2: return
+	var rate := 1.0 / maxf(0.1, fade_sec)
+	for di in range(2):
+		if is_instance_valid(_music_decks[di]) and _music_decks[di].playing:
+			_deck_targets[di] = 0.0
+			_deck_fade_rates[di] = rate
+
+func _pick_next_game_track() -> String:
+	if _playlist_bag.is_empty():
+		for t in GAME_MUSIC_TRACKS:
+			if ResourceLoader.exists(t):
+				_playlist_bag.append(t)
+		_playlist_bag.shuffle()
+		if _playlist_bag.size() > 1 and _playlist_bag[0] == _last_track_path:
+			var first := _playlist_bag[0]
+			_playlist_bag.remove_at(0)
+			_playlist_bag.append(first)
+	if _playlist_bag.is_empty():
+		return ""
+	var nxt: String = _playlist_bag[0]
+	_playlist_bag.remove_at(0)
+	_last_track_path = nxt
+	return nxt
+
+func _crossfade_to_next_game_track(fade_sec: float = CROSSFADE_SEC) -> void:
+	if DisplayServer.get_name() == "headless": return
+	if _music_decks.size() < 2: return
+	var next_path := _pick_next_game_track()
+	if next_path.is_empty(): return
+	var stream := _load_audio_stream(next_path, false)
+	if stream == null: return
+	var old_deck := _active_deck
+	var new_deck := 1 - _active_deck
+	_active_deck = new_deck
+	_crossfade_triggered = false
+	var rate := 1.0 / maxf(0.25, fade_sec)
+	if is_instance_valid(_music_decks[old_deck]) and _music_decks[old_deck].playing:
+		_deck_targets[old_deck] = 0.0
+		_deck_fade_rates[old_deck] = rate
+	var nd := _music_decks[new_deck]
+	nd.stream = stream
+	_deck_gains[new_deck] = 0.0
+	_deck_targets[new_deck] = 1.0
+	_deck_fade_rates[new_deck] = rate
+	nd.volume_db = _get_deck_db(0.0)
+	nd.play()
+
+func start_game_playlist() -> void:
+	if DisplayServer.get_name() == "headless": return
+	_menu_music_active = false
+	if _game_playlist_active: return
+	_game_playlist_active = true
+	_crossfade_to_next_game_track(2.0)
 
 func set_master_volume(val: float) -> void:
 	master_volume = clampf(val, 0.0, 1.0)

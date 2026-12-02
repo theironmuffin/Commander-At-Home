@@ -1,6 +1,10 @@
 class_name GameSerializer
 extends RefCounted
 
+static func _get_eb(engine: Node) -> Node:
+	return engine.get_node_or_null("/root/EventBus") if (engine and engine.is_inside_tree()) else null
+
+
 static func _safe_int(v: Variant, fallback: int = 0) -> int:
 	if v is int: return int(v)
 	if v is float: return int(v)
@@ -399,11 +403,11 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 	engine.refresh_command_info_stations()
 	engine.game_started = true
 	engine.run_state_based_actions()
-	EventBus.notify_phase(tm.current_turn_phase)
-	EventBus.notify_priority(tm.priority_player_id, tm.priority_passes_count)
-	EventBus.notify_stack(engine.active_stack.size())
+	if _get_eb(engine): _get_eb(engine).notify_phase(tm.current_turn_phase)
+	if _get_eb(engine): _get_eb(engine).notify_priority(tm.priority_player_id, tm.priority_passes_count)
+	if _get_eb(engine): _get_eb(engine).notify_stack(engine.active_stack.size())
 	if engine.has_method("refresh_playable_card_glows"):
 		engine.refresh_playable_card_glows()
-	EventBus.notify_mana(engine.mana_pool)
-	EventBus.notify_phase(tm.current_turn_phase)
-	EventBus.notify_stack(engine.active_stack.size())
+	if _get_eb(engine): _get_eb(engine).notify_mana(engine.mana_pool)
+	if _get_eb(engine): _get_eb(engine).notify_phase(tm.current_turn_phase)
+	if _get_eb(engine): _get_eb(engine).notify_stack(engine.active_stack.size())

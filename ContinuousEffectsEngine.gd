@@ -201,7 +201,7 @@ static func _apply_layer_5_colors(permanents: Array) -> void:
 						if not (col in host.color_overrides): host.color_overrides.append(col)
 				else:
 					for col in MTG_COLORS:
-						if ("is " + col) in oracle and not (col in host.color_overrides):
+						if (("is " + col) in oracle or ("is a " + col) in oracle or ("is an " + col) in oracle) and not (col in host.color_overrides):
 							host.color_overrides.append(col)
 
 static func _apply_layer_6_abilities(permanents: Array) -> void:

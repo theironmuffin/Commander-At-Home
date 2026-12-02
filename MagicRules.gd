@@ -285,7 +285,7 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		return false
 	if "legendary" in req and not ("legendary" in type_line):
 		return false
-	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle"]:
+	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle", "mountain", "island", "plains", "swamp", "forest", "gate", "desert", "cave", "ally", "assassin", "dinosaur", "eldrazi", "faerie", "ninja", "samurai", "spider", "symbiote", "mutant", "artificer", "monk", "druid", "scout", "bird", "cat", "dog", "rat", "wolf", "treefolk", "giant", "dwarf", "gnome", "horror", "illusion", "insect", "ooze", "phoenix", "saproling", "snake", "sphinx", "squirrel", "wall", "wurm"]:
 		if sub_t in req and not ("non" + sub_t in req) and not (sub_t in type_line):
 			return false
 
@@ -471,3 +471,39 @@ static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary,
 		if card_node.has_meta(t_key2) and int(card_node.get_meta(t_key2)) >= 2:
 			return {"allowed": false, "reason": "Twice Per Turn"}
 	return {"allowed": true, "reason": ""}
+
+static func apply_label3d_shadow(lbl: Label3D, shadow_offset: Vector3 = Vector3(0.012, -0.014, -0.002), shadow_alpha: float = 0.80) -> Label3D:
+	if lbl == null or not is_instance_valid(lbl):
+		return null
+	lbl.outline_size = 0
+	var sh: Label3D = lbl.get_node_or_null("DropShadow") as Label3D
+	if sh == null:
+		sh = Label3D.new()
+		sh.name = "DropShadow"
+		lbl.add_child(sh)
+	sh.font = lbl.font
+	sh.font_size = lbl.font_size
+	sh.pixel_size = lbl.pixel_size
+	sh.billboard = lbl.billboard
+	sh.no_depth_test = lbl.no_depth_test
+	sh.double_sided = lbl.double_sided
+	sh.horizontal_alignment = lbl.horizontal_alignment
+	sh.vertical_alignment = lbl.vertical_alignment
+	sh.outline_size = 0
+	sh.render_priority = lbl.render_priority - 1
+	sh.position = shadow_offset
+	sh.modulate = Color(0.0, 0.0, 0.0, shadow_alpha * lbl.modulate.a)
+	sh.text = lbl.text
+	sh.visible = lbl.visible
+	return sh
+
+static func sync_label3d_shadow(lbl: Label3D, new_text: String = "__KEEP__") -> void:
+	if lbl == null or not is_instance_valid(lbl):
+		return
+	if new_text != "__KEEP__":
+		lbl.text = new_text
+	var sh: Label3D = lbl.get_node_or_null("DropShadow") as Label3D
+	if sh != null and is_instance_valid(sh):
+		sh.text = lbl.text
+		sh.visible = lbl.visible
+		sh.font = lbl.font

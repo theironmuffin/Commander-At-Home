@@ -50,6 +50,41 @@ static func _make_shag_carpet_texture() -> Dictionary:
 		"normal": ImageTexture.create_from_image(n_img)
 	}
 
+static func _make_wallpaper_texture() -> ImageTexture:
+	var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
+	var c_olive := Color(0.28, 0.34, 0.20)
+	var c_cream := Color(0.88, 0.84, 0.72)
+	var c_gold := Color(0.76, 0.60, 0.24)
+	for y in range(256):
+		var fabric := sin(float(y) * 0.45) * 0.015
+		for x in range(256):
+			var px := x % 128
+			var col := c_olive
+			if px < 58:
+				col = c_olive
+			elif px < 64:
+				col = c_gold
+			elif px < 122:
+				col = c_cream
+			else:
+				col = c_gold
+			col = Color(clampf(col.r + fabric, 0.0, 1.0), clampf(col.g + fabric, 0.0, 1.0), clampf(col.b + fabric, 0.0, 1.0))
+			img.set_pixel(x, y, col)
+	return ImageTexture.create_from_image(img)
+
+static func _make_wood_texture(base_col: Color, grain_col: Color, seed_val: int = 11) -> ImageTexture:
+	var img := Image.create(256, 256, false, Image.FORMAT_RGB8)
+	var fn := FastNoiseLite.new()
+	fn.seed = seed_val
+	fn.frequency = 0.03
+	for y in range(256):
+		for x in range(256):
+			var n := fn.get_noise_2d(float(x) * 0.35, float(y) * 2.2)
+			var ring := 0.5 + 0.5 * sin(float(y) * 0.28 + n * 7.0)
+			var t := clampf(ring * 0.65 + (n + 0.5) * 0.35, 0.0, 1.0)
+			img.set_pixel(x, y, base_col.lerp(grain_col, t))
+	return ImageTexture.create_from_image(img)
+
 static func _make_rug_texture() -> ImageTexture:
 	var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
 	var c_crimson := Color(0.44, 0.11, 0.13)
@@ -109,6 +144,7 @@ static func setup_room(engine: Node) -> void:
 	var shag := _make_shag_carpet_texture()
 	var floor_mat := StandardMaterial3D.new()
 	floor_mat.albedo_texture = shag["albedo"]
+	floor_mat.albedo_color = Color(0.46, 0.10, 0.14, 1.0)
 	floor_mat.normal_enabled = true
 	floor_mat.normal_texture = shag["normal"]
 	floor_mat.normal_scale = 0.65
@@ -124,9 +160,16 @@ static func setup_room(engine: Node) -> void:
 	var rug_mat := StandardMaterial3D.new()
 	rug_mat.albedo_texture = _make_rug_texture()
 	rug_mat.roughness = 0.92
+	var rug_pad_mi := MeshInstance3D.new()
+	var rug_pad_bm := BoxMesh.new(); rug_pad_bm.size = Vector3(16.0, 0.04, 16.0)
+	var rug_pad_mat := StandardMaterial3D.new()
+	rug_pad_mat.albedo_color = Color(0.28, 0.07, 0.09, 1.0); rug_pad_mat.roughness = 0.95
+	rug_pad_mi.mesh = rug_pad_bm; rug_pad_mi.position = Vector3(0.0, -3.19, 0.0)
+	rug_pad_mi.material_override = rug_pad_mat
+	room.add_child(rug_pad_mi)
 	var rug_mi := MeshInstance3D.new()
-	var rug_bm := BoxMesh.new(); rug_bm.size = Vector3(16.0, 0.04, 16.0)
-	rug_mi.mesh = rug_bm; rug_mi.position = Vector3(0.0, -3.18, 0.0)
+	var rug_pm := PlaneMesh.new(); rug_pm.size = Vector2(16.0, 16.0)
+	rug_mi.mesh = rug_pm; rug_mi.position = Vector3(0.0, -3.168, 0.0)
 	rug_mi.material_override = rug_mat
 	room.add_child(rug_mi)
 
@@ -141,16 +184,25 @@ static func setup_room(engine: Node) -> void:
 	ped_mi.material_override = wood_mat
 	room.add_child(ped_mi)
 
-	# Warm Plaster Walls, Wainscoting & Ceiling
+	# Striped Olive/Cream/Gold Wallpaper Walls, Thin Wood Baseboard & Eggshell Ceiling
 	var wall_mat := StandardMaterial3D.new()
-	wall_mat.albedo_color = Color(0.32, 0.30, 0.28, 1.0)
-	wall_mat.roughness = 0.88
-	var wainscot_mat := StandardMaterial3D.new()
-	wainscot_mat.albedo_color = Color(0.24, 0.15, 0.09, 1.0)
-	wainscot_mat.roughness = 0.58
+	wall_mat.albedo_texture = _make_wallpaper_texture()
+	wall_mat.uv1_scale = Vector3(10.0, 1.0, 1.0)
+	wall_mat.roughness = 0.85
+	var base_wood_mat := StandardMaterial3D.new()
+	base_wood_mat.albedo_texture = _make_wood_texture(Color(0.42, 0.27, 0.15), Color(0.26, 0.16, 0.08), 31)
+	base_wood_mat.uv1_scale = Vector3(8.0, 1.0, 1.0)
+	base_wood_mat.roughness = 0.52
+	var shelf_wood_mat := StandardMaterial3D.new()
+	shelf_wood_mat.albedo_texture = _make_wood_texture(Color(0.26, 0.14, 0.08), Color(0.14, 0.07, 0.04), 73)
+	shelf_wood_mat.uv1_scale = Vector3(2.0, 2.0, 1.0)
+	shelf_wood_mat.roughness = 0.48
 	var ceil_mat := StandardMaterial3D.new()
-	ceil_mat.albedo_color = Color(0.36, 0.34, 0.31, 1.0)
-	ceil_mat.roughness = 0.90
+	ceil_mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
+	ceil_mat.emission_enabled = true
+	ceil_mat.emission = Color(0.96, 0.96, 0.96, 1.0)
+	ceil_mat.emission_energy_multiplier = 0.14
+	ceil_mat.roughness = 0.85
 
 	var ceil_mi := MeshInstance3D.new()
 	var ceil_bm := BoxMesh.new(); ceil_bm.size = Vector3(40.0, 0.2, 40.0)
@@ -158,20 +210,21 @@ static func setup_room(engine: Node) -> void:
 	ceil_mi.material_override = ceil_mat
 	room.add_child(ceil_mi)
 
+	# [wall_pos, wall_rot_y, baseboard_size, baseboard_pos]
 	var wall_defs := [
-		[Vector3(40.0, 14.0, 0.4), Vector3(0.0, 3.7, -19.8), Vector3(40.0, 2.4, 0.48), Vector3(0.0, -2.0, -19.72)],
-		[Vector3(40.0, 14.0, 0.4), Vector3(0.0, 3.7, 19.8), Vector3(40.0, 2.4, 0.48), Vector3(0.0, -2.0, 19.72)],
-		[Vector3(0.4, 14.0, 40.0), Vector3(-19.8, 3.7, 0.0), Vector3(0.48, 2.4, 40.0), Vector3(-19.72, -2.0, 0.0)],
-		[Vector3(0.4, 14.0, 40.0), Vector3(19.8, 3.7, 0.0), Vector3(0.48, 2.4, 40.0), Vector3(19.72, -2.0, 0.0)],
+		[Vector3(0.0, 3.7, -19.6), 0.0, Vector3(40.0, 0.65, 0.18), Vector3(0.0, -2.875, -19.55)],
+		[Vector3(0.0, 3.7, 19.6), PI, Vector3(40.0, 0.65, 0.18), Vector3(0.0, -2.875, 19.55)],
+		[Vector3(-19.6, 3.7, 0.0), PI / 2.0, Vector3(0.18, 0.65, 40.0), Vector3(-19.55, -2.875, 0.0)],
+		[Vector3(19.6, 3.7, 0.0), -PI / 2.0, Vector3(0.18, 0.65, 40.0), Vector3(19.55, -2.875, 0.0)],
 	]
 	for wd in wall_defs:
 		var w_mi := MeshInstance3D.new()
-		var w_bm := BoxMesh.new(); w_bm.size = wd[0]
-		w_mi.mesh = w_bm; w_mi.position = wd[1]; w_mi.material_override = wall_mat
+		var w_qm := QuadMesh.new(); w_qm.size = Vector2(40.0, 14.0)
+		w_mi.mesh = w_qm; w_mi.position = wd[0]; w_mi.rotation.y = wd[1]; w_mi.material_override = wall_mat
 		room.add_child(w_mi)
 		var ws_mi := MeshInstance3D.new()
 		var ws_bm := BoxMesh.new(); ws_bm.size = wd[2]
-		ws_mi.mesh = ws_bm; ws_mi.position = wd[3]; ws_mi.material_override = wainscot_mat
+		ws_mi.mesh = ws_bm; ws_mi.position = wd[3]; ws_mi.material_override = base_wood_mat
 		room.add_child(ws_mi)
 
 	# 4 Corner Bookshelves (scaled 2x) with colorful books
@@ -187,7 +240,7 @@ static func setup_room(engine: Node) -> void:
 		sh_root.scale = Vector3(2.0, 2.0, 2.0)
 		var sh_mi := MeshInstance3D.new()
 		var sh_bm := BoxMesh.new(); sh_bm.size = Vector3(3.0, 5.6, 0.9)
-		sh_mi.mesh = sh_bm; sh_mi.material_override = wood_mat
+		sh_mi.mesh = sh_bm; sh_mi.material_override = shelf_wood_mat
 		sh_root.add_child(sh_mi)
 		for row_i in range(4):
 			var row_y := -1.8 + float(row_i) * 1.15
@@ -212,8 +265,10 @@ static func setup_room(engine: Node) -> void:
 		[Vector3(6.0, 3.6, -19.48), 0.0, 1],
 		[Vector3(-6.0, 3.6, 19.48), PI, 2],
 		[Vector3(6.0, 3.6, 19.48), PI, 3],
-		[Vector3(-19.48, 3.6, 0.0), PI / 2.0, 4],
-		[Vector3(19.48, 3.6, 0.0), -PI / 2.0, 5],
+		[Vector3(-19.48, 3.6, -6.0), PI / 2.0, 4],
+		[Vector3(-19.48, 3.6, 6.0), PI / 2.0, 5],
+		[Vector3(19.48, 3.6, -6.0), -PI / 2.0, 0],
+		[Vector3(19.48, 3.6, 6.0), -PI / 2.0, 1],
 	]
 	for pt in paintings:
 		var p_root := Node3D.new()
@@ -223,8 +278,9 @@ static func setup_room(engine: Node) -> void:
 		fr_mi.mesh = fr_bm; fr_mi.material_override = frame_mat
 		p_root.add_child(fr_mi)
 		var art_mi := MeshInstance3D.new()
-		var art_bm := BoxMesh.new(); art_bm.size = Vector3(3.7, 2.6, 0.18)
-		art_mi.mesh = art_bm
+		var art_qm := QuadMesh.new(); art_qm.size = Vector2(3.7, 2.6)
+		art_mi.mesh = art_qm
+		art_mi.position = Vector3(0.0, 0.0, 0.075)
 		var art_mat := StandardMaterial3D.new()
 		art_mat.albedo_texture = _make_painting_texture(int(pt[2]))
 		art_mat.roughness = 0.55
@@ -232,7 +288,32 @@ static func setup_room(engine: Node) -> void:
 		p_root.add_child(art_mi)
 		room.add_child(p_root)
 
-	# Overhead Chandelier + Brighter Warm Wall Sconces
+	# Center Ceiling Dome Light Fixture + Overhead Light
+	var dome_trim_mat := StandardMaterial3D.new()
+	dome_trim_mat.albedo_color = Color(0.76, 0.58, 0.24, 1.0)
+	dome_trim_mat.metallic = 0.72; dome_trim_mat.roughness = 0.28
+	var dome_glass_mat := StandardMaterial3D.new()
+	dome_glass_mat.albedo_color = Color(1.0, 0.97, 0.90, 1.0)
+	dome_glass_mat.emission_enabled = true
+	dome_glass_mat.emission = Color(1.0, 0.95, 0.82, 1.0)
+	dome_glass_mat.emission_energy_multiplier = 2.2
+	dome_glass_mat.roughness = 0.25
+
+	var dome_ring := MeshInstance3D.new()
+	var dome_ring_cm := CylinderMesh.new()
+	dome_ring_cm.top_radius = 1.45; dome_ring_cm.bottom_radius = 1.45; dome_ring_cm.height = 0.14
+	dome_ring.mesh = dome_ring_cm; dome_ring.position = Vector3(0.0, 10.63, 0.0)
+	dome_ring.material_override = dome_trim_mat
+	room.add_child(dome_ring)
+
+	var dome_globe := MeshInstance3D.new()
+	var dome_sm := SphereMesh.new()
+	dome_sm.radius = 1.25; dome_sm.height = 1.2
+	dome_globe.mesh = dome_sm; dome_globe.position = Vector3(0.0, 10.55, 0.0)
+	dome_globe.scale = Vector3(1.0, 0.55, 1.0)
+	dome_globe.material_override = dome_glass_mat
+	room.add_child(dome_globe)
+
 	var chan_light := OmniLight3D.new()
 	chan_light.position = Vector3(0.0, 8.8, 0.0)
 	chan_light.light_color = Color(1.0, 0.92, 0.78, 1.0)
@@ -241,14 +322,34 @@ static func setup_room(engine: Node) -> void:
 	chan_light.shadow_enabled = false
 	room.add_child(chan_light)
 
-	if not (OS.get_name() in ["Android", "iOS"]):
-		var sconce_positions := [
-			Vector3(0.0, 4.8, -18.6), Vector3(0.0, 4.8, 18.6),
-			Vector3(-18.6, 4.8, 0.0), Vector3(18.6, 4.8, 0.0)
-		]
-		for lp in sconce_positions:
+	# Wall Sconces (physical fixture + warm glow) centered on all 4 walls
+	var sconce_defs := [
+		[Vector3(0.0, 4.4, -19.52), 0.0, Vector3(0.0, 4.8, -18.6)],
+		[Vector3(0.0, 4.4, 19.52), PI, Vector3(0.0, 4.8, 18.6)],
+		[Vector3(-19.52, 4.4, 0.0), PI / 2.0, Vector3(-18.6, 4.8, 0.0)],
+		[Vector3(19.52, 4.4, 0.0), -PI / 2.0, Vector3(18.6, 4.8, 0.0)],
+	]
+	for sd in sconce_defs:
+		var sc_root := Node3D.new()
+		sc_root.position = sd[0]; sc_root.rotation.y = sd[1]
+		var bp := MeshInstance3D.new()
+		var bp_bm := BoxMesh.new(); bp_bm.size = Vector3(0.55, 0.95, 0.10)
+		bp.mesh = bp_bm; bp.material_override = dome_trim_mat
+		sc_root.add_child(bp)
+		var arm := MeshInstance3D.new()
+		var arm_bm := BoxMesh.new(); arm_bm.size = Vector3(0.12, 0.12, 0.42)
+		arm.mesh = arm_bm; arm.position = Vector3(0.0, -0.05, 0.24); arm.material_override = dome_trim_mat
+		sc_root.add_child(arm)
+		var shade := MeshInstance3D.new()
+		var shade_cm := CylinderMesh.new()
+		shade_cm.top_radius = 0.34; shade_cm.bottom_radius = 0.18; shade_cm.height = 0.52
+		shade.mesh = shade_cm; shade.position = Vector3(0.0, 0.25, 0.42); shade.material_override = dome_glass_mat
+		sc_root.add_child(shade)
+		room.add_child(sc_root)
+
+		if not (OS.get_name() in ["Android", "iOS"]):
 			var ol := OmniLight3D.new()
-			ol.position = lp
+			ol.position = sd[2]
 			ol.light_color = Color(1.0, 0.86, 0.62, 1.0)
 			ol.light_energy = 2.2
 			ol.omni_range = 32.0

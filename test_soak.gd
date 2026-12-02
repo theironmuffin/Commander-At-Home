@@ -651,7 +651,7 @@ func _suite_09_cached_deck_games(main: Node, num_games: int, turns_per_game: int
 		main.turn_manager.advance_turn_phase(false)
 
 		var guard := 0
-		var max_steps := turns_per_game * 160
+		var max_steps := turns_per_game * 220
 		while main.turn_manager.turn_number <= turns_per_game and guard < max_steps:
 			guard += 1
 			var p_id: int = main.turn_manager.priority_player_id

@@ -1,6 +1,10 @@
 class_name CombatManager
 extends Node
 
+func _get_eb() -> Node:
+	return get_node_or_null("/root/EventBus")
+
+
 var engine: Node = null
 var selected_blocker: Node3D = null
 var pending_attacker: Node3D = null
@@ -45,7 +49,7 @@ func handle_declare_attacker_key(card_node: Node3D, cycle_target: bool = false) 
 		card_node.set("attacking_target_player_id", next_target)
 		if card_node.has_method("set_combat_status"):
 			card_node.set_combat_status("ATK -> %s" % engine.get_player_display_name(next_target))
-		EventBus.combat_declared.emit(card_node, next_target)
+		if _get_eb(): _get_eb().combat_declared.emit(card_node, next_target)
 		return true
 
 	var toggling_on: bool = not bool(card_node.get("is_attacking"))
@@ -90,10 +94,10 @@ func handle_declare_attacker_key(card_node: Node3D, cycle_target: bool = false) 
 		if pending_attacker == card_node: pending_attacker = null
 
 	if toggling_on:
-		EventBus.combat_declared.emit(card_node, default_opp)
+		if _get_eb(): _get_eb().combat_declared.emit(card_node, default_opp)
 
 	engine.zone_manager.update_battlefield_positions(true)
-	EventBus.notify_phase(engine.turn_manager.current_turn_phase)
+	if _get_eb(): _get_eb().notify_phase(engine.turn_manager.current_turn_phase)
 	return true
 
 func handle_declare_blocker_click(card_node: Node3D) -> bool:
@@ -106,7 +110,7 @@ func handle_declare_blocker_click(card_node: Node3D) -> bool:
 				card_node.set("is_blocking", false)
 				card_node.set("blocking_target_creature", null)
 				if card_node.has_method("set_combat_status"): card_node.set_combat_status("")
-				EventBus.notify_phase(engine.turn_manager.current_turn_phase)
+				if _get_eb(): _get_eb().notify_phase(engine.turn_manager.current_turn_phase)
 				return true
 			selected_blocker = card_node
 			if card_node.has_method("set_highlight"):
@@ -127,10 +131,10 @@ func handle_declare_blocker_click(card_node: Node3D) -> bool:
 			if selected_blocker.has_method("set_combat_status"):
 				var badge_tag: String = get_combat_badge_tag(card_node, selected_blocker)
 				selected_blocker.set_combat_status(badge_tag)
-			EventBus.blocker_declared.emit(selected_blocker, card_node)
+			if _get_eb(): _get_eb().blocker_declared.emit(selected_blocker, card_node)
 		selected_blocker.set_highlight(false)
 		selected_blocker = null
-		EventBus.notify_phase(engine.turn_manager.current_turn_phase)
+		if _get_eb(): _get_eb().notify_phase(engine.turn_manager.current_turn_phase)
 		return true
 
 	return false
@@ -292,7 +296,7 @@ func _deal_combat_damage_to_creature(source: Node3D, target: Node3D, amount: int
 		target.has_deathtouch_damage = true
 	target.refresh_visual_status()
 	dmg_totals[target] = int(dmg_totals.get(target, 0)) + amount
-	EventBus.damage_dealt.emit(source, target, amount)
+	if _get_eb(): _get_eb().damage_dealt.emit(source, target, amount)
 	if source.has_method("has_keyword") and bool(source.has_keyword("lifelink")):
 		engine.modify_life(engine.get_card_owner_id(source), amount)
 
@@ -302,7 +306,7 @@ func _deal_combat_damage_to_planeswalker(source: Node3D, pw: Node3D, amount: int
 	if pw.has_method("modify_named_counter"):
 		pw.modify_named_counter("loyalty", -amount)
 	dmg_totals[pw] = int(dmg_totals.get(pw, 0)) + amount
-	EventBus.damage_dealt.emit(source, pw, amount)
+	if _get_eb(): _get_eb().damage_dealt.emit(source, pw, amount)
 	if source.has_method("has_keyword") and bool(source.has_keyword("lifelink")):
 		engine.modify_life(engine.get_card_owner_id(source), amount)
 
@@ -333,7 +337,7 @@ func _deal_combat_damage_to_player(source: Node3D, target_pid: int, amount: int,
 			var top_c: Node3D = t_lib.pop_back()
 			if is_instance_valid(top_c): engine.zone_manager.move_to_exile(top_c)
 	dmg_totals[target_pid] = int(dmg_totals.get(target_pid, 0)) + amount
-	EventBus.damage_dealt.emit(source, target_pid, amount)
+	if _get_eb(): _get_eb().damage_dealt.emit(source, target_pid, amount)
 	var atk_owner: int = engine.get_card_owner_id(source)
 	if engine.monarch_player_id == target_pid:
 		engine.set_monarch(atk_owner)
@@ -468,7 +472,7 @@ func assign_attacker_target(attacker: Node3D, target_val: Variant) -> bool:
 		if attacker.has_meta("attack_target_perm"): attacker.remove_meta("attack_target_perm")
 		if attacker.has_method("set_combat_status"):
 			attacker.set_combat_status("ATK -> %s" % engine.get_player_display_name(pid))
-		EventBus.combat_declared.emit(attacker, pid)
+		if _get_eb(): _get_eb().combat_declared.emit(attacker, pid)
 		pending_attacker = null
 		return true
 	elif target_val is Node3D and is_instance_valid(target_val):
@@ -480,7 +484,7 @@ func assign_attacker_target(attacker: Node3D, target_val: Variant) -> bool:
 		attacker.set_meta("attack_target_perm", t_perm)
 		if attacker.has_method("set_combat_status"):
 			attacker.set_combat_status("ATK -> %s" % str(t_perm.card_data.get("name", "Target")).left(12))
-		EventBus.combat_declared.emit(attacker, ctrl_id)
+		if _get_eb(): _get_eb().combat_declared.emit(attacker, ctrl_id)
 		pending_attacker = null
 		return true
 	return false
@@ -519,7 +523,7 @@ func _apply_declare_attackers_triggers() -> void:
 		var fb_n: int = int(atk.parsed_abilities.get("kw_numbers", {}).get("firebending", 0)) if "parsed_abilities" in atk else 0
 		if fb_n > 0 and active_pid == engine.local_player_id:
 			engine.mana_pool["R"] = int(engine.mana_pool.get("R", 0)) + fb_n
-			EventBus.notify_mana(engine.mana_pool)
+			if _get_eb(): _get_eb().notify_mana(engine.mana_pool)
 		if engine.has_method("check_and_queue_triggers"):
 			engine.check_and_queue_triggers("ATTACK", atk)
 		var a_ol := str(MagicRules.get_card_attribute(atk.card_data, "oracle_text", "")).to_lower()

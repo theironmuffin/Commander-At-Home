@@ -35,6 +35,15 @@ var _touch_on_hand_card: bool = false
 @export var touch_rotate_speed: float = 0.004
 
 func _ready() -> void:
+	var hand_light := SpotLight3D.new()
+	hand_light.name = "HandOnlyCameraLight"
+	hand_light.light_color = Color(1.0, 0.98, 0.95, 1.0)
+	hand_light.light_energy = 1.65
+	hand_light.spot_range = 12.0
+	hand_light.spot_angle = 58.0
+	hand_light.light_cull_mask = 2
+	hand_light.shadow_enabled = false
+	add_child(hand_light)
 	home_rotation.x = deg_to_rad(home_pitch_degrees)
 	position = home_position
 	rotation = home_rotation
@@ -113,10 +122,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		rotation.x = clampf(rotation.x, deg_to_rad(-89.0), deg_to_rad(89.0))
 
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_HOME:
-		reset_to_home()
+		if not parent_modal:
+			reset_to_home()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_RIGHT_STICK:
-		reset_to_home()
-		get_viewport().set_input_as_handled()
+		if not parent_modal:
+			reset_to_home()
+			get_viewport().set_input_as_handled()
 
 func _process(delta: float) -> void:
 	if is_resetting:
@@ -125,16 +136,18 @@ func _process(delta: float) -> void:
 	if not is_equal_approx(position.y, target_y):
 		position.y = lerpf(position.y, target_y, zoom_smoothness * delta)
 
+	var parent_modal: bool = get_parent() != null and get_parent().has_method("is_modal_ui_open") and bool(get_parent().is_modal_ui_open())
+	if parent_modal:
+		if is_rotating:
+			is_rotating = false
+			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+		return
+
 	var input_dir := Vector3.ZERO
 	if Input.is_key_pressed(KEY_UP): input_dir.y += 1.0
 	if Input.is_key_pressed(KEY_DOWN): input_dir.y -= 1.0
 	if Input.is_key_pressed(KEY_LEFT): input_dir.x -= 1.0
 	if Input.is_key_pressed(KEY_RIGHT): input_dir.x += 1.0
-
-	var parent_modal: bool = get_parent() != null and get_parent().has_method("is_modal_ui_open") and bool(get_parent().is_modal_ui_open())
-	if parent_modal and is_rotating:
-		is_rotating = false
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	if not parent_modal and not Input.get_connected_joypads().is_empty():
 		var rx: float = Input.get_joy_axis(0, JOY_AXIS_RIGHT_X)
 		var ry: float = Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
@@ -155,7 +168,19 @@ func _process(delta: float) -> void:
 
 	if input_dir != Vector3.ZERO:
 		var current_speed := move_speed * (fast_multiplier if Input.is_key_pressed(KEY_SHIFT) else 1.0)
-		translate(input_dir.normalized() * current_speed * delta)
+		var fwd := -global_transform.basis.z
+		fwd.y = 0.0
+		if fwd.length_squared() < 0.0001:
+			fwd = Vector3(0.0, 0.0, -1.0).rotated(Vector3.UP, rotation.y)
+		fwd = fwd.normalized()
+		var right := global_transform.basis.x
+		right.y = 0.0
+		if right.length_squared() < 0.0001:
+			right = Vector3(1.0, 0.0, 0.0).rotated(Vector3.UP, rotation.y)
+		right = right.normalized()
+		var move_vec := (right * input_dir.x + fwd * input_dir.y)
+		if move_vec.length_squared() > 0.0001:
+			global_position += move_vec.normalized() * current_speed * delta
 	_clamp_to_room_bounds()
 
 func reset_to_home() -> void:

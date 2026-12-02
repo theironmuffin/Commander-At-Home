@@ -74,7 +74,7 @@ static func apply_counter_replacements(target_card: Node3D, counter_type: String
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
 		var p_ctrl: int = engine.get_card_controller_id(p)
 		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
-		if "would put one or more" in ol and "counter" in ol:
+		if ("would put one or more" in ol or ("one or more" in ol and "would be put" in ol)) and "counter" in ol:
 			var scope_ok := (p_ctrl == tgt_ctrl) or ("permanents you control" in ol and p_ctrl == tgt_ctrl) or ("a permanent" in ol and not ("you control" in ol))
 			if not scope_ok: continue
 			if "+1/+1" in ol and not is_plus_one: continue

@@ -1,6 +1,10 @@
 class_name TurnManager
 extends Node
 
+func _get_eb() -> Node:
+	return get_node_or_null("/root/EventBus")
+
+
 enum TurnPhase {
 	UNTAP, UPKEEP, DRAW_STEP, PRECOMBAT_MAIN,
 	COMBAT_BEGIN, COMBAT_DECLARE_ATTACKERS, COMBAT_DECLARE_BLOCKERS, COMBAT_DAMAGE, COMBAT_END,
@@ -120,8 +124,8 @@ func set_starting_player(pid: int) -> void:
 	priority_passes_count = 0
 	current_turn_phase = TurnPhase.UNTAP
 	turn_number = 1
-	EventBus.notify_turn(active_player_id, turn_number)
-	EventBus.notify_phase(current_turn_phase)
+	if _get_eb(): _get_eb().notify_turn(active_player_id, turn_number)
+	if _get_eb(): _get_eb().notify_phase(current_turn_phase)
 	if engine.is_network_multiplayer() and engine.network_manager.is_hosting and engine.has_method("sync_network_state"):
 		engine.sync_network_state()
 
@@ -190,7 +194,7 @@ func can_act_sorcery_speed(player_id: int = -1) -> bool:
 
 func toggle_stop(phase: TurnPhase) -> void:
 	phase_stops[phase] = not bool(phase_stops.get(phase, false))
-	EventBus.notify_phase(current_turn_phase)
+	if _get_eb(): _get_eb().notify_phase(current_turn_phase)
 
 func request_primary_action() -> void:
 	pass_priority()
@@ -204,7 +208,7 @@ func request_pass_turn() -> void:
 func toggle_yield_until_my_turn() -> void:
 	pass_until_my_turn = not pass_until_my_turn
 	sync_local_yield_state()
-	EventBus.notify_phase(current_turn_phase)
+	if _get_eb(): _get_eb().notify_phase(current_turn_phase)
 	if pass_until_my_turn and priority_player_id == engine.local_player_id and engine.active_stack.is_empty():
 		pass_priority()
 	elif not pass_until_my_turn:
@@ -278,7 +282,7 @@ func pass_priority(from_network: bool = false) -> void:
 		elif should_auto_pass_local or (can_drive_ai2 and not engine.is_human_seat(priority_player_id)):
 			_schedule_paced_auto_pass()
 
-	EventBus.notify_priority(priority_player_id, priority_passes_count)
+	if _get_eb(): _get_eb().notify_priority(priority_player_id, priority_passes_count)
 
 func advance_turn_phase(force_manual: bool = false) -> void:
 	if not force_manual and engine and (not engine.game_started or engine.mulligan_phase_active):
@@ -321,7 +325,7 @@ func advance_turn_phase(force_manual: bool = false) -> void:
 		elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai3 and not engine.is_human_seat(priority_player_id)):
 			_schedule_paced_auto_pass()
 
-	EventBus.notify_phase(current_turn_phase)
+	if _get_eb(): _get_eb().notify_phase(current_turn_phase)
 
 func _should_auto_skip_current_phase() -> bool:
 	if not engine.active_stack.is_empty():
@@ -438,6 +442,11 @@ func _step_single_phase() -> void:
 						sc.modify_named_counter("time", -1)
 						if sc.get_named_counter("time") <= 0:
 							sc.remove_meta("suspended")
+							if MagicRules.is_creature(sc.card_data, 0, sc):
+								var p_kw: Array = sc.get_meta("perm_granted_keywords") if sc.has_meta("perm_granted_keywords") else []
+								if not ("Haste" in p_kw):
+									p_kw.append("Haste")
+									sc.set_meta("perm_granted_keywords", p_kw)
 							ex_pool.erase(sc)
 							engine.zone_manager.move_to_stack(sc)
 		TurnPhase.UPKEEP:
@@ -632,7 +641,7 @@ func _step_single_phase() -> void:
 						if "each other player's untap step" in sb_ol and "untap" in sb_ol:
 							engine.zone_manager.untap_all(other_pid)
 							break
-			EventBus.notify_turn(active_player_id, turn_number)
+			if _get_eb(): _get_eb().notify_turn(active_player_id, turn_number)
 
 	engine.event_ledger.log_event(GameEventLedger.EventType.PHASE_CHANGED, {
 		"new_phase": current_turn_phase,
@@ -641,7 +650,7 @@ func _step_single_phase() -> void:
 	})
 
 	engine.combat_manager.process_combat_step(current_turn_phase)
-	EventBus.notify_phase(current_turn_phase)
+	if _get_eb(): _get_eb().notify_phase(current_turn_phase)
 	engine.run_state_based_actions()
 
 func _has_upkeep_or_draw_trigger(phase: TurnPhase) -> bool:

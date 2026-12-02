@@ -97,6 +97,12 @@ func show_deck_selector_ui() -> void:
 	var canvas := CanvasLayer.new()
 	canvas.name = "DeckSelectorUI"
 	engine.add_child(canvas)
+	if engine and engine.sound_manager and engine.sound_manager.has_method("play_menu_music"):
+		engine.sound_manager.play_menu_music("res://mental-pressure.mp3")
+	canvas.tree_exited.connect(func():
+		if is_instance_valid(engine) and engine.sound_manager and engine.sound_manager.has_method("stop_menu_music"):
+			engine.sound_manager.stop_menu_music(2.2)
+	)
 
 	var bg_overlay := ColorRect.new()
 	bg_overlay.color = Color(0.02, 0.03, 0.06, 0.74)
@@ -202,13 +208,6 @@ func show_deck_selector_ui() -> void:
 	hero_title.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50, 1.0))
 	splash_vbox.add_child(hero_title)
 
-	var hero_sub := Label.new()
-	hero_sub.text = "FOUR-PLAYER 3D TABLETOP SIMULATOR"
-	hero_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hero_sub.add_theme_font_size_override("font_size", 13)
-	hero_sub.add_theme_color_override("font_color", Color(0.68, 0.76, 0.88, 0.95))
-	splash_vbox.add_child(hero_sub)
-
 	splash_vbox.add_child(HSeparator.new())
 
 	var splash_play_btn := Button.new()
@@ -239,6 +238,8 @@ func show_deck_selector_ui() -> void:
 		splash_resume_btn.pressed.connect(func():
 			if engine.has_method("load_game_from_disk") and engine.load_game_from_disk():
 				canvas.queue_free()
+				if engine.sound_manager and engine.sound_manager.has_method("start_game_playlist"):
+					engine.sound_manager.start_game_playlist()
 				if engine.has_method("refresh_playable_card_glows"):
 					engine.refresh_playable_card_glows()
 				if engine.has_method("resume_gameplay_after_decision"):
@@ -262,12 +263,16 @@ func show_deck_selector_ui() -> void:
 	splash_set_btn.add_theme_stylebox_override("hover", hover_btn_style)
 	splash_vbox.add_child(splash_set_btn)
 
-	var splash_hint := Label.new()
-	splash_hint.text = ("D-Pad / Stick: Navigate  •  A: Select  •  LB/RB: Tabs" if not Input.get_connected_joypads().is_empty() else "Touch, Mouse, Keyboard (Tab/Arrows) & Controller Ready")
-	splash_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	splash_hint.add_theme_font_size_override("font_size", 12)
-	splash_hint.add_theme_color_override("font_color", Color(0.60, 0.66, 0.76, 0.9))
-	splash_vbox.add_child(splash_hint)
+	var splash_quit_btn := Button.new()
+	splash_quit_btn.text = "QUIT GAME"
+	splash_quit_btn.custom_minimum_size = Vector2(0, 44)
+	splash_quit_btn.add_theme_stylebox_override("normal", del_style)
+	splash_quit_btn.add_theme_stylebox_override("hover", del_style)
+	splash_quit_btn.pressed.connect(func():
+		if is_instance_valid(engine) and engine.get_tree():
+			engine.get_tree().quit()
+	)
+	splash_vbox.add_child(splash_quit_btn)
 
 	splash_card.modulate.a = 0.0
 	var sp_tw := engine.create_tween()
@@ -362,7 +367,7 @@ func show_deck_selector_ui() -> void:
 	bulk_hbox.add_theme_constant_override("separation", 10)
 	page_library.add_child(bulk_hbox)
 
-	var site_opt := OptionButton.new()
+	var site_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "IMPORT SOURCE")
 	site_opt.custom_minimum_size = Vector2(130, 40)
 	site_opt.add_item("Archidekt")
 	site_opt.add_item("Moxfield")
@@ -411,7 +416,7 @@ func show_deck_selector_ui() -> void:
 	manage_lbl.custom_minimum_size = Vector2(110, 0)
 	manage_hbox.add_child(manage_lbl)
 
-	var manage_opt := OptionButton.new()
+	var manage_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "SAVED DECKS")
 	manage_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	manage_opt.custom_minimum_size = Vector2(0, 38)
 	manage_opt.add_theme_stylebox_override("normal", pill_input_style)
@@ -501,6 +506,19 @@ func show_deck_selector_ui() -> void:
 	)
 	sv_box.add_child(sv_sl)
 	tbl_grid.add_child(sv_box)
+
+	var mus_box := HBoxContainer.new()
+	mus_box.add_theme_constant_override("separation", 8)
+	var mus_lbl := Label.new(); mus_lbl.text = "Music Vol"; mus_lbl.custom_minimum_size = Vector2(85, 0)
+	mus_box.add_child(mus_lbl)
+	var mus_sl := HSlider.new(); mus_sl.min_value = 0.0; mus_sl.max_value = 1.0; mus_sl.step = 0.05
+	mus_sl.value = float(engine.sound_manager.music_volume) if engine.sound_manager else 0.75
+	mus_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mus_sl.value_changed.connect(func(v: float):
+		if engine.sound_manager: engine.sound_manager.set_music_volume(v)
+	)
+	mus_box.add_child(mus_sl)
+	tbl_grid.add_child(mus_box)
 
 	var font_toggle_btn := Button.new()
 	var _font_lbl := func() -> String:
@@ -627,12 +645,6 @@ func show_deck_selector_ui() -> void:
 		return ImageTexture.create_from_image(fb)
 
 	# --- Player 1 Deck Selection ---
-	var p1_deck_hdr := Label.new()
-	p1_deck_hdr.text = "YOUR DECK (PLAYER 1)"
-	p1_deck_hdr.add_theme_font_size_override("font_size", 13)
-	p1_deck_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0))
-	page_players.add_child(p1_deck_hdr)
-
 	var p1_deck_row := HBoxContainer.new()
 	p1_deck_row.add_theme_constant_override("separation", 8)
 	page_players.add_child(p1_deck_row)
@@ -642,7 +654,7 @@ func show_deck_selector_ui() -> void:
 	prev_btn.custom_minimum_size = Vector2(40, 44)
 	p1_deck_row.add_child(prev_btn)
 
-	var option_btn := OptionButton.new()
+	var option_btn := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "CHOOSE YOUR DECK")
 	option_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	option_btn.custom_minimum_size = Vector2(180 if is_compact else 300, 44)
 	option_btn.clip_text = true
@@ -731,8 +743,8 @@ func show_deck_selector_ui() -> void:
 	slv_name_lbl.add_theme_color_override("font_color", Color(0.76, 0.82, 0.92, 0.95))
 	slv_vbox.add_child(slv_name_lbl)
 
-	var slv_preset_opt := OptionButton.new()
-	slv_preset_opt.custom_minimum_size = Vector2(180, 30)
+	var slv_preset_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "CARD SLEEVE PRESETS")
+	slv_preset_opt.custom_minimum_size = Vector2(180, 38)
 	slv_preset_opt.add_item("Preset: Default Card Back", 0)
 	slv_preset_opt.set_item_metadata(0, "")
 	var builtin_slvs: Array = engine.get_builtin_cosmetics_list("sleeve") if engine.has_method("get_builtin_cosmetics_list") else []
@@ -842,8 +854,8 @@ func show_deck_selector_ui() -> void:
 	mat_name_lbl.add_theme_color_override("font_color", Color(0.76, 0.82, 0.92, 0.95))
 	mat_vbox.add_child(mat_name_lbl)
 
-	var mat_preset_opt := OptionButton.new()
-	mat_preset_opt.custom_minimum_size = Vector2(200, 30)
+	var mat_preset_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "PLAYMAT PRESETS")
+	mat_preset_opt.custom_minimum_size = Vector2(200, 38)
 	mat_preset_opt.add_item("Preset: Default Table Mat", 0)
 	mat_preset_opt.set_item_metadata(0, "")
 	var builtin_mats: Array = engine.get_builtin_cosmetics_list("playmat") if engine.has_method("get_builtin_cosmetics_list") else []
@@ -914,13 +926,6 @@ func show_deck_selector_ui() -> void:
 	)
 
 	# --- AI Opponents (ON/OFF Only, Random Decks Assigned Automatically) ---
-	var opp_hdr := Label.new()
-	opp_hdr.text = "AI OPPONENTS (RANDOM DECKS ASSIGNED AUTOMATICALLY)"
-	opp_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	opp_hdr.add_theme_font_size_override("font_size", 12)
-	opp_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0))
-	page_players.add_child(opp_hdr)
-
 	var opp_row := HBoxContainer.new()
 	opp_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	opp_row.add_theme_constant_override("separation", 10)
@@ -985,7 +990,7 @@ func show_deck_selector_ui() -> void:
 				engine.hud_manager.show_toast("Import at least one deck in Deck Library first!", Color(0.95, 0.45, 0.35, 1.0))
 			return
 		var selections := {}
-		var opt1: OptionButton = player_dropdowns[1]
+		var opt1: HUDManager.ScrollableSelectButton = player_dropdowns[1]
 		selections[1] = opt1.get_item_metadata(opt1.selected) if opt1.get_item_count() > 0 and opt1.selected >= 0 else opt1.get_item_metadata(0)
 		var ai_pool := cache_keys.duplicate()
 		ai_pool.erase(selections[1])
@@ -1652,6 +1657,8 @@ func load_and_spawn_all_decks(selections: Dictionary) -> void:
 			engine.hud_manager.update_loading_progress(progress, "Loaded Player %d deck..." % pid)
 			if _pending_deck_loads <= 0:
 				engine.hud_manager.hide_loading_screen()
+				if engine.sound_manager and engine.sound_manager.has_method("start_game_playlist"):
+					engine.sound_manager.start_game_playlist()
 				if engine.has_method("start_first_player_decision"):
 					engine.start_first_player_decision()
 				else:

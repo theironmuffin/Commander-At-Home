@@ -136,11 +136,12 @@ func _setup_counter_label() -> void:
 	counter_label.position = Vector3(0.00, 0.05, -0.05)
 	counter_label.rotation_degrees = Vector3(-90, 0, 0)
 	counter_label.font_size = 40
-	counter_label.outline_size = 20
+	counter_label.outline_size = 0
 	counter_label.text = ""
 	if BELEREN_FONT:
 		counter_label.font = BELEREN_FONT
 	front_face.add_child(counter_label)
+	MagicRules.apply_label3d_shadow(counter_label, Vector3(0.012, -0.014, -0.002), 0.82)
 
 func _setup_pt_badge() -> void:
 	pt_badge_label = Label3D.new()
@@ -148,20 +149,21 @@ func _setup_pt_badge() -> void:
 	pt_badge_label.position = Vector3(0.22, 0.05, 0.35)
 	pt_badge_label.rotation_degrees = Vector3(-90, 0, 0)
 	pt_badge_label.font_size = 36
-	pt_badge_label.outline_size = 18
+	pt_badge_label.outline_size = 0
 	pt_badge_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	pt_badge_label.pixel_size = 0.0025
 	pt_badge_label.modulate = Color(1, 1, 0.8, 1)
 	if BELEREN_FONT:
 		pt_badge_label.font = BELEREN_FONT
 	front_face.add_child(pt_badge_label)
+	MagicRules.apply_label3d_shadow(pt_badge_label, Vector3(0.012, -0.014, -0.002), 0.85)
 
 	loyalty_badge_label = Label3D.new()
 	loyalty_badge_label.name = "LoyaltyBadge"
 	loyalty_badge_label.position = Vector3(0.22, 0.055, 0.35)
 	loyalty_badge_label.rotation_degrees = Vector3(-90, 0, 0)
 	loyalty_badge_label.font_size = 36
-	loyalty_badge_label.outline_size = 18
+	loyalty_badge_label.outline_size = 0
 	loyalty_badge_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	loyalty_badge_label.pixel_size = 0.0025
 	loyalty_badge_label.modulate = Color(0.95, 0.82, 0.35, 1)
@@ -169,6 +171,7 @@ func _setup_pt_badge() -> void:
 	if BELEREN_FONT:
 		loyalty_badge_label.font = BELEREN_FONT
 	front_face.add_child(loyalty_badge_label)
+	MagicRules.apply_label3d_shadow(loyalty_badge_label, Vector3(0.012, -0.014, -0.002), 0.85)
 
 func _setup_combat_badge() -> void:
 	combat_badge_label = Label3D.new()
@@ -176,13 +179,14 @@ func _setup_combat_badge() -> void:
 	combat_badge_label.position = Vector3(-0.22, 0.06, -0.35)
 	combat_badge_label.rotation_degrees = Vector3(-90, 0, 0)
 	combat_badge_label.font_size = 34
-	combat_badge_label.outline_size = 18
+	combat_badge_label.outline_size = 0
 	combat_badge_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	combat_badge_label.pixel_size = 0.0025
 	combat_badge_label.visible = false
 	if BELEREN_FONT:
 		combat_badge_label.font = BELEREN_FONT
 	front_face.add_child(combat_badge_label)
+	MagicRules.apply_label3d_shadow(combat_badge_label, Vector3(0.012, -0.014, -0.002), 0.85)
 
 
 func _setup_status_badge() -> void:
@@ -191,7 +195,7 @@ func _setup_status_badge() -> void:
 	status_badge_label.position = Vector3(-0.20, 0.055, 0.35)
 	status_badge_label.rotation_degrees = Vector3(-90, 0, 0)
 	status_badge_label.font_size = 24
-	status_badge_label.outline_size = 14
+	status_badge_label.outline_size = 0
 	status_badge_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	status_badge_label.pixel_size = 0.0022
 	status_badge_label.modulate = Color(0.75, 0.92, 1.0, 1.0)
@@ -199,16 +203,19 @@ func _setup_status_badge() -> void:
 	if BELEREN_FONT:
 		status_badge_label.font = BELEREN_FONT
 	front_face.add_child(status_badge_label)
+	MagicRules.apply_label3d_shadow(status_badge_label, Vector3(0.010, -0.012, -0.002), 0.82)
 
 func set_combat_status(status: String) -> void:
 	if not combat_badge_label: return
 	if status.is_empty():
 		combat_badge_label.visible = false
 		combat_badge_label.text = ""
+		MagicRules.sync_label3d_shadow(combat_badge_label)
 	else:
 		combat_badge_label.visible = true
 		combat_badge_label.text = status
 		combat_badge_label.modulate = Color(1.0, 0.35, 0.3, 1.0) if status.begins_with("ATK") else Color(0.35, 0.75, 1.0, 1.0)
+		MagicRules.sync_label3d_shadow(combat_badge_label)
 
 func grant_layer_keyword(kw: String) -> void:
 	var lower_kw := kw.to_lower()
@@ -273,6 +280,7 @@ func refresh_visual_status() -> void:
 			pt_badge_label.text += " (-%d)" % marked_damage
 	else:
 		pt_badge_label.visible = false
+	MagicRules.sync_label3d_shadow(pt_badge_label)
 
 	if status_badge_label:
 		status_badge_label.visible = false
@@ -697,11 +705,13 @@ func _refresh_counter_label() -> void:
 		if str(k) == "loyalty": continue
 		lines.append("%s: %d" % [str(k).capitalize(), int(custom_counters[k])])
 	counter_label.text = "\n".join(lines)
+	MagicRules.sync_label3d_shadow(counter_label)
 	if loyalty_badge_label and is_instance_valid(loyalty_badge_label):
 		var loy_val: int = int(custom_counters.get("loyalty", 0))
 		if custom_counters.has("loyalty") or (not card_data.is_empty() and MagicRules.is_planeswalker(card_data) and is_on_battlefield):
 			loyalty_badge_label.text = "🛡 %d" % loy_val
 			loyalty_badge_label.visible = true
+			MagicRules.sync_label3d_shadow(loyalty_badge_label)
 			var pt_vis: bool = pt_badge_label != null and pt_badge_label.visible
 			loyalty_badge_label.position = Vector3(0.22, 0.055, 0.22) if pt_vis else Vector3(0.22, 0.055, 0.35)
 		else:
@@ -744,14 +754,15 @@ func mark_as_token() -> void:
 		token_label.name = "TokenLabel"
 		token_label.position = Vector3(0.0, 0.05, -0.14)
 		token_label.rotation_degrees = Vector3(-90, 0, 0)
-		token_label.font_size = 22; token_label.outline_size = 10
+		token_label.font_size = 22; token_label.outline_size = 0
 		if BELEREN_FONT: token_label.font = BELEREN_FONT
 		front_face.add_child(token_label)
 	token_label.position = Vector3(0.0, 0.05, -0.14)
 	token_label.font_size = 22
-	token_label.outline_size = 10
+	token_label.outline_size = 0
 	token_label.text = "TOKEN"
 	token_label.modulate = badge_col
+	MagicRules.apply_label3d_shadow(token_label, Vector3(0.010, -0.012, -0.002), 0.80)
 	if front_face and str(card_data.get("image_url", "")).is_empty():
 		var f_mat := front_face.get_surface_override_material(0)
 		if f_mat is StandardMaterial3D:
@@ -827,6 +838,37 @@ func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28)
 	attack_lunge_tween.parallel().tween_property(front_face, "rotation", strike_rot, strike_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
 	attack_lunge_tween.tween_property(front_face, "position", front_face_rest_pos, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	attack_lunge_tween.parallel().tween_property(front_face, "rotation", Vector3.ZERO, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+var _exiled_sheen_mesh: MeshInstance3D = null
+
+func set_hand_light_layer(in_hand: bool) -> void:
+	if front_face:
+		front_face.layers = 3 if in_hand else 1
+
+
+func set_exiled_under_tint(darkened: bool) -> void:
+	if front_face:
+		var f_mat := front_face.get_surface_override_material(0)
+		if f_mat is StandardMaterial3D:
+			(f_mat as StandardMaterial3D).albedo_color = Color(0.55, 0.55, 0.62, 1.0) if darkened else Color(1.0, 1.0, 1.0, 1.0)
+		if darkened:
+			if _exiled_sheen_mesh == null or not is_instance_valid(_exiled_sheen_mesh):
+				_exiled_sheen_mesh = MeshInstance3D.new()
+				var qm := QuadMesh.new()
+				qm.size = Vector2(0.64, 0.89)
+				_exiled_sheen_mesh.mesh = qm
+				_exiled_sheen_mesh.position = Vector3(0.0, 0.005, 0.0)
+				_exiled_sheen_mesh.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+				var smat := StandardMaterial3D.new()
+				smat.albedo_color = Color(0.03, 0.03, 0.07, 0.54)
+				smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+				smat.render_priority = 1
+				_exiled_sheen_mesh.material_override = smat
+				front_face.add_child(_exiled_sheen_mesh)
+			_exiled_sheen_mesh.visible = true
+		elif _exiled_sheen_mesh != null and is_instance_valid(_exiled_sheen_mesh):
+			_exiled_sheen_mesh.visible = false
 
 func play_damage_flash() -> void:
 	if damage_flash_mesh and damage_flash_mat:

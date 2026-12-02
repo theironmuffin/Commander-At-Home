@@ -1,6 +1,70 @@
 class_name HUDManager
 extends Node
 
+class ScrollableSelectButton extends Button:
+	signal item_selected(index: int)
+	var _hud: HUDManager = null
+	var _picker_title: String = "SELECT OPTION"
+	var _items: Array[Dictionary] = []
+	var selected: int = -1
+
+	func _init(hud_mgr: HUDManager = null, title_str: String = "SELECT OPTION") -> void:
+		_hud = hud_mgr
+		_picker_title = title_str
+		alignment = HORIZONTAL_ALIGNMENT_LEFT
+		clip_text = true
+		text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		focus_mode = Control.FOCUS_ALL
+		pressed.connect(_on_pressed)
+
+	func clear() -> void:
+		_items.clear()
+		selected = -1
+		text = ""
+
+	func add_item(label_str: String, _id: int = -1) -> void:
+		_items.append({"text": label_str, "metadata": null})
+		if selected == -1:
+			select(0)
+
+	func set_item_metadata(idx: int, meta: Variant) -> void:
+		if idx >= 0 and idx < _items.size():
+			_items[idx]["metadata"] = meta
+
+	func get_item_count() -> int:
+		return _items.size()
+
+	func get_item_text(idx: int) -> String:
+		if idx >= 0 and idx < _items.size():
+			return str(_items[idx].get("text", ""))
+		return ""
+
+	func get_item_metadata(idx: int) -> Variant:
+		if idx >= 0 and idx < _items.size():
+			return _items[idx].get("metadata", null)
+		return null
+
+	func select(idx: int) -> void:
+		if _items.is_empty():
+			selected = -1
+			text = ""
+			return
+		selected = clampi(idx, 0, _items.size() - 1)
+		text = str(_items[selected].get("text", "")) + "  ▾"
+
+	func _on_pressed() -> void:
+		if _hud == null or _items.is_empty(): return
+		_hud.open_scrollable_picker(_picker_title, _items, selected, func(chosen_idx: int):
+			select(chosen_idx)
+			item_selected.emit(chosen_idx)
+			if is_instance_valid(self):
+				call_deferred("grab_focus")
+		, self)
+
+func _get_eb() -> Node:
+	return engine.get_node_or_null("/root/EventBus") if (engine and engine.is_inside_tree()) else null
+
+
 var engine: Node = null
 
 var life_labels: Dictionary = {}
@@ -68,21 +132,103 @@ func setup(main_engine: Node) -> void:
 	setup_card_preview_ui()
 	setup_life_hud()
 
-	EventBus.phase_changed.connect(func(_p): update_phase_ui())
-	EventBus.turn_changed.connect(func(pid, t):
+	if _get_eb(): _get_eb().phase_changed.connect(func(_p): update_phase_ui())
+	if _get_eb(): _get_eb().turn_changed.connect(func(pid, t):
 		update_phase_ui()
 		show_turn_banner(pid, t)
 	)
-	EventBus.priority_changed.connect(func(_pid, _c): update_phase_ui())
-	EventBus.stack_changed.connect(func(_s):
+	if _get_eb(): _get_eb().priority_changed.connect(func(_pid, _c): update_phase_ui())
+	if _get_eb(): _get_eb().stack_changed.connect(func(_s):
 		update_phase_ui()
 		update_stack_ui()
 	)
-	EventBus.mana_pool_changed.connect(func(_pool): update_mana_ui())
-	EventBus.life_total_changed.connect(_on_life_total_changed)
-	EventBus.damage_dealt.connect(func(_s, _t, _a): refresh_commander_damage_labels())
+	if _get_eb(): _get_eb().mana_pool_changed.connect(func(_pool): update_mana_ui())
+	if _get_eb(): _get_eb().life_total_changed.connect(_on_life_total_changed)
+	if _get_eb(): _get_eb().damage_dealt.connect(func(_s, _t, _a): refresh_commander_damage_labels())
+
+var _touch_drag_scroll_script: GDScript = null
+
+func enable_touch_drag_scroll(scroll: ScrollContainer) -> void:
+	if scroll == null or not is_instance_valid(scroll) or scroll.has_meta("touch_drag_enabled"):
+		return
+	scroll.set_meta("touch_drag_enabled", true)
+	if _touch_drag_scroll_script == null:
+		_touch_drag_scroll_script = GDScript.new()
+		_touch_drag_scroll_script.source_code = """extends Node
+var scroll: ScrollContainer
+var dragging: bool = false
+var was_swiping: bool = false
+var drag_dist: float = 0.0
+var start_pos: Vector2 = Vector2.ZERO
+var start_scroll_v: int = 0
+var vel_y: float = 0.0
+
+var _blocked_until_msec: int = 0
+var _buttons_blocked: bool = false
+
+func _set_child_buttons_filter(root_n: Node, flt: Control.MouseFilter) -> void:
+	for ch in root_n.get_children():
+		if ch is BaseButton:
+			(ch as Control).mouse_filter = flt
+		_set_child_buttons_filter(ch, flt)
+
+func _input(event: InputEvent) -> void:
+	if scroll == null or not is_instance_valid(scroll) or not scroll.is_visible_in_tree():
+		return
+	var is_press_ev: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT) or (event is InputEventScreenTouch)
+	if is_press_ev:
+		var pressed: bool = bool(event.pressed)
+		var ev_pos: Vector2 = event.position
+		if pressed:
+			var top_picker := get_tree().root.find_child("ScrollablePickerUI", true, false)
+			if top_picker != null and is_instance_valid(top_picker) and not top_picker.is_ancestor_of(scroll):
+				return
+			if scroll.get_global_rect().has_point(ev_pos):
+				dragging = true
+				was_swiping = false
+				drag_dist = 0.0
+				vel_y = 0.0
+				start_pos = ev_pos
+				start_scroll_v = scroll.scroll_vertical
+		elif dragging or Time.get_ticks_msec() < _blocked_until_msec:
+			dragging = false
+			if was_swiping or Time.get_ticks_msec() < _blocked_until_msec:
+				was_swiping = false
+				_blocked_until_msec = Time.get_ticks_msec() + 140
+				get_viewport().set_input_as_handled()
+		return
+	if dragging and (event is InputEventScreenDrag or (event is InputEventMouseMotion and (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0)):
+		var dy: float = event.position.y - start_pos.y
+		drag_dist = maxf(drag_dist, absf(dy))
+		if drag_dist > 8.0:
+			if not _buttons_blocked:
+				_buttons_blocked = true
+				_set_child_buttons_filter(scroll, Control.MOUSE_FILTER_IGNORE)
+			was_swiping = true
+			_blocked_until_msec = Time.get_ticks_msec() + 160
+			scroll.scroll_vertical = maxi(0, int(roundf(float(start_scroll_v) - dy)))
+			vel_y = -event.relative.y / maxf(get_process_delta_time(), 0.008)
+			get_viewport().set_input_as_handled()
+
+func _process(delta: float) -> void:
+	if _buttons_blocked and not dragging and Time.get_ticks_msec() >= _blocked_until_msec:
+		_buttons_blocked = false
+		if scroll != null and is_instance_valid(scroll):
+			_set_child_buttons_filter(scroll, Control.MOUSE_FILTER_PASS)
+	if not dragging and absf(vel_y) > 8.0 and scroll != null and is_instance_valid(scroll) and scroll.is_visible_in_tree():
+		scroll.scroll_vertical = maxi(0, scroll.scroll_vertical + int(roundf(vel_y * delta)))
+		vel_y *= exp(-7.5 * delta)
+"""
+		_touch_drag_scroll_script.reload()
+	var h := Node.new()
+	h.name = "TouchDragScrollHelper"
+	h.set_script(_touch_drag_scroll_script)
+	h.set("scroll", scroll)
+	scroll.add_child(h)
 
 func apply_custom_font(node: Node) -> void:
+	if node is ScrollContainer:
+		enable_touch_drag_scroll(node as ScrollContainer)
 	var ui_font: Font = engine.get_active_ui_font() if engine and engine.has_method("get_active_ui_font") else (engine.BELEREN_FONT if engine else null)
 	if node is Label or node is Button or node is OptionButton or node is LineEdit or node is CheckBox:
 		if ui_font: node.add_theme_font_override("font", ui_font)
@@ -359,7 +505,7 @@ func update_mana_ui() -> void:
 				badge_btn.pressed.connect(func():
 					if int(engine.mana_pool.get(c_cap, 0)) > 0:
 						engine.mana_pool[c_cap] = int(engine.mana_pool[c_cap]) - 1
-						EventBus.notify_mana(engine.mana_pool)
+						if _get_eb(): _get_eb().notify_mana(engine.mana_pool)
 				)
 				mana_badges_hbox.add_child(badge_btn)
 			if rest_count > 0:
@@ -379,7 +525,7 @@ func update_mana_ui() -> void:
 				rest_lbl.pressed.connect(func():
 					if not engine.restricted_mana.is_empty():
 						engine.restricted_mana.pop_back()
-						EventBus.notify_mana(engine.mana_pool)
+						if _get_eb(): _get_eb().notify_mana(engine.mana_pool)
 				)
 				mana_badges_hbox.add_child(rest_lbl)
 			apply_custom_font(mana_badges_hbox)
@@ -2280,11 +2426,13 @@ func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Call
 		)
 		vbox.add_child(btn)
 
-	var cancel_c_btn := Button.new()
-	cancel_c_btn.text = "Cancel"
-	cancel_c_btn.custom_minimum_size = Vector2(300, 36)
-	cancel_c_btn.pressed.connect(func(): popup.queue_free())
-	vbox.add_child(cancel_c_btn)
+	var has_decline := choice_labels.size() >= 2 and "decline" in str(choice_labels[1]).to_lower()
+	if not has_decline:
+		var cancel_c_btn := Button.new()
+		cancel_c_btn.text = "Cancel"
+		cancel_c_btn.custom_minimum_size = Vector2(300, 36)
+		cancel_c_btn.pressed.connect(func(): popup.queue_free())
+		vbox.add_child(cancel_c_btn)
 
 	apply_custom_font(popup)
 
@@ -3119,6 +3267,89 @@ func open_scry_surveil_popup(is_surveil: bool, top_cards: Array) -> void:
 	vbox.add_child(confirm_btn)
 	apply_custom_font(popup)
 
+func open_audio_settings_dialog() -> void:
+	if not engine: return
+	var existing := engine.get_node_or_null("AudioSettingsUI")
+	if existing and is_instance_valid(existing):
+		existing.queue_free()
+
+	var ac := CanvasLayer.new()
+	ac.name = "AudioSettingsUI"
+	ac.layer = 120
+	engine.add_child(ac)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.0, 0.0, 0.0, 0.75)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			if is_instance_valid(ac): ac.queue_free()
+	)
+	ac.add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ac.add_child(center)
+
+	var vp_sz := engine.get_viewport().get_visible_rect().size
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(minf(420.0, vp_sz.x - 24.0), 270.0)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "AUDIO & VOLUME SETTINGS"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color(0.98, 0.84, 0.44, 1.0))
+	vbox.add_child(title)
+
+	var mute_btn := Button.new()
+	var is_muted: bool = engine.sound_manager != null and bool(engine.sound_manager._muted)
+	mute_btn.text = "Audio: MUTED (Click to Unmute)" if is_muted else "Audio: ON (Click to Mute)"
+	mute_btn.custom_minimum_size = Vector2(0, 38)
+	mute_btn.pressed.connect(func():
+		if engine.sound_manager:
+			var next_m := not bool(engine.sound_manager._muted)
+			engine.sound_manager.set_muted(next_m)
+			mute_btn.text = "Audio: MUTED (Click to Unmute)" if next_m else "Audio: ON (Click to Mute)"
+	)
+	vbox.add_child(mute_btn)
+
+	var slider_defs := [
+		["Master Vol", float(engine.sound_manager.master_volume) if engine.sound_manager else 0.85, func(v: float): if engine.sound_manager: engine.sound_manager.set_master_volume(v)],
+		["SFX Vol", float(engine.sound_manager.sfx_volume) if engine.sound_manager else 0.85, func(v: float): if engine.sound_manager: engine.sound_manager.set_sfx_volume(v)],
+		["Music Vol", float(engine.sound_manager.music_volume) if engine.sound_manager else 0.75, func(v: float): if engine.sound_manager: engine.sound_manager.set_music_volume(v)],
+	]
+	for sd in slider_defs:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 10)
+		var lbl := Label.new()
+		lbl.text = str(sd[0])
+		lbl.custom_minimum_size = Vector2(90, 0)
+		row.add_child(lbl)
+		var sl := HSlider.new()
+		sl.min_value = 0.0; sl.max_value = 1.0; sl.step = 0.05
+		sl.value = float(sd[1])
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var cb: Callable = sd[2]
+		sl.value_changed.connect(cb)
+		row.add_child(sl)
+		vbox.add_child(row)
+
+	var done_btn := Button.new()
+	done_btn.text = "Close"
+	done_btn.custom_minimum_size = Vector2(0, 38)
+	done_btn.pressed.connect(func():
+		if is_instance_valid(ac): ac.queue_free()
+	)
+	vbox.add_child(done_btn)
+	apply_custom_font(ac)
+
 func toggle_settings_menu() -> void:
 	if settings_canvas and is_instance_valid(settings_canvas):
 		settings_canvas.queue_free()
@@ -3175,26 +3406,22 @@ func toggle_settings_menu() -> void:
 					engine.zone_manager.reposition_all_piles()
 			jit_btn.text = _jit_lbl.call()
 	)
-	vbox.add_child(jit_btn)
+	jit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	jit_btn.custom_minimum_size = Vector2(0, 38)
 
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 12)
 	grid.add_theme_constant_override("v_separation", 10)
 	vbox.add_child(grid)
+	grid.add_child(jit_btn)
 
-	var sfx_btn := Button.new()
-	var is_muted: bool = engine.sound_manager != null and bool(engine.sound_manager._muted)
-	sfx_btn.text = "Sound Effects: OFF" if is_muted else "Sound Effects: ON"
-	sfx_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sfx_btn.custom_minimum_size = Vector2(0, 38)
-	sfx_btn.pressed.connect(func():
-		if engine.sound_manager:
-			var next_m := not bool(engine.sound_manager._muted)
-			engine.sound_manager.set_muted(next_m)
-			sfx_btn.text = "Sound Effects: OFF" if next_m else "Sound Effects: ON"
-	)
-	grid.add_child(sfx_btn)
+	var audio_btn := Button.new()
+	audio_btn.text = "🔊 Audio & Volume..."
+	audio_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	audio_btn.custom_minimum_size = Vector2(0, 38)
+	audio_btn.pressed.connect(func(): open_audio_settings_dialog())
+	grid.add_child(audio_btn)
 
 	var surface_btn := Button.new()
 	var _sf_label := func() -> String:
@@ -3219,7 +3446,7 @@ func toggle_settings_menu() -> void:
 		resync_btn.custom_minimum_size = Vector2(0, 38)
 		resync_btn.pressed.connect(func():
 			toggle_settings_menu()
-			if engine.multiplayer.is_server():
+			if (engine.network_manager != null and engine.network_manager.is_hosting):
 				engine.sync_network_state()
 			else:
 				engine.network_manager.dispatch_game_action("REQUEST_RESYNC", {})
@@ -3227,99 +3454,6 @@ func toggle_settings_menu() -> void:
 		)
 		grid.add_child(resync_btn)
 
-
-	var my_slv_btn := Button.new()
-	my_slv_btn.text = "🃏 My Sleeves..."
-	my_slv_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	my_slv_btn.custom_minimum_size = Vector2(0, 38)
-	my_slv_btn.pressed.connect(func():
-		var fd := FileDialog.new()
-		fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		fd.access = FileDialog.ACCESS_FILESYSTEM
-		fd.use_native_dialog = true
-		fd.title = "Select Your Custom Sleeve Image"
-		fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files")
-		settings_canvas.add_child(fd)
-		fd.file_selected.connect(func(path: String):
-			if engine.has_method("set_player_sleeve"):
-				engine.set_player_sleeve(engine.local_player_id, path)
-			for c in engine.library_stack + engine.hand_cards + engine.graveyard_stack + engine.exile_stack + engine.command_zone_cards + engine.battlefield_lands + engine.battlefield_non_lands:
-				if is_instance_valid(c) and engine.get_card_owner_id(c) == engine.local_player_id and c.has_method("_apply_back_texture"):
-					c._apply_back_texture()
-			fd.queue_free()
-		)
-		fd.canceled.connect(func(): fd.queue_free())
-		fd.popup_centered(Vector2i(700, 500))
-	)
-	grid.add_child(my_slv_btn)
-
-	var my_pm_btn := Button.new()
-	my_pm_btn.text = "🖼 My Playmat..."
-	my_pm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	my_pm_btn.custom_minimum_size = Vector2(0, 38)
-	my_pm_btn.pressed.connect(func():
-		var fd := FileDialog.new()
-		fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-		fd.access = FileDialog.ACCESS_FILESYSTEM
-		fd.use_native_dialog = true
-		fd.title = "Select Your Custom Playmat"
-		fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files")
-		settings_canvas.add_child(fd)
-		fd.file_selected.connect(func(path: String):
-			if engine.has_method("set_player_playmat"):
-				engine.set_player_playmat(engine.local_player_id, path)
-			fd.queue_free()
-		)
-		fd.canceled.connect(func(): fd.queue_free())
-		fd.popup_centered(Vector2i(700, 500))
-	)
-	grid.add_child(my_pm_btn)
-
-	var vol_box := HBoxContainer.new()
-	vol_box.add_theme_constant_override("separation", 8)
-	var vol_lbl := Label.new()
-	vol_lbl.text = "Master Vol"
-	vol_lbl.custom_minimum_size = Vector2(82, 0)
-	vol_box.add_child(vol_lbl)
-	var vol_slider := HSlider.new()
-	vol_slider.min_value = 0.0; vol_slider.max_value = 1.0; vol_slider.step = 0.05
-	vol_slider.value = float(engine.sound_manager.master_volume) if engine.sound_manager else 0.85
-	vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vol_slider.value_changed.connect(func(v: float):
-		if engine.sound_manager: engine.sound_manager.set_master_volume(v)
-	)
-	vol_box.add_child(vol_slider)
-	grid.add_child(vol_box)
-
-	var sfx_vol_box := HBoxContainer.new()
-	sfx_vol_box.add_theme_constant_override("separation", 8)
-	var sfx_vol_lbl := Label.new()
-	sfx_vol_lbl.text = "SFX Vol"
-	sfx_vol_lbl.custom_minimum_size = Vector2(82, 0)
-	sfx_vol_box.add_child(sfx_vol_lbl)
-	var sfx_vol_slider := HSlider.new()
-	sfx_vol_slider.min_value = 0.0; sfx_vol_slider.max_value = 1.0; sfx_vol_slider.step = 0.05
-	sfx_vol_slider.value = float(engine.sound_manager.sfx_volume) if engine.sound_manager else 0.85
-	sfx_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sfx_vol_slider.value_changed.connect(func(v: float):
-		if engine.sound_manager: engine.sound_manager.set_sfx_volume(v)
-	)
-	sfx_vol_box.add_child(sfx_vol_slider)
-	grid.add_child(sfx_vol_box)
-
-	var diff_btn := Button.new()
-	var _diff_lbl := func() -> String:
-		var d: int = int(engine.ai_controller.difficulty) if engine.ai_controller else 1
-		return "AI Difficulty: Casual" if d == 0 else ("AI Difficulty: cEDH" if d == 2 else "AI Difficulty: Tuned")
-	diff_btn.text = _diff_lbl.call()
-	diff_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	diff_btn.custom_minimum_size = Vector2(0, 38)
-	diff_btn.pressed.connect(func():
-		if engine.ai_controller:
-			engine.ai_controller.difficulty = (int(engine.ai_controller.difficulty) + 1) % 3
-			diff_btn.text = _diff_lbl.call()
-	)
-	grid.add_child(diff_btn)
 
 	var touch_btn := Button.new()
 	touch_btn.text = "Touch Action Bar: ON" if touch_controls_enabled else "Touch Action Bar: OFF"
@@ -3331,16 +3465,6 @@ func toggle_settings_menu() -> void:
 		setup_touch_action_bar()
 	)
 	grid.add_child(touch_btn)
-
-	var mp_btn := Button.new()
-	mp_btn.text = "🌐 P2P Multiplayer Lobby"
-	mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mp_btn.custom_minimum_size = Vector2(0, 42)
-	mp_btn.pressed.connect(func():
-		toggle_settings_menu()
-		open_multiplayer_lobby()
-	)
-	grid.add_child(mp_btn)
 
 	var undo_btn := Button.new()
 	undo_btn.text = "↩ Undo Last Action"
@@ -3390,16 +3514,6 @@ func toggle_settings_menu() -> void:
 	)
 	grid.add_child(spd_btn)
 
-	var trk_btn := Button.new()
-	trk_btn.text = "Table & Player Trackers"
-	trk_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	trk_btn.custom_minimum_size = Vector2(0, 38)
-	trk_btn.pressed.connect(func():
-		toggle_settings_menu()
-		toggle_table_trackers()
-	)
-	grid.add_child(trk_btn)
-
 	var log_btn := Button.new()
 	log_btn.text = "Match Event Log"
 	log_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3429,6 +3543,16 @@ func toggle_settings_menu() -> void:
 		engine.reset_game_and_reselect_decks()
 	)
 	grid.add_child(reset_btn)
+
+	var quit_btn := Button.new()
+	quit_btn.text = "Quit Game"
+	quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	quit_btn.custom_minimum_size = Vector2(0, 38)
+	quit_btn.pressed.connect(func():
+		if is_instance_valid(engine) and engine.get_tree():
+			engine.get_tree().quit()
+	)
+	grid.add_child(quit_btn)
 
 	var close_btn := Button.new()
 	close_btn.text = "Close"
@@ -3509,6 +3633,14 @@ func show_game_over_banner(winner_pid: int) -> void:
 		if pid == winner_pid:
 			row_lbl.add_theme_color_override("font_color", Color(0.55, 0.95, 0.55, 1.0))
 		stats_box.add_child(row_lbl)
+
+	if engine.get("ai_controller") != null and engine.ai_controller.has_method("get_learning_summary"):
+		var learn_lbl := Label.new()
+		learn_lbl.text = engine.ai_controller.get_learning_summary()
+		learn_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		learn_lbl.add_theme_font_size_override("font_size", 12)
+		learn_lbl.add_theme_color_override("font_color", Color(0.65, 0.80, 0.95, 1.0))
+		vbox.add_child(learn_lbl)
 
 	var restart_btn := Button.new()
 	restart_btn.text = "Play Again / Reselect Decks"
@@ -3621,7 +3753,7 @@ func toggle_table_trackers() -> void:
 	main_vbox.add_child(scroll)
 	var vbox := VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 6)
 	scroll.add_child(vbox)
 
 	var dn_row := HBoxContainer.new()
@@ -3843,7 +3975,7 @@ func open_multiplayer_lobby() -> void:
 
 	var nm: NetworkManager = engine.network_manager
 	var status_lbl := Label.new()
-	status_lbl.text = "Status: %s" % ("Host / Connected" if (nm and nm.is_network_active()) else "Offline (Host or Join a LAN Game)")
+	status_lbl.text = "Status: %s" % ("Host / Connected" if (nm and nm.is_network_active()) else "Offline (Host or Join a Room)")
 	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	status_lbl.add_theme_font_size_override("font_size", 13)
 	status_lbl.add_theme_color_override("font_color", Color(0.65, 0.9, 1.0, 1.0))
@@ -3867,59 +3999,64 @@ func open_multiplayer_lobby() -> void:
 	refresh_seats.call()
 
 	if nm:
-		nm.lobby_updated.connect(refresh_seats)
-		nm.connection_status_changed.connect(func(txt: String, _ok: bool):
+		var status_cb := func(txt: String, _ok: bool):
 			if is_instance_valid(status_lbl): status_lbl.text = "Status: " + txt
+		nm.lobby_updated.connect(refresh_seats)
+		nm.connection_status_changed.connect(status_cb)
+		lobby_canvas.tree_exited.connect(func():
+			if is_instance_valid(nm):
+				if nm.lobby_updated.is_connected(refresh_seats): nm.lobby_updated.disconnect(refresh_seats)
+				if nm.connection_status_changed.is_connected(status_cb): nm.connection_status_changed.disconnect(status_cb)
 		)
 
-	var host_row := HBoxContainer.new()
-	host_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(host_row)
-	var port_in := LineEdit.new()
-	port_in.text = str(NetworkManager.DEFAULT_PORT)
-	port_in.placeholder_text = "Port (7777)"
-	port_in.custom_minimum_size = Vector2(96, 38)
-	host_row.add_child(port_in)
-	var host_btn := Button.new()
-	host_btn.text = "Host Game"
-	host_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	host_btn.custom_minimum_size = Vector2(0, 38)
-	host_btn.add_theme_stylebox_override("normal", pill_btn)
-	host_btn.add_theme_stylebox_override("hover", hover_btn)
-	host_btn.pressed.connect(func():
-		if nm: nm.host_game(int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT)
-	)
-	host_row.add_child(host_btn)
-	var copy_ip_btn := Button.new()
-	copy_ip_btn.text = "Copy LAN IP"
-	copy_ip_btn.custom_minimum_size = Vector2(104, 38)
-	copy_ip_btn.add_theme_stylebox_override("normal", pill_btn)
-	copy_ip_btn.add_theme_stylebox_override("hover", hover_btn)
-	copy_ip_btn.pressed.connect(func():
-		if nm:
-			var addr := "%s:%d" % [nm.get_local_lan_ip(), int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT]
-			DisplayServer.clipboard_set(addr)
-			show_toast("Copied LAN address: " + addr, Color(0.55, 0.92, 0.65, 1.0))
-	)
-	host_row.add_child(copy_ip_btn)
+	var room_row := HBoxContainer.new()
+	room_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(room_row)
 
-	var join_row := HBoxContainer.new()
-	join_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(join_row)
-	var ip_in := LineEdit.new()
-	ip_in.placeholder_text = "Host IP (e.g. 192.168.1.50)"
-	ip_in.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ip_in.custom_minimum_size = Vector2(0, 38)
-	join_row.add_child(ip_in)
-	var join_btn := Button.new()
-	join_btn.text = "Join Game"
-	join_btn.custom_minimum_size = Vector2(120, 38)
-	join_btn.add_theme_stylebox_override("normal", pill_btn)
-	join_btn.add_theme_stylebox_override("hover", hover_btn)
-	join_btn.pressed.connect(func():
-		if nm: nm.join_game(ip_in.text, int(port_in.text) if port_in.text.is_valid_int() else NetworkManager.DEFAULT_PORT)
+	var host_room_btn := Button.new()
+	host_room_btn.text = "Host Room"
+	host_room_btn.custom_minimum_size = Vector2(108, 38)
+	host_room_btn.add_theme_stylebox_override("normal", start_style)
+	host_room_btn.add_theme_stylebox_override("hover", hover_btn)
+	room_row.add_child(host_room_btn)
+
+	var copy_code_btn := Button.new()
+	copy_code_btn.text = ("Copy: " + nm.current_room_code) if (nm and not nm.current_room_code.is_empty()) else "Copy Code"
+	copy_code_btn.custom_minimum_size = Vector2(106, 38)
+	copy_code_btn.add_theme_stylebox_override("normal", pill_btn)
+	copy_code_btn.add_theme_stylebox_override("hover", hover_btn)
+	room_row.add_child(copy_code_btn)
+
+	var code_in := LineEdit.new()
+	code_in.placeholder_text = "Room Code"
+	code_in.max_length = 12
+	code_in.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	code_in.custom_minimum_size = Vector2(90, 38)
+	room_row.add_child(code_in)
+
+	var join_room_btn := Button.new()
+	join_room_btn.text = "Join Room"
+	join_room_btn.custom_minimum_size = Vector2(102, 38)
+	join_room_btn.add_theme_stylebox_override("normal", pill_btn)
+	join_room_btn.add_theme_stylebox_override("hover", hover_btn)
+	room_row.add_child(join_room_btn)
+
+	host_room_btn.pressed.connect(func():
+		if nm:
+			var err := nm.host_room()
+			if err == OK:
+				copy_code_btn.text = "Copy: " + nm.current_room_code
+				DisplayServer.clipboard_set(nm.current_room_code)
+				show_toast("Room %s created & copied!" % nm.current_room_code, Color(0.55, 0.92, 0.65, 1.0))
 	)
-	join_row.add_child(join_btn)
+	copy_code_btn.pressed.connect(func():
+		if nm and not nm.current_room_code.is_empty():
+			DisplayServer.clipboard_set(nm.current_room_code)
+			show_toast("Copied Room Code: " + nm.current_room_code, Color(0.55, 0.92, 0.65, 1.0))
+	)
+	join_room_btn.pressed.connect(func():
+		if nm: nm.join_room(code_in.text)
+	)
 
 	vbox.add_child(HSeparator.new())
 
@@ -3928,7 +4065,7 @@ func open_multiplayer_lobby() -> void:
 	deck_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(deck_row)
 	var d_prev := Button.new(); d_prev.text = "◀"; d_prev.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_prev)
-	var my_deck_opt := OptionButton.new()
+	var my_deck_opt := ScrollableSelectButton.new(self, "CHOOSE YOUR DECK")
 	my_deck_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	my_deck_opt.custom_minimum_size = Vector2(0, 40)
 	my_deck_opt.clip_text = true
@@ -3938,23 +4075,8 @@ func open_multiplayer_lobby() -> void:
 		my_deck_opt.set_item_metadata(my_deck_opt.get_item_count() - 1, dk)
 	deck_row.add_child(my_deck_opt)
 	var d_next := Button.new(); d_next.text = "▶"; d_next.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_next)
-	d_prev.pressed.connect(func():
-		var cnt := my_deck_opt.get_item_count()
-		if cnt > 0: my_deck_opt.select((my_deck_opt.selected - 1 + cnt) % cnt)
-	)
-	d_next.pressed.connect(func():
-		var cnt := my_deck_opt.get_item_count()
-		if cnt > 0: my_deck_opt.select((my_deck_opt.selected + 1) % cnt)
-	)
-
-	var submit_deck_btn := Button.new()
-	submit_deck_btn.text = "Ready / Sync"
-	submit_deck_btn.custom_minimum_size = Vector2(130, 40)
-	submit_deck_btn.add_theme_stylebox_override("normal", pill_btn)
-	submit_deck_btn.add_theme_stylebox_override("hover", hover_btn)
-	submit_deck_btn.pressed.connect(func():
+	var _auto_sync_mp := func():
 		if not nm or not nm.is_network_active():
-			show_toast("Connect or Host first!")
 			return
 		if my_deck_opt.get_item_count() > 0 and my_deck_opt.selected >= 0:
 			var sel_k = my_deck_opt.get_item_metadata(my_deck_opt.selected)
@@ -3964,9 +4086,28 @@ func open_multiplayer_lobby() -> void:
 		var slv_p := str(engine.player_sleeves.get(my_seat, engine.player_sleeves.get(1, "")))
 		var mat_p := str(engine.player_playmats.get(my_seat, engine.player_playmats.get(1, "")))
 		nm.submit_local_cosmetics(slv_p, mat_p)
-		submit_deck_btn.text = "Synced ✓"
+
+	d_prev.pressed.connect(func():
+		var cnt := my_deck_opt.get_item_count()
+		if cnt > 0:
+			my_deck_opt.select((my_deck_opt.selected - 1 + cnt) % cnt)
+			_auto_sync_mp.call()
 	)
-	deck_row.add_child(submit_deck_btn)
+	d_next.pressed.connect(func():
+		var cnt := my_deck_opt.get_item_count()
+		if cnt > 0:
+			my_deck_opt.select((my_deck_opt.selected + 1) % cnt)
+			_auto_sync_mp.call()
+	)
+	my_deck_opt.item_selected.connect(func(_idx: int): _auto_sync_mp.call())
+	if nm:
+		var auto_conn_sync := func(_txt: String, is_ok: bool):
+			if is_ok: _auto_sync_mp.call()
+		nm.connection_status_changed.connect(auto_conn_sync)
+		lobby_canvas.tree_exited.connect(func():
+			if is_instance_valid(nm) and nm.connection_status_changed.is_connected(auto_conn_sync):
+				nm.connection_status_changed.disconnect(auto_conn_sync)
+		)
 
 	# Large Showcase Thumbnails for Sleeve & Playmat
 	var _make_mp_slv_thumb := func(path: String) -> Texture2D:
@@ -4019,11 +4160,11 @@ func open_multiplayer_lobby() -> void:
 	var slv_cc := CenterContainer.new(); slv_vbox.add_child(slv_cc)
 	var mp_slv_btn := Button.new(); mp_slv_btn.text = ""; mp_slv_btn.icon = _make_mp_slv_thumb.call(cur_slv_mp)
 	mp_slv_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_slv_btn.expand_icon = true
-	mp_slv_btn.custom_minimum_size = Vector2(80 if is_compact else 104, 112 if is_compact else 142)
+	mp_slv_btn.custom_minimum_size = Vector2(58 if is_compact else 68, 80 if is_compact else 94)
 	mp_slv_btn.add_theme_stylebox_override("normal", showcase_style); mp_slv_btn.add_theme_stylebox_override("hover", showcase_hover)
 	slv_cc.add_child(mp_slv_btn)
 	var slv_lbl := Label.new(); slv_lbl.text = cur_slv_mp.get_file() if not cur_slv_mp.is_empty() else "Default Card Back"; slv_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; slv_lbl.clip_text = true; slv_lbl.add_theme_font_size_override("font_size", 11); slv_vbox.add_child(slv_lbl)
-	var mp_slv_opt := OptionButton.new(); mp_slv_opt.custom_minimum_size = Vector2(170, 28)
+	var mp_slv_opt := ScrollableSelectButton.new(self, "CHOOSE CARD SLEEVE"); mp_slv_opt.custom_minimum_size = Vector2(170, 28)
 	mp_slv_opt.add_item("Preset: Default Card Back", 0); mp_slv_opt.set_item_metadata(0, "")
 	var mp_b_slvs: Array = engine.get_builtin_cosmetics_list("sleeve") if engine.has_method("get_builtin_cosmetics_list") else []
 	for bi in range(mp_b_slvs.size()):
@@ -4041,7 +4182,7 @@ func open_multiplayer_lobby() -> void:
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
 			engine.set_player_sleeve(my_s, path)
-			mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file()
+			mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file(); _auto_sync_mp.call()
 			fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
@@ -4049,12 +4190,12 @@ func open_multiplayer_lobby() -> void:
 	mp_slv_opt.item_selected.connect(func(idx: int):
 		var my_s: int = nm.get_local_seat_id() if nm else 1
 		var p_path := str(mp_slv_opt.get_item_metadata(idx))
-		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = mp_slv_opt.get_item_text(idx).replace("Preset: ", "")
+		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = mp_slv_opt.get_item_text(idx).replace("Preset: ", ""); _auto_sync_mp.call()
 	)
 	slv_rst.pressed.connect(func():
 		var my_s: int = nm.get_local_seat_id() if nm else 1
 		mp_slv_opt.selected = 0
-		engine.set_player_sleeve(my_s, ""); mp_slv_btn.icon = _make_mp_slv_thumb.call(""); slv_lbl.text = "Default Card Back"
+		engine.set_player_sleeve(my_s, ""); mp_slv_btn.icon = _make_mp_slv_thumb.call(""); slv_lbl.text = "Default Card Back"; _auto_sync_mp.call()
 	)
 
 	# Playmat Showcase
@@ -4069,11 +4210,11 @@ func open_multiplayer_lobby() -> void:
 	var mat_cc := CenterContainer.new(); mat_vbox.add_child(mat_cc)
 	var mp_mat_btn := Button.new(); mp_mat_btn.text = ""; mp_mat_btn.icon = _make_mp_mat_thumb.call(cur_mat_mp)
 	mp_mat_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_mat_btn.expand_icon = true
-	mp_mat_btn.custom_minimum_size = Vector2(156 if is_compact else 210, 112 if is_compact else 142)
+	mp_mat_btn.custom_minimum_size = Vector2(114 if is_compact else 136, 72 if is_compact else 84)
 	mp_mat_btn.add_theme_stylebox_override("normal", showcase_style); mp_mat_btn.add_theme_stylebox_override("hover", showcase_hover)
 	mat_cc.add_child(mp_mat_btn)
 	var mat_lbl := Label.new(); mat_lbl.text = cur_mat_mp.get_file() if not cur_mat_mp.is_empty() else "Default Table Mat"; mat_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; mat_lbl.clip_text = true; mat_lbl.add_theme_font_size_override("font_size", 11); mat_vbox.add_child(mat_lbl)
-	var mp_mat_opt := OptionButton.new(); mp_mat_opt.custom_minimum_size = Vector2(185, 28)
+	var mp_mat_opt := ScrollableSelectButton.new(self, "CHOOSE PLAYMAT"); mp_mat_opt.custom_minimum_size = Vector2(185, 28)
 	mp_mat_opt.add_item("Preset: Default Table Mat", 0); mp_mat_opt.set_item_metadata(0, "")
 	var mp_b_mats: Array = engine.get_builtin_cosmetics_list("playmat") if engine.has_method("get_builtin_cosmetics_list") else []
 	for mi in range(mp_b_mats.size()):
@@ -4091,7 +4232,7 @@ func open_multiplayer_lobby() -> void:
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
 			engine.set_player_playmat(my_s, path)
-			mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file()
+			mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file(); _auto_sync_mp.call()
 			fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
@@ -4099,12 +4240,12 @@ func open_multiplayer_lobby() -> void:
 	mp_mat_opt.item_selected.connect(func(idx: int):
 		var my_s: int = nm.get_local_seat_id() if nm else 1
 		var p_path := str(mp_mat_opt.get_item_metadata(idx))
-		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mp_mat_opt.get_item_text(idx).replace("Preset: ", "")
+		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mp_mat_opt.get_item_text(idx).replace("Preset: ", ""); _auto_sync_mp.call()
 	)
 	mat_rst.pressed.connect(func():
 		var my_s: int = nm.get_local_seat_id() if nm else 1
 		mp_mat_opt.selected = 0
-		engine.set_player_playmat(my_s, ""); mp_mat_btn.icon = _make_mp_mat_thumb.call(""); mat_lbl.text = "Default Table Mat"
+		engine.set_player_playmat(my_s, ""); mp_mat_btn.icon = _make_mp_mat_thumb.call(""); mat_lbl.text = "Default Table Mat"; _auto_sync_mp.call()
 	)
 
 	var foot_row := HBoxContainer.new()
@@ -4241,6 +4382,136 @@ func show_toast(msg: String, col: Color = Color(1.0, 0.55, 0.35, 1.0)) -> void:
 	tw.tween_callback(func():
 		if is_instance_valid(tc): tc.queue_free()
 	)
+
+func open_scrollable_picker(title_text: String, items: Array, selected_idx: int, on_selected: Callable, return_focus_ctrl: Control = null) -> void:
+	if not engine or items.is_empty(): return
+	var existing := engine.get_node_or_null("ScrollablePickerUI")
+	if existing and is_instance_valid(existing):
+		existing.queue_free()
+
+	var pc := CanvasLayer.new()
+	pc.name = "ScrollablePickerUI"
+	pc.layer = 125
+	engine.add_child(pc)
+
+	var close_picker := func():
+		if is_instance_valid(pc): pc.queue_free()
+		if return_focus_ctrl != null and is_instance_valid(return_focus_ctrl):
+			return_focus_ctrl.call_deferred("grab_focus")
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.0, 0.0, 0.0, 0.78)
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			close_picker.call()
+	)
+	pc.add_child(bg)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pc.add_child(center)
+
+	var vp_sz := engine.get_viewport().get_visible_rect().size
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(minf(520.0, vp_sz.x - 24.0), minf(460.0, vp_sz.y - 32.0))
+	var p_style := StyleBoxFlat.new()
+	p_style.bg_color = Color(0.07, 0.09, 0.14, 0.98)
+	p_style.border_color = Color(0.86, 0.72, 0.34, 0.92)
+	p_style.set_border_width_all(2)
+	p_style.set_corner_radius_all(12)
+	p_style.set_content_margin_all(14)
+	panel.add_theme_stylebox_override("panel", p_style)
+	center.add_child(panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	panel.add_child(vbox)
+
+	var hdr := HBoxContainer.new()
+	vbox.add_child(hdr)
+	var title_lbl := Label.new()
+	title_lbl.text = title_text
+	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.add_theme_font_size_override("font_size", 16)
+	title_lbl.add_theme_color_override("font_color", Color(0.98, 0.84, 0.44, 1.0))
+	hdr.add_child(title_lbl)
+
+	var close_btn := Button.new()
+	close_btn.text = "Close"
+	close_btn.custom_minimum_size = Vector2(76, 36)
+	close_btn.pressed.connect(close_picker)
+	hdr.add_child(close_btn)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.follow_focus = true
+	vbox.add_child(scroll)
+
+	var list_vbox := VBoxContainer.new()
+	list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_vbox.add_theme_constant_override("separation", 6)
+	scroll.add_child(list_vbox)
+
+	var row_norm := StyleBoxFlat.new()
+	row_norm.bg_color = Color(0.11, 0.14, 0.21, 0.96)
+	row_norm.border_color = Color(0.28, 0.35, 0.48, 0.85)
+	row_norm.set_border_width_all(1)
+	row_norm.set_corner_radius_all(8)
+	row_norm.set_content_margin_all(10)
+
+	var row_sel := StyleBoxFlat.new()
+	row_sel.bg_color = Color(0.18, 0.22, 0.32, 0.98)
+	row_sel.border_color = Color(0.95, 0.78, 0.35, 1.0)
+	row_sel.set_border_width_all(2)
+	row_sel.set_corner_radius_all(8)
+	row_sel.set_content_margin_all(10)
+
+	var focus_target: Button = null
+	for idx in range(items.size()):
+		var it: Dictionary = items[idx]
+		var is_cur := (idx == selected_idx)
+		var rb := Button.new()
+		rb.text = ("✓  " + str(it.get("text", ""))) if is_cur else str(it.get("text", ""))
+		rb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		rb.clip_text = true
+		rb.custom_minimum_size = Vector2(0, 48)
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.add_theme_font_size_override("font_size", 15)
+		rb.add_theme_stylebox_override("normal", row_sel if is_cur else row_norm)
+		rb.add_theme_stylebox_override("hover", row_sel)
+		var pick_i := idx
+		rb.pressed.connect(func():
+			if is_instance_valid(pc): pc.queue_free()
+			on_selected.call(pick_i)
+		)
+		list_vbox.add_child(rb)
+		if is_cur or focus_target == null:
+			focus_target = rb
+
+	var nav := Node.new()
+	var nav_sc := GDScript.new()
+	nav_sc.source_code = """extends Node
+var on_close: Callable
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		if on_close.is_valid(): on_close.call()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_B:
+		if on_close.is_valid(): on_close.call()
+		get_viewport().set_input_as_handled()
+"""
+	nav_sc.reload()
+	nav.set_script(nav_sc)
+	nav.set("on_close", close_picker)
+	pc.add_child(nav)
+
+	apply_custom_font(pc)
+	if focus_target != null:
+		focus_target.call_deferred("grab_focus")
 
 func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: String = "hand", rest_zone: String = "bottom") -> void:
 	if top_cards.is_empty() or not engine: return
