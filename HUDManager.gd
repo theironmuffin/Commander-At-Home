@@ -118,6 +118,38 @@ var stack_list_vbox: VBoxContainer = null
 var stack_header_label: Label = null
 var stack_collapse_btn: Button = null
 var stack_panel_collapsed: bool = false
+static var _bezier_ui_tex: ImageTexture = null
+
+static func _get_bezier_ui_texture() -> ImageTexture:
+	if _bezier_ui_tex != null:
+		return _bezier_ui_tex
+	var w := 128
+	var h := 32
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for y in range(h):
+		var v := float(y) / float(h - 1)
+		var vt := clampf(v / 0.06, 0.0, 1.0)
+		var vb := clampf((1.0 - v) / 0.06, 0.0, 1.0)
+		var v_f := (vt * vt * (3.0 - 2.0 * vt)) * (vb * vb * (3.0 - 2.0 * vb))
+		for x in range(w):
+			var u := float(x) / float(w - 1)
+			var d_raw := absf(u - 0.5) * 2.0
+			var d := clampf((d_raw - 0.58) / 0.42, 0.0, 1.0)
+			var bez := 1.0 - (d * d * (3.0 - 2.0 * d))
+			var a := bez * v_f * 0.94
+			img.set_pixel(x, y, Color(0.04, 0.07, 0.14, a))
+	_bezier_ui_tex = ImageTexture.create_from_image(img)
+	return _bezier_ui_tex
+
+static func _make_bezier_stylebox(pad_l: int = 16, pad_r: int = 16, pad_t: int = 8, pad_b: int = 8, mod_col: Color = Color.WHITE) -> StyleBoxTexture:
+	var sb := StyleBoxTexture.new()
+	sb.texture = _get_bezier_ui_texture()
+	sb.modulate_color = mod_col
+	sb.content_margin_left = pad_l
+	sb.content_margin_right = pad_r
+	sb.content_margin_top = pad_t
+	sb.content_margin_bottom = pad_b
+	return sb
 
 var targeting_attachment: Node3D = null
 var active_target_callback: Callable = Callable()
@@ -226,7 +258,95 @@ func _process(delta: float) -> void:
 	h.set("scroll", scroll)
 	scroll.add_child(h)
 
+const _AAA_SKIP_CANVASES := ["DeckSelectorUI", "MultiplayerLobbyUI", "SettingsMenuUI", "LoadingScreenUI", "ControllerCursorUI"]
+const _AAA_HUD_CANVASES := ["HUDLayer", "LifeHUD", "ManaHUD", "StackHUD", "PhaseHUD", "CardPreviewUI", "StationPreviewUI"]
+
+func _apply_aaa_popup_theme(node: Node, is_popup_root: bool) -> void:
+	var aaa_gold := Color(0.98, 0.89, 0.56, 1.0)
+	var aaa_light_gold := Color(0.96, 0.88, 0.62, 1.0)
+	var aaa_bronze := Color(0.84, 0.38, 0.12, 1.0)
+	var aaa_sage := Color(0.58, 0.88, 0.64, 1.0)
+	var aaa_coral := Color(0.92, 0.42, 0.34, 1.0)
+
+	if node is ColorRect and not is_popup_root:
+		var cr := node as ColorRect
+		if cr.color.a >= 0.40 and cr.color.r < 0.18 and cr.color.b < 0.22 and cr.anchor_right >= 0.99 and cr.anchor_bottom >= 0.99:
+			cr.color = Color(0.04, 0.07, 0.14, 0.88)
+			cr.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	if node is PanelContainer:
+		var pc := node as PanelContainer
+		pc.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 14, 14))
+
+	if node is LineEdit or node is TextEdit:
+		node.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6))
+		node.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.30, 1.35, 1.50, 1.0)))
+		node.add_theme_color_override("font_color", aaa_light_gold)
+
+	if node is Label:
+		var lbl := node as Label
+		var cur_fc := lbl.get_theme_color("font_color")
+		if cur_fc.r > 0.85 and cur_fc.g > 0.70 and cur_fc.b < 0.55:
+			lbl.add_theme_color_override("font_color", aaa_gold)
+		lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
+		lbl.add_theme_constant_override("shadow_offset_x", 0)
+		lbl.add_theme_constant_override("shadow_offset_y", 2)
+		lbl.add_theme_constant_override("shadow_outline_size", 2)
+
+	if node is Button and not (node is OptionButton) and not (node is CheckBox):
+		var btn := node as Button
+		# Keep card-art thumbnail buttons intact (when icon != null and text is empty or icon_alignment centered)
+		if btn.icon == null or not btn.text.is_empty():
+			var txt_l := btn.text.to_lower()
+			var norm_c := aaa_light_gold
+			if "keep" in txt_l or "confirm" in txt_l or "done" in txt_l or "save" in txt_l or "start" in txt_l or "accept" in txt_l:
+				norm_c = aaa_sage
+			elif "cancel" in txt_l or "decline" in txt_l or "close" in txt_l or "delete" in txt_l or "quit" in txt_l or "forfeit" in txt_l:
+				norm_c = aaa_coral
+			btn.flat = false
+			btn.add_theme_color_override("font_color", norm_c)
+			btn.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82, 1.0))
+			btn.add_theme_color_override("font_focus_color", Color(1.0, 0.96, 0.82, 1.0))
+			btn.add_theme_color_override("font_pressed_color", aaa_bronze)
+			btn.add_theme_color_override("font_disabled_color", Color(0.50, 0.50, 0.54, 0.42))
+			btn.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.52))
+			btn.add_theme_constant_override("shadow_offset_x", 0)
+			btn.add_theme_constant_override("shadow_offset_y", 2)
+			btn.add_theme_constant_override("shadow_outline_size", 2)
+			btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6, Color.WHITE))
+			btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
+			btn.add_theme_stylebox_override("pressed", _make_bezier_stylebox(12, 12, 6, 6, Color(0.82, 0.86, 0.95, 1.0)))
+			btn.add_theme_stylebox_override("disabled", _make_bezier_stylebox(12, 12, 6, 6, Color(0.75, 0.75, 0.80, 0.55)))
+			btn.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
+			if not btn.has_meta("_aaa_hover_wired"):
+				btn.set_meta("_aaa_hover_wired", true)
+				btn.mouse_entered.connect(func():
+					if is_instance_valid(btn) and not btn.disabled and btn.focus_mode != Control.FOCUS_NONE:
+						btn.grab_focus()
+				)
+
+	for ch in node.get_children():
+		_apply_aaa_popup_theme(ch, false)
+
 func apply_custom_font(node: Node) -> void:
+	_apply_custom_font_inner(node)
+	if node is CanvasLayer and not (node.name in _AAA_SKIP_CANVASES) and not (node.name in _AAA_HUD_CANVASES):
+		if not node.has_meta("_aaa_themed"):
+			node.set_meta("_aaa_themed", true)
+			_apply_aaa_popup_theme(node, true)
+			var vp_sz := engine.get_viewport().get_visible_rect().size if engine else Vector2(1280, 720)
+			for ch in node.get_children():
+				if ch is CenterContainer or ch is PanelContainer:
+					var ctrl := ch as Control
+					ctrl.modulate.a = 0.0
+					ctrl.scale = Vector2(0.92, 0.92)
+					ctrl.call_deferred("set_pivot_offset", vp_sz * 0.5)
+					var tw := node.create_tween().set_parallel(true)
+					tw.tween_property(ctrl, "scale", Vector2.ONE, 0.26).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+					tw.tween_property(ctrl, "modulate:a", 1.0, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+					break
+
+func _apply_custom_font_inner(node: Node) -> void:
 	if node is ScrollContainer:
 		enable_touch_drag_scroll(node as ScrollContainer)
 	var ui_font: Font = engine.get_active_ui_font() if engine and engine.has_method("get_active_ui_font") else (engine.BELEREN_FONT if engine else null)
@@ -241,51 +361,24 @@ func apply_custom_font(node: Node) -> void:
 
 	if node is Button or node is OptionButton:
 		if not node.has_theme_stylebox_override("focus"):
-			var bf := StyleBoxFlat.new()
-			bf.bg_color = Color(0.24, 0.28, 0.38, 0.96)
-			bf.border_color = Color(1.0, 0.85, 0.35, 1.0)
-			bf.set_border_width_all(2)
-			bf.corner_radius_top_left = 8; bf.corner_radius_top_right = 8
-			bf.corner_radius_bottom_left = 8; bf.corner_radius_bottom_right = 8
-			node.add_theme_stylebox_override("focus", bf)
+			node.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
 
 	if node is PanelContainer and not node.has_theme_stylebox_override("panel"):
-		var ps := StyleBoxFlat.new()
-		ps.bg_color = engine.UI_BACKGROUND
-		ps.border_color = engine.UI_BORDER
-		ps.set_border_width_all(1)
-		ps.corner_radius_top_left = 10; ps.corner_radius_top_right = 10
-		ps.corner_radius_bottom_left = 10; ps.corner_radius_bottom_right = 10
-		ps.content_margin_left = 14; ps.content_margin_right = 14
-		ps.content_margin_top = 12; ps.content_margin_bottom = 12
-		node.add_theme_stylebox_override("panel", ps)
+		node.add_theme_stylebox_override("panel", _make_bezier_stylebox(14, 14, 12, 12))
 	elif node is Button and not node.has_theme_stylebox_override("normal"):
-		var bn := StyleBoxFlat.new()
-		bn.bg_color = Color(0.14, 0.16, 0.21, 0.95)
-		bn.border_color = Color(0.75, 0.62, 0.32, 0.85)
-		bn.set_border_width_all(1)
-		bn.corner_radius_top_left = 7; bn.corner_radius_top_right = 7
-		bn.corner_radius_bottom_left = 7; bn.corner_radius_bottom_right = 7
-		bn.content_margin_left = 12; bn.content_margin_right = 12
-		bn.content_margin_top = 6; bn.content_margin_bottom = 6
-		var bh := bn.duplicate()
-		bh.bg_color = Color(0.22, 0.25, 0.33, 0.98)
-		bh.border_color = Color(0.95, 0.80, 0.40, 1.0)
-		var bp := bn.duplicate()
-		bp.bg_color = Color(0.10, 0.12, 0.16, 1.0)
-		var bd := bn.duplicate()
-		bd.bg_color = Color(0.10, 0.10, 0.12, 0.6)
-		bd.border_color = Color(0.35, 0.35, 0.40, 0.4)
+		var bn := _make_bezier_stylebox(12, 12, 6, 6, Color.WHITE)
+		var bh := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
+		var bp := _make_bezier_stylebox(12, 12, 6, 6, Color(0.82, 0.86, 0.95, 1.0))
+		var bd := _make_bezier_stylebox(12, 12, 6, 6, Color(0.75, 0.75, 0.80, 0.55))
 		node.add_theme_stylebox_override("normal", bn)
 		node.add_theme_stylebox_override("hover", bh)
 		node.add_theme_stylebox_override("pressed", bp)
 		node.add_theme_stylebox_override("disabled", bd)
-		node.add_theme_color_override("font_color", Color(0.95, 0.94, 0.88, 1.0))
-		node.add_theme_color_override("font_hover_color", Color(1.0, 0.92, 0.60, 1.0))
+		node.add_theme_color_override("font_color", Color(0.96, 0.88, 0.62, 1.0))
+		node.add_theme_color_override("font_hover_color", Color(1.0, 0.96, 0.82, 1.0))
 
 	for child in node.get_children():
-		apply_custom_font(child)
-
+		_apply_custom_font_inner(child)
 
 func refresh_player_names() -> void:
 	for pid in life_name_labels.keys():
@@ -306,86 +399,6 @@ func setup_touch_action_bar() -> void:
 	if touch_bar_canvas and is_instance_valid(touch_bar_canvas):
 		touch_bar_canvas.queue_free()
 		touch_bar_canvas = null
-	if not touch_controls_enabled or not game_setup_complete: return
-
-	touch_bar_canvas = CanvasLayer.new()
-	touch_bar_canvas.name = "TouchActionBarHUD"
-	touch_bar_canvas.layer = 40
-	engine.add_child(touch_bar_canvas)
-
-	var safe := DisplayServer.get_display_safe_area()
-	var win_sz := DisplayServer.window_get_size()
-	var left_pad := maxi(16, safe.position.x + 8)
-	var bot_pad := maxi(16, (win_sz.y - (safe.position.y + safe.size.y)) + 12) if win_sz.y > 0 else 16
-
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", left_pad)
-	margin.add_theme_constant_override("margin_bottom", bot_pad)
-	margin.anchor_left = 0.0; margin.anchor_right = 0.0; margin.anchor_top = 1.0; margin.anchor_bottom = 1.0
-	margin.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	touch_bar_canvas.add_child(margin)
-
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 8)
-	margin.add_child(hbox)
-
-	var gy_btn := Button.new()
-	gy_btn.text = "💀 GY"
-	gy_btn.custom_minimum_size = Vector2(74, 48)
-	gy_btn.pressed.connect(func():
-		open_zone_viewer("%s's Graveyard" % engine.get_player_display_name(engine.local_player_id), engine.graveyard_stack, engine.local_player_id)
-	)
-	hbox.add_child(gy_btn)
-
-	var ex_btn := Button.new()
-	ex_btn.text = "🌀 Exile"
-	ex_btn.custom_minimum_size = Vector2(82, 48)
-	ex_btn.pressed.connect(func():
-		open_zone_viewer("%s's Exile" % engine.get_player_display_name(engine.local_player_id), engine.exile_stack, engine.local_player_id)
-	)
-	hbox.add_child(ex_btn)
-
-	var lib_btn := Button.new()
-	lib_btn.text = "📖 Lib"
-	lib_btn.custom_minimum_size = Vector2(78, 48)
-	lib_btn.pressed.connect(func():
-		open_zone_viewer("Library (Tutor)", engine.library_stack)
-	)
-	hbox.add_child(lib_btn)
-
-	var untap_btn := Button.new()
-	untap_btn.text = "↺ Untap"
-	untap_btn.custom_minimum_size = Vector2(88, 48)
-	untap_btn.pressed.connect(func():
-		if engine.turn_manager.is_local_player_turn():
-			engine.zone_manager.untap_all(engine.local_player_id)
-	)
-	hbox.add_child(untap_btn)
-
-	var trk_btn := Button.new()
-	trk_btn.text = "🎲 Track"
-	trk_btn.custom_minimum_size = Vector2(88, 48)
-	trk_btn.pressed.connect(func(): toggle_table_trackers())
-	hbox.add_child(trk_btn)
-
-	var undo_t_btn := Button.new()
-	undo_t_btn.text = "↩ Undo"
-	undo_t_btn.custom_minimum_size = Vector2(86, 48)
-	undo_t_btn.pressed.connect(func():
-		if engine.has_method("undo_last_action"): engine.undo_last_action()
-	)
-	hbox.add_child(undo_t_btn)
-
-	var cam_btn := Button.new()
-	cam_btn.text = "📷 Cam"
-	cam_btn.custom_minimum_size = Vector2(82, 48)
-	cam_btn.pressed.connect(func():
-		if engine.camera and engine.camera.has_method("reset_to_home"):
-			engine.camera.reset_to_home()
-	)
-	hbox.add_child(cam_btn)
-
-	apply_custom_font(touch_bar_canvas)
 
 func setup_life_hud() -> void:
 	life_hud_canvas = CanvasLayer.new()
@@ -400,11 +413,7 @@ func setup_life_hud() -> void:
 	life_hud_canvas.add_child(margin)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(1)
-	style.corner_radius_top_left = 6; style.corner_radius_top_right = 6; style.corner_radius_bottom_left = 6; style.corner_radius_bottom_right = 6
-	style.content_margin_left = 15; style.content_margin_right = 15; style.content_margin_top = 10; style.content_margin_bottom = 10
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 10, 10))
 	margin.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -420,12 +429,21 @@ func setup_life_hud() -> void:
 	settings_btn.pressed.connect(func(): toggle_settings_menu())
 	vbox.add_child(settings_btn)
 
-	var cmd_dmg_btn := Button.new()
-	cmd_dmg_btn.text = "⚔ Cmd Dmg"
-	cmd_dmg_btn.custom_minimum_size = Vector2(120, 30)
-	cmd_dmg_btn.add_theme_font_size_override("font_size", 12)
-	cmd_dmg_btn.pressed.connect(func(): open_commander_damage_matrix())
-	vbox.add_child(cmd_dmg_btn)
+	var emote_btn := Button.new()
+	emote_btn.text = "💬 Ping"
+	emote_btn.custom_minimum_size = Vector2(120, 28)
+	emote_btn.add_theme_font_size_override("font_size", 12)
+	emote_btn.pressed.connect(func():
+		var pings := ["In Response!", "Thinking...", "Pass Priority", "Nice Play!"]
+		open_choice_popup("QUICK TABLE PING", pings, func(p_idx: int):
+			if p_idx >= 0 and p_idx < pings.size():
+				var msg: String = pings[p_idx]
+				show_toast("%s: %s" % [engine.get_player_display_name(engine.local_player_id), msg], Color(0.55, 0.88, 1.0, 1.0))
+				if engine.is_network_multiplayer() and engine.network_manager:
+					engine.network_manager.dispatch_game_action("QUICK_EMOTE", {"msg": msg})
+		)
+	)
+	vbox.add_child(emote_btn)
 
 	apply_custom_font(life_hud_canvas)
 	setup_touch_action_bar()
@@ -447,11 +465,7 @@ func setup_mana_ui() -> void:
 	mana_canvas.add_child(mana_margin)
 
 	mana_panel_container = PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(1)
-	style.corner_radius_top_left = 8; style.corner_radius_top_right = 8; style.corner_radius_bottom_left = 8; style.corner_radius_bottom_right = 8
-	style.content_margin_left = 15; style.content_margin_right = 15; style.content_margin_top = 10; style.content_margin_bottom = 10
-	mana_panel_container.add_theme_stylebox_override("panel", style)
+	mana_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 10, 10))
 	mana_margin.add_child(mana_panel_container)
 
 	mana_badges_hbox = HBoxContainer.new()
@@ -538,18 +552,14 @@ func setup_stack_ui() -> void:
 
 	var stack_margin := MarginContainer.new()
 	stack_margin.name = "StackPanelMargin"
-	stack_margin.add_theme_constant_override("margin_top", 80)
+	stack_margin.add_theme_constant_override("margin_top", 145)
 	stack_margin.add_theme_constant_override("margin_left", 20)
 	stack_margin.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	mana_canvas.add_child(stack_margin)
 
 	stack_panel_container = PanelContainer.new()
 	stack_panel_container.custom_minimum_size = Vector2(280, 0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(1)
-	style.corner_radius_top_left = 8; style.corner_radius_top_right = 8; style.corner_radius_bottom_left = 8; style.corner_radius_bottom_right = 8
-	style.content_margin_left = 12; style.content_margin_right = 12; style.content_margin_top = 8; style.content_margin_bottom = 8
-	stack_panel_container.add_theme_stylebox_override("panel", style)
+	stack_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(16, 16, 10, 10))
 	stack_margin.add_child(stack_panel_container)
 
 	var outer_vbox := VBoxContainer.new()
@@ -566,12 +576,6 @@ func setup_stack_ui() -> void:
 	stack_header_label.add_theme_font_size_override("font_size", 13)
 	stack_header_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
 	header_hbox.add_child(stack_header_label)
-
-	var resolve_top_btn := Button.new()
-	resolve_top_btn.text = "Resolve Top"
-	resolve_top_btn.add_theme_font_size_override("font_size", 11)
-	resolve_top_btn.pressed.connect(func(): engine.resolve_top_stack_card())
-	header_hbox.add_child(resolve_top_btn)
 
 	stack_collapse_btn = Button.new()
 	stack_collapse_btn.text = "▾"
@@ -608,13 +612,8 @@ func update_stack_ui() -> void:
 	for i in range(count - 1, -1, -1):
 		var item = engine.active_stack[i]
 		var row_panel := PanelContainer.new()
-		var r_style := StyleBoxFlat.new()
-		r_style.bg_color = Color(0.16, 0.18, 0.24, 0.9) if i == count - 1 else Color(0.11, 0.12, 0.16, 0.85)
-		r_style.border_color = Color(0.4, 0.75, 1.0, 0.7) if i == count - 1 else Color(0.3, 0.32, 0.4, 0.5)
-		r_style.set_border_width_all(1)
-		r_style.corner_radius_top_left = 5; r_style.corner_radius_top_right = 5; r_style.corner_radius_bottom_left = 5; r_style.corner_radius_bottom_right = 5
-		r_style.content_margin_left = 8; r_style.content_margin_right = 8; r_style.content_margin_top = 4; r_style.content_margin_bottom = 4
-		row_panel.add_theme_stylebox_override("panel", r_style)
+		var r_mod := Color(1.30, 1.40, 1.65, 1.0) if i == count - 1 else Color.WHITE
+		row_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(10, 10, 6, 6, r_mod))
 
 		var row_hbox := HBoxContainer.new()
 		row_hbox.add_theme_constant_override("separation", 6)
@@ -637,10 +636,23 @@ func update_stack_ui() -> void:
 			ctrl_id = int(item.controller_id)
 			target_val = item.target_ref
 
+		var tag_txt := "[SPELL]"
+		var tag_col := Color(0.55, 0.85, 1.0, 1.0)
+		if not (item is Node3D):
+			if "[Saga" in item_name:
+				tag_txt = "[SAGA]"
+				tag_col = Color(0.98, 0.80, 0.35, 1.0)
+			elif "[Triggered" in item_name:
+				tag_txt = "[TRIGGER]"
+				tag_col = Color(0.95, 0.65, 0.35, 1.0)
+			else:
+				tag_txt = "[ABILITY]"
+				tag_col = Color(0.62, 0.92, 0.65, 1.0)
+
 		var name_lbl := Label.new()
-		name_lbl.text = "%d. %s" % [i + 1, item_name]
+		name_lbl.text = "%d. %s %s" % [i + 1, tag_txt, item_name]
 		name_lbl.add_theme_font_size_override("font_size", 12)
-		name_lbl.add_theme_color_override("font_color", Color(0.95, 0.95, 1.0, 1.0))
+		name_lbl.add_theme_color_override("font_color", tag_col if i != count - 1 else Color(1.0, 0.96, 0.80, 1.0))
 		info_vbox.add_child(name_lbl)
 
 		var target_str := ""
@@ -655,6 +667,17 @@ func update_stack_ui() -> void:
 		sub_lbl.add_theme_color_override("font_color", Color(0.6, 0.8, 0.95, 1.0))
 		info_vbox.add_child(sub_lbl)
 
+		var eff_preview := str(MagicRules.get_card_attribute(item.card_data, "oracle_text", "")) if item is Node3D else str(item.effect_text)
+		eff_preview = eff_preview.replace("\n", " ").strip_edges()
+		if eff_preview.length() > 54: eff_preview = eff_preview.substr(0, 51) + "..."
+		if not eff_preview.is_empty():
+			var eff_lbl := Label.new()
+			eff_lbl.text = eff_preview
+			eff_lbl.add_theme_font_size_override("font_size", 9)
+			eff_lbl.add_theme_color_override("font_color", Color(0.76, 0.78, 0.84, 0.90))
+			eff_lbl.clip_text = true
+			info_vbox.add_child(eff_lbl)
+
 
 
 		var insp_btn := Button.new()
@@ -663,6 +686,15 @@ func update_stack_ui() -> void:
 		insp_btn.tooltip_text = "Inspect spell/ability & highlight target"
 		insp_btn.add_theme_font_size_override("font_size", 12)
 		var item_cap = item
+		row_panel.mouse_entered.connect(func():
+			inspected_stack_item = item_cap
+			if engine.has_method("update_targeting_arcs"): engine.update_targeting_arcs()
+		)
+		row_panel.mouse_exited.connect(func():
+			if inspected_stack_item == item_cap:
+				inspected_stack_item = null
+				if engine.has_method("update_targeting_arcs"): engine.update_targeting_arcs()
+		)
 		insp_btn.pressed.connect(func(): open_stack_inspector_popup(item_cap))
 		row_hbox.add_child(insp_btn)
 
@@ -712,11 +744,7 @@ func open_stack_inspector_popup(item: Variant) -> void:
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(360, 0)
-	var p_style := StyleBoxFlat.new()
-	p_style.bg_color = Color(0.07, 0.08, 0.12, 0.96); p_style.border_color = Color(0.95, 0.80, 0.38, 1.0); p_style.set_border_width_all(2)
-	p_style.corner_radius_top_left = 10; p_style.corner_radius_top_right = 10; p_style.corner_radius_bottom_left = 10; p_style.corner_radius_bottom_right = 10
-	p_style.content_margin_left = 16; p_style.content_margin_right = 16; p_style.content_margin_top = 12; p_style.content_margin_bottom = 12
-	panel.add_theme_stylebox_override("panel", p_style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -775,11 +803,7 @@ func setup_phase_hud() -> void:
 	hud_parent.add_child(phase_margin)
 
 	var phase_panel := PanelContainer.new()
-	var phase_style := StyleBoxFlat.new()
-	phase_style.bg_color = engine.UI_BACKGROUND; phase_style.border_color = engine.UI_BORDER; phase_style.set_border_width_all(1)
-	phase_style.corner_radius_top_left = 10; phase_style.corner_radius_top_right = 10; phase_style.corner_radius_bottom_left = 10; phase_style.corner_radius_bottom_right = 10
-	phase_style.content_margin_left = 16; phase_style.content_margin_right = 16; phase_style.content_margin_top = 8; phase_style.content_margin_bottom = 8
-	phase_panel.add_theme_stylebox_override("panel", phase_style)
+	phase_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(24, 24, 10, 10))
 	phase_margin.add_child(phase_panel)
 
 	var vbox := VBoxContainer.new()
@@ -981,31 +1005,26 @@ func update_phase_ui() -> void:
 		var has_stop: bool = bool(tm.phase_stops.get(p, false))
 		btn.text = TurnManager.PHASE_ICONS.get(p, "?") + ("●" if has_stop else "")
 
-		var s := StyleBoxFlat.new()
-		s.corner_radius_top_left = 5; s.corner_radius_top_right = 5; s.corner_radius_bottom_left = 5; s.corner_radius_bottom_right = 5
+		var s_mod := Color.WHITE
 		if is_current:
-			s.bg_color = Color(0.28, 0.24, 0.12, 1.0); s.border_color = Color(1.0, 0.85, 0.35, 1.0); s.set_border_width_all(2)
+			s_mod = Color(2.10, 1.85, 1.05, 1.0)
 			btn.add_theme_color_override("font_color", Color(1.0, 0.92, 0.55, 1.0))
 		elif has_stop:
-			s.bg_color = Color(0.22, 0.16, 0.08, 0.95); s.border_color = Color(1.0, 0.65, 0.15, 0.95); s.set_border_width_all(1)
+			s_mod = Color(1.65, 1.25, 0.75, 1.0)
 			btn.add_theme_color_override("font_color", Color(1.0, 0.72, 0.25, 1.0))
 		else:
-			s.bg_color = Color(0.12, 0.13, 0.17, 0.85); s.border_color = Color(0.28, 0.3, 0.38, 0.6); s.set_border_width_all(1)
 			btn.add_theme_color_override("font_color", Color(0.75, 0.78, 0.85, 1.0))
-		btn.add_theme_stylebox_override("normal", s)
-		btn.add_theme_stylebox_override("hover", s)
+		var s_bez := _make_bezier_stylebox(6, 6, 3, 3, s_mod)
+		btn.add_theme_stylebox_override("normal", s_bez)
+		btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(6, 6, 3, 3, s_mod * 1.2))
 
 	if yield_turn_btn:
 		var is_yielding: bool = bool(tm.pass_until_my_turn)
 		yield_turn_btn.text = "⏭ Yielding" if is_yielding else "⏭ Yield"
-		var ys := StyleBoxFlat.new()
-		ys.corner_radius_top_left = 5; ys.corner_radius_top_right = 5; ys.corner_radius_bottom_left = 5; ys.corner_radius_bottom_right = 5
-		if is_yielding:
-			ys.bg_color = Color(0.18, 0.34, 0.24, 0.98); ys.border_color = Color(0.45, 0.92, 0.55, 1.0); ys.set_border_width_all(2)
-		else:
-			ys.bg_color = Color(0.12, 0.13, 0.17, 0.85); ys.border_color = Color(0.28, 0.3, 0.38, 0.6); ys.set_border_width_all(1)
+		var y_mod := Color(0.95, 1.65, 1.15, 1.0) if is_yielding else Color.WHITE
+		var ys := _make_bezier_stylebox(10, 10, 4, 4, y_mod)
 		yield_turn_btn.add_theme_stylebox_override("normal", ys)
-		yield_turn_btn.add_theme_stylebox_override("hover", ys)
+		yield_turn_btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(10, 10, 4, 4, y_mod * 1.2))
 
 	if primary_action_btn:
 		var holds_local_prio: bool = (tm.priority_player_id == engine.local_player_id)
@@ -1047,32 +1066,71 @@ func update_phase_ui() -> void:
 		else:
 			primary_action_btn.text = "Next Turn"
 
+var _preview_tween: Tween = null
+var _preview_showing: bool = false
+
 func setup_card_preview_ui() -> void:
 	card_preview_canvas = CanvasLayer.new()
 	card_preview_canvas.name = "CardPreviewUI"
+	card_preview_canvas.layer = 105
 	engine.add_child(card_preview_canvas)
 
 	var panel := PanelContainer.new()
 	panel.name = "PreviewPanel"
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	panel.custom_minimum_size = Vector2(280, 0)
-	panel.offset_left = -300; panel.offset_right = -20; panel.offset_top = -480; panel.offset_bottom = -90
-
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = engine.UI_BACKGROUND; panel_style.border_color = engine.UI_BORDER; panel_style.set_border_width_all(1)
-	panel_style.corner_radius_top_left = 10; panel_style.corner_radius_top_right = 10; panel_style.corner_radius_bottom_left = 10; panel_style.corner_radius_bottom_right = 10
-	panel_style.content_margin_left = 10; panel_style.content_margin_right = 10; panel_style.content_margin_top = 10; panel_style.content_margin_bottom = 10
-	panel.add_theme_stylebox_override("panel", panel_style)
+	panel.custom_minimum_size = Vector2(284, 0)
+	panel.offset_left = -304; panel.offset_right = -20; panel.offset_top = -492; panel.offset_bottom = -86
+	panel.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	card_preview_canvas.add_child(panel)
+
+	var anim_wrap := Control.new()
+	anim_wrap.name = "PreviewAnimWrap"
+	anim_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	anim_wrap.custom_minimum_size = Vector2(284, 410)
+	panel.add_child(anim_wrap)
 
 	var preview_vbox := VBoxContainer.new()
 	preview_vbox.name = "PreviewVBox"
-	preview_vbox.add_theme_constant_override("separation", 2)
-	panel.add_child(preview_vbox)
+	preview_vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview_vbox.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	preview_vbox.add_theme_constant_override("separation", 6)
+	anim_wrap.add_child(preview_vbox)
+
+	var art_holder := Control.new()
+	art_holder.name = "CardArtHolder"
+	art_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art_holder.custom_minimum_size = Vector2(284, 384)
+	preview_vbox.add_child(art_holder)
+
+	var shadow_rect := ColorRect.new()
+	shadow_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shadow_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var shadow_shader := Shader.new()
+	shadow_shader.code = """shader_type canvas_item;
+void fragment() {
+	vec2 p = UV - vec2(0.515, 0.518);
+	vec2 half_sz = vec2(0.415, 0.432);
+	float r = 0.045;
+	vec2 d = abs(p) - half_sz + vec2(r);
+	float dist = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+	float soft = exp(-max(dist, 0.0) * 34.0) * (1.0 - smoothstep(0.05, 0.11, dist));
+	COLOR = vec4(0.0, 0.0, 0.0, soft * 0.68);
+}"""
+	var shadow_mat := ShaderMaterial.new()
+	shadow_mat.shader = shadow_shader
+	shadow_rect.material = shadow_mat
+	art_holder.add_child(shadow_rect)
+
+	var art_center := CenterContainer.new()
+	art_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	art_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	art_holder.add_child(art_center)
 
 	card_preview_texture_rect = TextureRect.new()
+	card_preview_texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card_preview_texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	card_preview_texture_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	card_preview_texture_rect.custom_minimum_size = Vector2(260, 364)
@@ -1093,18 +1151,51 @@ void fragment() {
 	var preview_mat := ShaderMaterial.new()
 	preview_mat.shader = preview_shader
 	card_preview_texture_rect.material = preview_mat
-	preview_vbox.add_child(card_preview_texture_rect)
+	art_center.add_child(card_preview_texture_rect)
+
+	var footer_wrap := Control.new()
+	footer_wrap.name = "PreviewFooterWrap"
+	footer_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	footer_wrap.visible = false
+	preview_vbox.add_child(footer_wrap)
+
+	var footer_bg := ColorRect.new()
+	footer_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var footer_shader := Shader.new()
+	footer_shader.code = """shader_type canvas_item;
+void fragment() {
+	float d = clamp(abs(UV.x - 0.5) * 2.0, 0.0, 1.0);
+	float bez = 1.0 - (d * d * (3.0 - 2.0 * d));
+	float v_feather = smoothstep(0.0, 0.18, UV.y) * smoothstep(1.0, 0.82, UV.y);
+	COLOR = vec4(0.04, 0.07, 0.14, pow(bez, 1.25) * v_feather * 0.90);
+}"""
+	var footer_mat := ShaderMaterial.new()
+	footer_mat.shader = footer_shader
+	footer_bg.material = footer_mat
+	footer_wrap.add_child(footer_bg)
+
+	var footer_margin := MarginContainer.new()
+	footer_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	footer_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	footer_margin.add_theme_constant_override("margin_left", 16)
+	footer_margin.add_theme_constant_override("margin_right", 16)
+	footer_margin.add_theme_constant_override("margin_top", 5)
+	footer_margin.add_theme_constant_override("margin_bottom", 5)
+	footer_wrap.add_child(footer_margin)
 
 	card_preview_footer_label = Label.new()
 	card_preview_footer_label.name = "PreviewFooter"
-	card_preview_footer_label.custom_minimum_size = Vector2(256, 0)
+	card_preview_footer_label.custom_minimum_size = Vector2(252, 0)
 	card_preview_footer_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card_preview_footer_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	card_preview_footer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	card_preview_footer_label.add_theme_font_size_override("font_size", 12)
-	card_preview_footer_label.add_theme_color_override("font_color", Color(0.88, 0.94, 1.0, 1))
-	card_preview_footer_label.visible = false
-	preview_vbox.add_child(card_preview_footer_label)
+	card_preview_footer_label.add_theme_color_override("font_color", Color(0.96, 0.88, 0.62, 1.0))
+	card_preview_footer_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.75))
+	card_preview_footer_label.add_theme_constant_override("shadow_offset_y", 1)
+	footer_margin.add_child(card_preview_footer_label)
 
 	apply_custom_font(card_preview_canvas)
 	panel.visible = false
@@ -1123,8 +1214,15 @@ func show_card_preview(card: Node3D) -> void:
 	if tex:
 		card_preview_texture_rect.texture = tex
 		var status_parts: Array[String] = []
-		if MagicRules.is_creature(card.card_data) and card.is_on_battlefield and bool(card.get("has_summoning_sickness")) and not (card.has_method("has_keyword") and bool(card.has_keyword("haste"))):
-			status_parts.append("Summoning Sickness")
+		if MagicRules.is_creature(card.card_data, 0, card) and card.is_on_battlefield:
+			var dp: int = int(card.get("dynamic_power")) if card.get("dynamic_power") != null else 0
+			var dt: int = int(card.get("dynamic_toughness")) if card.get("dynamic_toughness") != null else 0
+			var bp: int = MagicRules.get_base_power(card.card_data)
+			var bt: int = MagicRules.get_base_toughness(card.card_data)
+			if dp != bp or dt != bt:
+				status_parts.append("P/T: %d/%d" % [dp, dt])
+			if bool(card.get("has_summoning_sickness")) and not (card.has_method("has_keyword") and bool(card.has_keyword("haste"))):
+				status_parts.append("Summoning Sickness")
 		for kw in ["flying", "first strike", "double strike", "deathtouch", "lifelink", "trample", "vigilance", "haste", "reach", "menace", "hexproof", "indestructible", "ward", "defender", "flash"]:
 			if card.has_method("has_keyword") and bool(card.has_keyword(kw)):
 				status_parts.append(kw.capitalize())
@@ -1159,35 +1257,66 @@ func show_card_preview(card: Node3D) -> void:
 		if engine.turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS and engine.combat_manager.selected_blocker != null and is_instance_valid(engine.combat_manager.selected_blocker) and bool(card.get("is_attacking")):
 			footer_lines.append("Combat: " + CombatManager.get_combat_math_preview(card, engine.combat_manager.selected_blocker))
 
+		var footer_wrap: Control = card_preview_canvas.find_child("PreviewFooterWrap", true, false) as Control
 		if card_preview_footer_label:
 			if footer_lines.is_empty():
-				card_preview_footer_label.visible = false
+				if footer_wrap: footer_wrap.visible = false
 				card_preview_footer_label.text = ""
-				panel.custom_minimum_size = Vector2(280, 384)
 				panel.offset_top = -474
-				panel.offset_bottom = -90
+				panel.offset_bottom = -86
 			else:
 				card_preview_footer_label.text = "\n".join(footer_lines)
-				card_preview_footer_label.visible = true
-				panel.custom_minimum_size = Vector2(280, 0)
+				if footer_wrap:
+					footer_wrap.custom_minimum_size = Vector2(284, 24 + footer_lines.size() * 18)
+					footer_wrap.visible = true
 				panel.offset_top = -510
-				panel.offset_bottom = -90
-		panel.visible = true
+				panel.offset_bottom = -86
+		_animate_card_preview_in(panel)
 	else:
-		panel.visible = false
+		hide_card_preview()
+
+func _animate_card_preview_in(panel: Control) -> void:
+	var vbox: Control = panel.find_child("PreviewVBox", true, false) as Control
+	if _preview_showing and panel.visible and panel.modulate.a > 0.85:
+		return
+	_preview_showing = true
+	if _preview_tween != null and _preview_tween.is_valid():
+		_preview_tween.kill()
+	var start_alpha := panel.modulate.a if panel.visible else 0.0
+	panel.visible = true
+	panel.modulate.a = start_alpha
+	if vbox and start_alpha < 0.1:
+		vbox.position.y = 18.0
+	_preview_tween = card_preview_canvas.create_tween().set_parallel(true)
+	_preview_tween.tween_property(panel, "modulate:a", 1.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	if vbox:
+		_preview_tween.tween_property(vbox, "position:y", 0.0, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 func _on_preview_card_texture_ready(tex: Texture2D, cid: int) -> void:
 	if cid != _preview_card_id or card_preview_canvas == null: return
 	var panel: Control = card_preview_canvas.get_node_or_null("PreviewPanel")
 	if panel and tex:
 		card_preview_texture_rect.texture = tex
-		panel.visible = true
+		_animate_card_preview_in(panel)
 
 func hide_card_preview() -> void:
 	_preview_card_id = 0
+	_preview_showing = false
 	if card_preview_canvas == null: return
 	var panel: Control = card_preview_canvas.get_node_or_null("PreviewPanel")
-	if panel: panel.visible = false
+	if not panel or not panel.visible: return
+	var vbox: Control = panel.find_child("PreviewVBox", true, false) as Control
+	if _preview_tween != null and _preview_tween.is_valid():
+		_preview_tween.kill()
+	_preview_tween = card_preview_canvas.create_tween().set_parallel(true)
+	_preview_tween.tween_property(panel, "modulate:a", 0.0, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	if vbox:
+		_preview_tween.tween_property(vbox, "position:y", 18.0, 0.18).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+	_preview_tween.chain().tween_callback(func():
+		if is_instance_valid(panel) and not _preview_showing:
+			panel.visible = false
+			if is_instance_valid(vbox): vbox.position.y = 0.0
+	)
 
 
 func show_mulligan_ui() -> void:
@@ -1205,11 +1334,7 @@ func show_mulligan_ui() -> void:
 	mulligan_canvas.add_child(margin)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 20; style.content_margin_right = 20; style.content_margin_top = 12; style.content_margin_bottom = 12
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(24, 24, 14, 14))
 	margin.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -1276,8 +1401,19 @@ func show_loading_screen(initial_text: String) -> void:
 	loading_canvas.layer = 200
 	engine.add_child(loading_canvas)
 
-	var bg := ColorRect.new()
-	bg.color = Color(0, 0, 0, 0.85)
+	var l_grad := Gradient.new()
+	l_grad.colors = PackedColorArray([Color(0.145, 0.30, 0.58, 1.0), Color(0.085, 0.145, 0.27, 1.0), Color(0.055, 0.085, 0.155, 1.0)])
+	l_grad.offsets = PackedFloat32Array([0.0, 0.52, 1.0])
+	var l_tex := GradientTexture2D.new()
+	l_tex.gradient = l_grad
+	l_tex.fill = GradientTexture2D.FILL_RADIAL
+	l_tex.fill_from = Vector2(0.5, 0.54)
+	l_tex.fill_to = Vector2(0.5, 1.25)
+	l_tex.width = 512; l_tex.height = 512
+	var bg := TextureRect.new()
+	bg.texture = l_tex
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	loading_canvas.add_child(bg)
 
@@ -1286,11 +1422,7 @@ func show_loading_screen(initial_text: String) -> void:
 	loading_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.1, 0.11, 0.14, 0.95); style.border_color = Color(0.85, 0.7, 0.35, 0.8); style.set_border_width_all(1)
-	style.corner_radius_top_left = 12; style.corner_radius_top_right = 12; style.corner_radius_bottom_left = 12; style.corner_radius_bottom_right = 12
-	style.content_margin_left = 30; style.content_margin_right = 30; style.content_margin_top = 25; style.content_margin_bottom = 25
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(30, 30, 25, 25))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -1777,11 +1909,7 @@ func open_token_spawner() -> void:
 	token_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = engine.UI_BACKGROUND; panel_style.border_color = engine.UI_BORDER; panel_style.set_border_width_all(2)
-	panel_style.corner_radius_top_left = 10; panel_style.corner_radius_top_right = 10; panel_style.corner_radius_bottom_left = 10; panel_style.corner_radius_bottom_right = 10
-	panel_style.content_margin_left = 24; panel_style.content_margin_right = 24; panel_style.content_margin_top = 20; panel_style.content_margin_bottom = 20
-	panel.add_theme_stylebox_override("panel", panel_style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -1830,6 +1958,71 @@ func open_token_spawner() -> void:
 		grid.add_child(btn)
 
 	apply_custom_font(token_canvas)
+
+func get_legal_sacrifice_candidates(card_node: Node3D, cost_l: String) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	if not is_instance_valid(card_node) or not engine:
+		return out
+	var self_full := str(card_node.card_data.get("name", "")).to_lower().split(" // ")[0].strip_edges()
+	var self_short := self_full.split(",")[0].strip_edges() if "," in self_full else self_full
+	var has_another := ("another" in cost_l) or ("other " in cost_l)
+	var is_self_sac := (not has_another) and ("sacrifice ~" in cost_l or "sacrifice this" in cost_l or (not self_full.is_empty() and ("sacrifice " + self_full) in cost_l) or (self_short.length() >= 3 and ("sacrifice " + self_short) in cost_l))
+	if is_self_sac:
+		out.append(card_node)
+		return out
+	var sac_phrase := cost_l
+	var sac_pos := cost_l.find("sacrifice ")
+	if sac_pos != -1:
+		sac_phrase = cost_l.substr(sac_pos + 10)
+		for stop_tok in [",", ":", " and "]:
+			var sp := sac_phrase.find(stop_tok)
+			if sp != -1:
+				sac_phrase = sac_phrase.substr(0, sp)
+	sac_phrase = sac_phrase.strip_edges().trim_suffix(".")
+	var req_nonland := "nonland" in sac_phrase
+	var req_nontoken := "nontoken" in sac_phrase
+	var req_token := (not req_nontoken) and ("token" in sac_phrase)
+	var filter_tokens: Array[String] = []
+	for raw_w in sac_phrase.replace("-", " ").split(" "):
+		var w := raw_w.strip_edges()
+		if w.is_empty() or w in ["a", "an", "the", "another", "other", "any", "one", "two", "three", "nonland", "nontoken", "token", "you", "control", "or", "permanent", "permanents"]:
+			continue
+		if w.ends_with("s") and not w.ends_with("ss") and w.length() > 3:
+			w = w.substr(0, w.length() - 1)
+		filter_tokens.append(w)
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield or engine.get_card_controller_id(p) != engine.local_player_id:
+			continue
+		if has_another and p == card_node:
+			continue
+		if req_nonland and MagicRules.is_land(p.card_data):
+			continue
+		if req_nontoken and bool(p.get("is_token")):
+			continue
+		if req_token and not bool(p.get("is_token")):
+			continue
+		var p_tl := MagicRules.get_card_type_line(p.card_data).to_lower()
+		if "type_overrides" in p:
+			for ov in p.type_overrides:
+				p_tl += " " + str(ov).to_lower()
+		var p_words: Array[String] = []
+		for pw in p_tl.replace("—", " ").replace("-", " ").split(" "):
+			var cw := pw.strip_edges()
+			if not cw.is_empty():
+				p_words.append(cw)
+		var ok := true
+		for ft in filter_tokens:
+			if ft == "creature":
+				if not MagicRules.is_creature(p.card_data, 0, p):
+					ok = false; break
+			elif ft == "land":
+				if not MagicRules.is_land(p.card_data):
+					ok = false; break
+			elif not (ft in p_words):
+				ok = false; break
+		if ok:
+			out.append(p)
+	return out
 
 func open_activated_abilities_menu(card_node: Node3D) -> void:
 	var existing_act := engine.get_node_or_null("ActivatedAbilitiesUI")
@@ -1927,32 +2120,46 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 		var can_pay_x: bool = not ("X" in d_str.to_upper() and cur_loy <= 0 and d_str.begins_with("-"))
 		var can_act: bool = engine.turn_manager.can_act_sorcery_speed(engine.local_player_id) and not already_used and can_pay_x and (delta_val >= 0 or cur_loy >= abs(delta_val))
 		btn.disabled = not can_act
+		var l_target_req: String = str(loy_ab.get("target_requirement", "")).strip_edges()
+		if l_target_req.is_empty() and "target " in eff_raw.to_lower():
+			l_target_req = OracleParser.extract_target_requirement(eff_raw)
 		btn.pressed.connect(func():
+			var req_cnt_l := OracleParser.count_required_targets(eff_raw)
+			if req_cnt_l > 0 and not l_target_req.is_empty():
+				var avail_l := MagicRules.count_legal_targets(l_target_req, engine.local_player_id, engine, card_node)
+				if avail_l < req_cnt_l:
+					popup.queue_free()
+					show_toast("Not enough legal targets (%d needed, %d available)" % [req_cnt_l, avail_l])
+					return
 			popup.queue_free()
-			if "X" in d_str.to_upper():
-				open_x_stepper_popup(str(card_node.card_data.get("name", "Planeswalker")), "[-X] Loyalty", cur_loy, func(x_val: int):
-					card_node.modify_named_counter("loyalty", -x_val)
+			var commit_loyalty := func(chosen_tgt: Variant):
+				if "X" in d_str.to_upper():
+					open_x_stepper_popup(str(card_node.card_data.get("name", "Planeswalker")), "[-X] Loyalty", cur_loy, func(x_val: int):
+						card_node.modify_named_counter("loyalty", -x_val)
+						card_node.loyalty_activated_this_turn = true
+						if engine.has_method("refresh_playable_card_glows"): engine.refresh_playable_card_glows()
+						var sub_ab: Dictionary = loy_ab.duplicate()
+						sub_ab["effect_raw"] = OracleParser.substitute_x_in_text(eff_raw, x_val)
+						engine._push_ability_to_stack(card_node, sub_ab, "Loyalty [-%d]" % x_val, chosen_tgt)
+					)
+				else:
+					card_node.modify_named_counter("loyalty", delta_val)
 					card_node.loyalty_activated_this_turn = true
 					if engine.has_method("refresh_playable_card_glows"): engine.refresh_playable_card_glows()
-					var sub_ab: Dictionary = loy_ab.duplicate()
-					sub_ab["effect_raw"] = OracleParser.substitute_x_in_text(eff_raw, x_val)
-					engine._push_ability_to_stack(card_node, sub_ab, "Loyalty [-%d]" % x_val)
-				)
+					engine._push_ability_to_stack(card_node, loy_ab, "Loyalty [%s]" % d_str, chosen_tgt)
+			if not l_target_req.is_empty():
+				start_generic_targeting("SELECT %s" % l_target_req.to_upper(), func(tgt): commit_loyalty.call(tgt), l_target_req, card_node, eff_raw)
 			else:
-				card_node.modify_named_counter("loyalty", delta_val)
-				card_node.loyalty_activated_this_turn = true
-				if engine.has_method("refresh_playable_card_glows"): engine.refresh_playable_card_glows()
-				engine._push_ability_to_stack(card_node, loy_ab, "Loyalty [%s]" % d_str)
+				commit_loyalty.call(null)
 		)
 		vbox.add_child(btn)
 
 	for ab in abilities:
 		var cost_raw: String = ab.get("cost_raw", "")
 		var effect_raw: String = ab.get("effect_raw", "")
-		var sorcery_only: bool = bool(ab.get("sorcery_only", false))
 		var target_req: String = str(ab.get("target_requirement", ""))
 		var btn := Button.new()
-		btn.text = ("Equip %s: %s" % [cost_raw, effect_raw]) if bool(ab.get("is_equip", false)) else ("%s: %s" % [cost_raw, effect_raw])
+		btn.text = ("Equip %s: %s" % [cost_raw, effect_raw]) if bool(ab.get("is_equip", false)) else (("%s: %s (Sorcery)" % [cost_raw, effect_raw]) if bool(ab.get("is_class_level_up", false)) else ("%s: %s" % [cost_raw, effect_raw]))
 		var cost_l_btn := cost_raw.to_lower()
 		var needs_discard_cnt := (AbilityResolver._extract_number(cost_l_btn, "discard ") if "discard " in cost_l_btn else 0)
 		var needs_tap_enchanted := ("tap enchanted" in cost_l_btn)
@@ -1975,6 +2182,10 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 			if lk_menu.is_empty():
 				btn.disabled = true
 				btn.text += " [No Exiled Card]"
+		elif "sacrifice" in cost_l_btn:
+			if get_legal_sacrifice_candidates(card_node, cost_l_btn).is_empty():
+				btn.disabled = true
+				btn.text += " [No Valid Sacrifice]"
 		var rem_c_rx := MagicRules.rx("remove\\s+(a|an|one|two|three|four|five|\\d+)\\s+([a-z0-9+/\\-]+)\\s+counter")
 		var rem_m := rem_c_rx.search(cost_raw.to_lower())
 		var rem_cnt: int = 0
@@ -2013,16 +2224,6 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 			var finalize_with_sac = func(chosen_tgt: Variant, sac_perm: Node3D):
 				if needs_tap and card_node.is_tapped: return
 				if needs_tap_enchanted and (ench_host == null or not is_instance_valid(ench_host) or ench_host.is_tapped): return
-				var eff_lower := effect_raw.to_lower()
-				if "add " in eff_lower:
-					var m_abs := OracleParser.parse_mana_abilities(card_node.card_data, card_node)
-					if not m_abs.is_empty():
-						if m_abs.size() == 1 and m_abs[0].get("colors", []).size() <= 1:
-							var cols0: Array = m_abs[0].get("colors", [])
-							engine.add_mana_from_ability(card_node, m_abs[0], str(cols0[0]) if not cols0.is_empty() else "")
-						else:
-							show_mana_ability_popup(card_node, m_abs)
-						return
 				if not mana_cost.is_empty() and not engine.can_pay_and_drain_cost(mana_cost, engine.local_player_id, {"is_activated": true}): return
 				if rem_cnt > 0 and not rem_type.is_empty():
 					if rem_type == "+1/+1" and card_node.has_method("modify_counters"): card_node.modify_counters(-rem_cnt)
@@ -2035,16 +2236,31 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 					AbilityResolver._handle_put_linked_exile_to_gy(card_node, engine)
 				if sac_perm != null and is_instance_valid(sac_perm):
 					engine._on_card_to_graveyard(sac_perm)
+				var eff_lower := effect_raw.to_lower()
 				if "add " in eff_lower:
+					var added_any := false
 					for m in engine.MANA_SYMBOL_REGEX.search_all(effect_raw.to_upper()):
 						var c: String = m.get_string(1)
 						if engine.mana_pool.has(c):
 							engine.mana_pool[c] += 1
 							engine.spawn_mana_produced_animation(card_node, [c])
+							added_any = true
+					if not added_any:
+						var m_abs := OracleParser.parse_mana_abilities(card_node.card_data, card_node)
+						if not m_abs.is_empty():
+							var paid_ab: Dictionary = m_abs[0].duplicate(true)
+							paid_ab["tap_cost"] = false
+							paid_ab["mana_cost"] = ""
+							paid_ab["sac_cost"] = false
+							var cols0: Array = paid_ab.get("colors", [])
+							if cols0.size() <= 1:
+								engine.add_mana_from_ability(card_node, paid_ab, str(cols0[0]) if not cols0.is_empty() else "")
+							else:
+								show_mana_ability_popup(card_node, [paid_ab])
 					update_mana_ui()
 				else:
 					if engine and engine.turn_manager:
-						var ak := "act_cnt_%d_%s" % [int(engine.turn_manager.turn_number), cost_raw]
+						var ak := MagicRules.sanitize_meta_key("act_cnt_%d_%s" % [int(engine.turn_manager.turn_number), cost_raw])
 						card_node.set_meta(ak, int(card_node.get_meta(ak) if card_node.has_meta(ak) else 0) + 1)
 					engine._finalize_push_ability_to_stack(card_node, ab, "Activated", chosen_tgt)
 
@@ -2053,22 +2269,7 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 				if not ("sacrifice" in cost_l):
 					finalize_with_sac.call(chosen_tgt, null)
 					return
-				var self_full := str(card_node.card_data.get("name", "")).to_lower().split(" // ")[0].strip_edges()
-				var self_short := self_full.split(",")[0].strip_edges() if "," in self_full else self_full
-				var is_self_sac := ("sacrifice ~" in cost_l or "sacrifice this" in cost_l or (not self_full.is_empty() and ("sacrifice " + self_full) in cost_l) or (self_short.length() >= 3 and ("sacrifice " + self_short) in cost_l))
-				if is_self_sac:
-					finalize_with_sac.call(chosen_tgt, card_node)
-					return
-				var sac_cands: Array[Node3D] = []
-				for p in engine.battlefield_non_lands + engine.battlefield_lands:
-					if not is_instance_valid(p) or not p.is_on_battlefield or engine.get_card_controller_id(p) != engine.local_player_id: continue
-					if "another" in cost_l and p == card_node: continue
-					var p_tl := MagicRules.get_card_type_line(p.card_data).to_lower()
-					if "creature" in cost_l and not MagicRules.is_creature(p.card_data): continue
-					elif "artifact" in cost_l and not ("artifact" in p_tl): continue
-					elif "enchantment" in cost_l and not ("enchantment" in p_tl): continue
-					elif "land" in cost_l and not ("nonland" in cost_l) and not MagicRules.is_land(p.card_data): continue
-					sac_cands.append(p)
+				var sac_cands: Array[Node3D] = get_legal_sacrifice_candidates(card_node, cost_l)
 				if sac_cands.is_empty():
 					show_toast("No legal permanent to sacrifice!")
 					return
@@ -2078,7 +2279,7 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 				var sac_opts: Array[String] = []
 				for sc in sac_cands:
 					var sl := str(sc.card_data.get("name", "Permanent"))
-					if MagicRules.is_creature(sc.card_data):
+					if MagicRules.is_creature(sc.card_data, 0, sc):
 						sl += " (%d/%d)" % [int(sc.dynamic_power), int(sc.dynamic_toughness)]
 					sac_opts.append(sl)
 				open_choice_popup("SACRIFICE COST — CHOOSE ONE", sac_opts, func(s_idx: int):
@@ -2290,11 +2491,7 @@ func open_counter_manager(card_node: Node3D) -> void:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 20; style.content_margin_right = 20; style.content_margin_top = 16; style.content_margin_bottom = 16
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2397,11 +2594,7 @@ func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Call
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 22; style.content_margin_right = 22; style.content_margin_top = 18; style.content_margin_bottom = 18
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2458,11 +2651,7 @@ func open_face_choice_popup(_card_node: Node3D, title_text: String, options: Arr
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 22; style.content_margin_right = 22; style.content_margin_top = 18; style.content_margin_bottom = 18
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2577,11 +2766,7 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 20; style.content_margin_right = 20; style.content_margin_top = 16; style.content_margin_bottom = 16
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2630,9 +2815,32 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 			var ab_cap := ab.duplicate(true)
 			btn.pressed.connect(func():
 				var c_ref := instance_from_id(card_id) as Node3D if card_id != 0 else null
-				if c_ref and is_instance_valid(c_ref):
-					engine.add_mana_from_ability(c_ref, ab_cap, "")
 				popup.queue_free()
+				if c_ref and is_instance_valid(c_ref):
+					if bool(ab_cap.get("sac_cost", false)):
+						var sac_cands := get_legal_sacrifice_candidates(c_ref, str(ab_cap.get("cost_raw", "sacrifice")).to_lower())
+						if sac_cands.is_empty():
+							show_toast("No legal permanent to sacrifice!")
+							return
+						var paid_mana_ab := ab_cap.duplicate(true)
+						paid_mana_ab["sac_cost"] = false
+						if sac_cands.size() == 1:
+							engine._on_card_to_graveyard(sac_cands[0])
+							engine.add_mana_from_ability(c_ref, paid_mana_ab, "")
+						else:
+							var sac_opts: Array[String] = []
+							for sc in sac_cands:
+								var sl := str(sc.card_data.get("name", "Permanent"))
+								if MagicRules.is_creature(sc.card_data, 0, sc):
+									sl += " (%d/%d)" % [int(sc.dynamic_power), int(sc.dynamic_toughness)]
+								sac_opts.append(sl)
+							open_choice_popup("SACRIFICE COST — CHOOSE ONE", sac_opts, func(s_idx: int):
+								if s_idx >= 0 and s_idx < sac_cands.size() and is_instance_valid(c_ref) and is_instance_valid(sac_cands[s_idx]):
+									engine._on_card_to_graveyard(sac_cands[s_idx])
+									engine.add_mana_from_ability(c_ref, paid_mana_ab, "")
+							)
+					else:
+						engine.add_mana_from_ability(c_ref, ab_cap, "")
 			)
 			vbox.add_child(btn)
 		else:
@@ -2658,9 +2866,32 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 				var ab_cap := ab.duplicate(true)
 				btn.pressed.connect(func():
 					var c_ref := instance_from_id(card_id) as Node3D if card_id != 0 else null
-					if c_ref and is_instance_valid(c_ref):
-						engine.add_mana_from_ability(c_ref, ab_cap, c_str)
 					popup.queue_free()
+					if c_ref and is_instance_valid(c_ref):
+						if bool(ab_cap.get("sac_cost", false)):
+							var sac_cands := get_legal_sacrifice_candidates(c_ref, str(ab_cap.get("cost_raw", "sacrifice")).to_lower())
+							if sac_cands.is_empty():
+								show_toast("No legal permanent to sacrifice!")
+								return
+							var paid_mana_ab2 := ab_cap.duplicate(true)
+							paid_mana_ab2["sac_cost"] = false
+							if sac_cands.size() == 1:
+								engine._on_card_to_graveyard(sac_cands[0])
+								engine.add_mana_from_ability(c_ref, paid_mana_ab2, c_str)
+							else:
+								var sac_opts: Array[String] = []
+								for sc in sac_cands:
+									var sl := str(sc.card_data.get("name", "Permanent"))
+									if MagicRules.is_creature(sc.card_data, 0, sc):
+										sl += " (%d/%d)" % [int(sc.dynamic_power), int(sc.dynamic_toughness)]
+									sac_opts.append(sl)
+								open_choice_popup("SACRIFICE COST — CHOOSE ONE", sac_opts, func(s_idx: int):
+									if s_idx >= 0 and s_idx < sac_cands.size() and is_instance_valid(c_ref) and is_instance_valid(sac_cands[s_idx]):
+										engine._on_card_to_graveyard(sac_cands[s_idx])
+										engine.add_mana_from_ability(c_ref, paid_mana_ab2, c_str)
+								)
+						else:
+							engine.add_mana_from_ability(c_ref, ab_cap, c_str)
 				)
 				row.add_child(btn)
 
@@ -2684,11 +2915,7 @@ func open_etb_creature_type_popup(card_node: Node3D, candidate_types: Array[Stri
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(420, 360)
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 20; style.content_margin_right = 20; style.content_margin_top = 16; style.content_margin_bottom = 16
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2743,15 +2970,7 @@ func toggle_controller_help() -> void:
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(520, 0)
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND
-	style.border_color = engine.UI_BORDER
-	style.set_border_width_all(2)
-	style.corner_radius_top_left = 12; style.corner_radius_top_right = 12
-	style.corner_radius_bottom_left = 12; style.corner_radius_bottom_right = 12
-	style.content_margin_left = 24; style.content_margin_right = 24
-	style.content_margin_top = 20; style.content_margin_bottom = 20
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2811,11 +3030,7 @@ func open_x_stepper_popup(card_name: String, mana_cost: String, max_x: int, on_c
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 24; style.content_margin_right = 24; style.content_margin_top = 18; style.content_margin_bottom = 18
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2916,11 +3131,7 @@ func open_modal_choice_popup(card_name: String, choose_count: int, allow_repeat:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 22; style.content_margin_right = 22; style.content_margin_top = 18; style.content_margin_bottom = 18
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3033,7 +3244,7 @@ func toggle_match_log() -> void:
 
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(minf(680.0, vp_sz.x - 28.0), minf(500.0, vp_sz.y - 36.0))
+	panel.custom_minimum_size = Vector2(minf(780.0, vp_sz.x - 28.0), minf(540.0, vp_sz.y - 36.0))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3123,10 +3334,34 @@ func toggle_match_log() -> void:
 							last_header_idx = lines.size() - 1
 					GameEventLedger.EventType.STACK_PUSHED:
 						if cat in ["all", "spells"]:
-							lines.append("  [color=#66d4ff]▲ Cast / Trigger:[/color] %s" % str(d.get("card_name", "Ability")))
+							var ev_nm := str(d.get("card_name", "Ability"))
+							var ev_kind := str(d.get("kind", "ability" if ("[" in ev_nm and "]" in ev_nm) else "spell"))
+							var ev_pid := int(d.get("player_id", -1))
+							var who_str := ("P%d (%s) " % [ev_pid, engine.get_player_display_name(ev_pid)]) if ev_pid > 0 else ""
+							var tgt_d := str(d.get("target_desc", "")).strip_edges()
+							var tgt_str := (" [color=#f5cf6e]→ Target: %s[/color]" % tgt_d) if not tgt_d.is_empty() else ""
+							var eff_d := str(d.get("effect_text", "")).strip_edges()
+							if ev_kind == "ability":
+								lines.append("  [color=#c792ea]⚡ Ability:[/color] %s%s%s" % [who_str, ev_nm, tgt_str])
+								if not eff_d.is_empty():
+									lines.append("      [color=#9fb0c7]%s[/color]" % eff_d)
+							else:
+								lines.append("  [color=#66d4ff]▲ Cast:[/color] %s%s%s" % [who_str, ev_nm, tgt_str])
 					GameEventLedger.EventType.STACK_RESOLVED:
 						if cat in ["all", "spells"]:
-							lines.append("  [color=#7ae582]✓ Resolved:[/color] %s" % str(d.get("card_name", "Ability")))
+							var r_nm := str(d.get("card_name", "Ability"))
+							var r_kind := str(d.get("kind", "ability" if ("[" in r_nm and "]" in r_nm) else "spell"))
+							var r_pid := int(d.get("player_id", -1))
+							var r_who := ("P%d (%s) — " % [r_pid, engine.get_player_display_name(r_pid)]) if r_pid > 0 else ""
+							var r_tgt := str(d.get("target_desc", "")).strip_edges()
+							var r_tgt_s := (" [color=#f5cf6e]→ Target: %s[/color]" % r_tgt) if not r_tgt.is_empty() else ""
+							var r_eff := str(d.get("effect_text", "")).strip_edges()
+							if r_kind == "ability":
+								lines.append("  [color=#7ae582]✓ Ability Resolved:[/color] %s%s%s" % [r_who, r_nm, r_tgt_s])
+								if not r_eff.is_empty():
+									lines.append("      [color=#9fb0c7]%s[/color]" % r_eff)
+							else:
+								lines.append("  [color=#7ae582]✓ Resolved:[/color] %s%s%s" % [r_who, r_nm, r_tgt_s])
 					GameEventLedger.EventType.LIFE_CHANGED:
 						if cat in ["all", "life"]:
 							var l_pid := int(d.get("player_id", 1))
@@ -3194,11 +3429,7 @@ func open_scry_surveil_popup(is_surveil: bool, top_cards: Array) -> void:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = engine.UI_BACKGROUND; style.border_color = engine.UI_BORDER; style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10; style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 22; style.content_margin_right = 22; style.content_margin_top = 18; style.content_margin_bottom = 18
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3350,52 +3581,213 @@ func open_audio_settings_dialog() -> void:
 	vbox.add_child(done_btn)
 	apply_custom_font(ac)
 
+var _settings_closing: bool = false
+
 func toggle_settings_menu() -> void:
 	if settings_canvas and is_instance_valid(settings_canvas):
-		settings_canvas.queue_free()
+		if _settings_closing: return
+		_settings_closing = true
+		var c_ref := settings_canvas
 		settings_canvas = null
+		var bg_n := c_ref.get_node_or_null("PauseScrim") as Control
+		var root_n := c_ref.get_node_or_null("PauseRoot") as Control
+		var tw := c_ref.create_tween().set_parallel(true)
+		if bg_n:
+			tw.tween_property(bg_n, "modulate:a", 0.0, 0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		if root_n:
+			root_n.pivot_offset = root_n.size * 0.5
+			tw.tween_property(root_n, "scale", Vector2(0.90, 0.90), 0.26).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			tw.tween_property(root_n, "modulate:a", 0.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.chain().tween_callback(func():
+			_settings_closing = false
+			if is_instance_valid(c_ref): c_ref.queue_free()
+		)
 		return
+	_settings_closing = false
 
 	settings_canvas = CanvasLayer.new()
 	settings_canvas.name = "SettingsMenuUI"
 	settings_canvas.layer = 115
 	engine.add_child(settings_canvas)
 
+	var vp_sz := engine.get_viewport().get_visible_rect().size
+	var is_compact := vp_sz.x < 820.0 or vp_sz.y < 520.0
+
+	# Translucent deep-navy scrim keeping the 3D tabletop softly visible
 	var bg := ColorRect.new()
-	bg.color = Color(0, 0, 0, 0.72)
+	bg.name = "PauseScrim"
+	bg.color = Color(0.04, 0.07, 0.14, 0.90)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.modulate.a = 0.0
 	settings_canvas.add_child(bg)
-	bg.gui_input.connect(func(ev):
-		if ev is InputEventMouseButton and ev.pressed: toggle_settings_menu()
-	)
+
+	var empty_st := StyleBoxEmpty.new()
+	var focus_pill := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+
+	var gold_col := Color(0.96, 0.88, 0.62, 1.0)
+	var bronze_col := Color(0.84, 0.38, 0.12, 1.0)
+	var sage_col := Color(0.58, 0.88, 0.64, 1.0)
+	var danger_col := Color(0.92, 0.42, 0.34, 1.0)
+	var muted_gold := Color(0.76, 0.72, 0.58, 0.85)
+
+	var _make_pause_btn := func(lbl_txt: String, norm_col: Color, hov_col: Color, fsize: int, align_left: bool = true) -> Button:
+		var b := Button.new()
+		b.text = lbl_txt
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT if align_left else HORIZONTAL_ALIGNMENT_CENTER
+		b.custom_minimum_size = Vector2(240 if is_compact else 300, 34 if is_compact else 40)
+		b.add_theme_font_size_override("font_size", fsize)
+		b.add_theme_color_override("font_color", norm_col)
+		b.add_theme_color_override("font_hover_color", hov_col)
+		b.add_theme_color_override("font_focus_color", hov_col)
+		b.add_theme_color_override("font_pressed_color", hov_col)
+		b.add_theme_color_override("font_disabled_color", Color(0.50, 0.50, 0.52, 0.40))
+		b.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.52))
+		b.add_theme_constant_override("shadow_offset_x", 0)
+		b.add_theme_constant_override("shadow_offset_y", 2)
+		b.add_theme_constant_override("shadow_outline_size", 2)
+		for sk in ["normal", "hover", "pressed", "disabled"]:
+			b.add_theme_stylebox_override(sk, empty_st)
+		b.add_theme_stylebox_override("focus", focus_pill)
+		b.mouse_entered.connect(func():
+			if not b.disabled: b.grab_focus()
+		)
+		return b
 
 	var center := CenterContainer.new()
+	center.name = "PauseRoot"
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_PASS
 	settings_canvas.add_child(center)
 
-	var panel := PanelContainer.new()
-	var vp_sz := engine.get_viewport().get_visible_rect().size
-	panel.custom_minimum_size = Vector2(minf(600.0, vp_sz.x - 24.0), 0)
-	center.add_child(panel)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(vbox)
+	var main_vbox := VBoxContainer.new()
+	main_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	main_vbox.add_theme_constant_override("separation", 14 if is_compact else 24)
+	center.add_child(main_vbox)
 
 	var title := Label.new()
-	title.text = "GAME SETTINGS"
+	title.text = "PAUSED"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 18)
-	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
-	vbox.add_child(title)
-	vbox.add_child(HSeparator.new())
+	title.add_theme_font_size_override("font_size", 34 if is_compact else 52)
+	title.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	title.add_theme_constant_override("shadow_offset_x", 0)
+	title.add_theme_constant_override("shadow_offset_y", 5)
+	title.add_theme_constant_override("shadow_outline_size", 6)
+	main_vbox.add_child(title)
 
-	var jit_btn := Button.new()
+	var cols_hbox := HBoxContainer.new()
+	cols_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	cols_hbox.add_theme_constant_override("separation", 28 if is_compact else 72)
+	main_vbox.add_child(cols_hbox)
+
+	var btn_fs := 17 if is_compact else 20
+
+	# Left Column: Match & Session Actions
+	var left_col := VBoxContainer.new()
+	left_col.add_theme_constant_override("separation", 6 if is_compact else 10)
+	cols_hbox.add_child(left_col)
+
+	var hdr_match := Label.new()
+	hdr_match.text = "MATCH"
+	hdr_match.add_theme_font_size_override("font_size", 12)
+	hdr_match.add_theme_color_override("font_color", muted_gold)
+	left_col.add_child(hdr_match)
+
+	var resume_btn: Button = _make_pause_btn.call("Resume Game", sage_col, bronze_col, btn_fs)
+	resume_btn.pressed.connect(func(): toggle_settings_menu())
+	left_col.add_child(resume_btn)
+
+	var save_btn: Button = _make_pause_btn.call("Save Game", gold_col, bronze_col, btn_fs)
+	save_btn.pressed.connect(func():
+		if engine.has_method("save_game_to_disk") and engine.save_game_to_disk():
+			save_btn.text = "Game Saved ✓"
+	)
+	left_col.add_child(save_btn)
+
+	var load_g_btn: Button = _make_pause_btn.call("Load Saved Game", gold_col, bronze_col, btn_fs)
+	load_g_btn.disabled = not FileAccess.file_exists("user://savegame.json")
+	load_g_btn.pressed.connect(func():
+		toggle_settings_menu()
+		if engine.has_method("load_game_from_disk"): engine.load_game_from_disk()
+	)
+	left_col.add_child(load_g_btn)
+
+	var undo_btn: Button = _make_pause_btn.call("Undo Last Action", gold_col, bronze_col, btn_fs)
+	undo_btn.disabled = engine.is_network_multiplayer() or engine.undo_stack.is_empty()
+	undo_btn.pressed.connect(func():
+		toggle_settings_menu()
+		if engine.has_method("undo_last_action"): engine.undo_last_action()
+	)
+	left_col.add_child(undo_btn)
+
+	var log_btn: Button = _make_pause_btn.call("Match Event Log", gold_col, bronze_col, btn_fs)
+	log_btn.pressed.connect(func():
+		toggle_settings_menu()
+		toggle_match_log()
+	)
+	left_col.add_child(log_btn)
+
+	if engine.is_network_multiplayer():
+		var resync_btn: Button = _make_pause_btn.call("Resync Table State", gold_col, bronze_col, btn_fs)
+		resync_btn.pressed.connect(func():
+			toggle_settings_menu()
+			if engine.network_manager != null and engine.network_manager.is_hosting:
+				engine.sync_network_state(true)
+			else:
+				engine.network_manager.dispatch_game_action("REQUEST_RESYNC", {})
+			show_toast("Table state resynced", Color(0.55, 0.90, 1.0, 1.0))
+		)
+		left_col.add_child(resync_btn)
+
+	var reset_btn: Button = _make_pause_btn.call("Return to Main Menu", gold_col, bronze_col, btn_fs)
+	reset_btn.pressed.connect(func():
+		toggle_settings_menu()
+		engine.reset_game_and_reselect_decks()
+	)
+	left_col.add_child(reset_btn)
+
+	var quit_btn: Button = _make_pause_btn.call("Quit Game", danger_col, bronze_col, btn_fs)
+	quit_btn.pressed.connect(func():
+		if is_instance_valid(engine) and engine.get_tree():
+			engine.get_tree().quit()
+	)
+	left_col.add_child(quit_btn)
+
+	# Right Column: Settings & Controls
+	var right_col := VBoxContainer.new()
+	right_col.add_theme_constant_override("separation", 6 if is_compact else 10)
+	cols_hbox.add_child(right_col)
+
+	var hdr_set := Label.new()
+	hdr_set.text = "SETTINGS"
+	hdr_set.add_theme_font_size_override("font_size", 12)
+	hdr_set.add_theme_color_override("font_color", muted_gold)
+	right_col.add_child(hdr_set)
+
+	var audio_btn: Button = _make_pause_btn.call("Audio & Volume...", gold_col, bronze_col, btn_fs)
+	audio_btn.pressed.connect(func(): open_audio_settings_dialog())
+	right_col.add_child(audio_btn)
+
+	var _sf_label := func() -> String:
+		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "classic_felt"
+		return "Table Surface: " + t_id.replace("_", " ").capitalize()
+	var surface_btn: Button = _make_pause_btn.call(_sf_label.call(), gold_col, bronze_col, btn_fs)
+	surface_btn.pressed.connect(func():
+		var themes: Array = Array(engine.TABLE_SURFACES)
+		var cur_idx: int = themes.find(str(engine.current_playmat_theme))
+		var next_t: String = themes[(cur_idx + 1) % themes.size()]
+		engine.apply_playmat_theme(next_t)
+		surface_btn.text = _sf_label.call()
+	)
+	right_col.add_child(surface_btn)
+
 	var _jit_lbl := func() -> String:
 		var on_v: bool = bool(engine.organic_card_jitter) if "organic_card_jitter" in engine else true
-		return "Natural Card Placement: ON" if on_v else "Natural Card Placement: OFF"
-	jit_btn.text = _jit_lbl.call()
-	jit_btn.custom_minimum_size = Vector2(0, 38)
+		return "Natural Placement: ON" if on_v else "Natural Placement: OFF"
+	var jit_btn: Button = _make_pause_btn.call(_jit_lbl.call(), gold_col, bronze_col, btn_fs)
 	jit_btn.pressed.connect(func():
 		if "organic_card_jitter" in engine:
 			engine.organic_card_jitter = not engine.organic_card_jitter
@@ -3406,161 +3798,38 @@ func toggle_settings_menu() -> void:
 					engine.zone_manager.reposition_all_piles()
 			jit_btn.text = _jit_lbl.call()
 	)
-	jit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	jit_btn.custom_minimum_size = Vector2(0, 38)
+	right_col.add_child(jit_btn)
 
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 12)
-	grid.add_theme_constant_override("v_separation", 10)
-	vbox.add_child(grid)
-	grid.add_child(jit_btn)
-
-	var audio_btn := Button.new()
-	audio_btn.text = "🔊 Audio & Volume..."
-	audio_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	audio_btn.custom_minimum_size = Vector2(0, 38)
-	audio_btn.pressed.connect(func(): open_audio_settings_dialog())
-	grid.add_child(audio_btn)
-
-	var surface_btn := Button.new()
-	var _sf_label := func() -> String:
-		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "classic_felt"
-		return "Surface: " + t_id.replace("_", " ").capitalize()
-	surface_btn.text = _sf_label.call()
-	surface_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	surface_btn.custom_minimum_size = Vector2(0, 38)
-	surface_btn.pressed.connect(func():
-		var themes: Array = Array(engine.TABLE_SURFACES)
-		var cur_idx: int = themes.find(str(engine.current_playmat_theme))
-		var next_t: String = themes[(cur_idx + 1) % themes.size()]
-		engine.apply_playmat_theme(next_t)
-		surface_btn.text = _sf_label.call()
-	)
-	grid.add_child(surface_btn)
-
-	if engine.is_network_multiplayer():
-		var resync_btn := Button.new()
-		resync_btn.text = "Resync Board (MP)"
-		resync_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		resync_btn.custom_minimum_size = Vector2(0, 38)
-		resync_btn.pressed.connect(func():
-			toggle_settings_menu()
-			if (engine.network_manager != null and engine.network_manager.is_hosting):
-				engine.sync_network_state()
-			else:
-				engine.network_manager.dispatch_game_action("REQUEST_RESYNC", {})
-			show_toast("Board resync requested", Color(0.55, 0.85, 1.0, 1.0))
-		)
-		grid.add_child(resync_btn)
-
-
-	var touch_btn := Button.new()
-	touch_btn.text = "Touch Action Bar: ON" if touch_controls_enabled else "Touch Action Bar: OFF"
-	touch_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	touch_btn.custom_minimum_size = Vector2(0, 42)
-	touch_btn.pressed.connect(func():
-		touch_controls_enabled = not touch_controls_enabled
-		touch_btn.text = "Touch Action Bar: ON" if touch_controls_enabled else "Touch Action Bar: OFF"
-		setup_touch_action_bar()
-	)
-	grid.add_child(touch_btn)
-
-	var undo_btn := Button.new()
-	undo_btn.text = "↩ Undo Last Action"
-	undo_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	undo_btn.custom_minimum_size = Vector2(0, 40)
-	undo_btn.disabled = engine.is_network_multiplayer() or engine.undo_stack.is_empty()
-	undo_btn.pressed.connect(func():
-		toggle_settings_menu()
-		if engine.has_method("undo_last_action"): engine.undo_last_action()
-	)
-	grid.add_child(undo_btn)
-
-	var save_btn := Button.new()
-	save_btn.text = "💾 Save Game"
-	save_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	save_btn.custom_minimum_size = Vector2(0, 40)
-	save_btn.pressed.connect(func():
-		if engine.has_method("save_game_to_disk") and engine.save_game_to_disk():
-			save_btn.text = "💾 Saved!"
-	)
-	grid.add_child(save_btn)
-
-	var load_g_btn := Button.new()
-	load_g_btn.text = "📂 Load Saved Game"
-	load_g_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	load_g_btn.custom_minimum_size = Vector2(0, 40)
-	load_g_btn.disabled = not FileAccess.file_exists("user://savegame.json")
-	load_g_btn.pressed.connect(func():
-		toggle_settings_menu()
-		if engine.has_method("load_game_from_disk"): engine.load_game_from_disk()
-	)
-	grid.add_child(load_g_btn)
-
-	var spd_btn := Button.new()
 	var _spd_label := func() -> String:
-		if engine.controller_cursor_speed < 750.0: return "Controller Cursor Speed: Slow"
-		elif engine.controller_cursor_speed > 1150.0: return "Controller Cursor Speed: Fast"
-		return "Controller Cursor Speed: Normal"
-	spd_btn.text = _spd_label.call()
-	spd_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	spd_btn.custom_minimum_size = Vector2(0, 38)
+		if engine.controller_cursor_speed < 750.0: return "Controller Cursor: Slow"
+		elif engine.controller_cursor_speed > 1150.0: return "Controller Cursor: Fast"
+		return "Controller Cursor: Normal"
+	var spd_btn: Button = _make_pause_btn.call(_spd_label.call(), gold_col, bronze_col, btn_fs)
 	spd_btn.pressed.connect(func():
 		if engine.controller_cursor_speed < 750.0: engine.controller_cursor_speed = 950.0
 		elif engine.controller_cursor_speed < 1150.0: engine.controller_cursor_speed = 1350.0
 		else: engine.controller_cursor_speed = 650.0
 		spd_btn.text = _spd_label.call()
 	)
-	grid.add_child(spd_btn)
+	right_col.add_child(spd_btn)
 
-	var log_btn := Button.new()
-	log_btn.text = "Match Event Log"
-	log_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	log_btn.custom_minimum_size = Vector2(0, 38)
-	log_btn.pressed.connect(func():
-		toggle_settings_menu()
-		toggle_match_log()
-	)
-	grid.add_child(log_btn)
-
-	var ctrl_btn := Button.new()
-	ctrl_btn.text = "Xbox Controller Guide"
-	ctrl_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ctrl_btn.custom_minimum_size = Vector2(0, 38)
+	var ctrl_btn: Button = _make_pause_btn.call("Xbox Controller Guide", gold_col, bronze_col, btn_fs)
 	ctrl_btn.pressed.connect(func():
 		toggle_settings_menu()
 		toggle_controller_help()
 	)
-	grid.add_child(ctrl_btn)
-
-	var reset_btn := Button.new()
-	reset_btn.text = "New Game / Reselect Decks"
-	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	reset_btn.custom_minimum_size = Vector2(0, 38)
-	reset_btn.pressed.connect(func():
-		toggle_settings_menu()
-		engine.reset_game_and_reselect_decks()
-	)
-	grid.add_child(reset_btn)
-
-	var quit_btn := Button.new()
-	quit_btn.text = "Quit Game"
-	quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	quit_btn.custom_minimum_size = Vector2(0, 38)
-	quit_btn.pressed.connect(func():
-		if is_instance_valid(engine) and engine.get_tree():
-			engine.get_tree().quit()
-	)
-	grid.add_child(quit_btn)
-
-	var close_btn := Button.new()
-	close_btn.text = "Close"
-	close_btn.custom_minimum_size = Vector2(0, 36)
-	close_btn.pressed.connect(func(): toggle_settings_menu())
-	vbox.add_child(close_btn)
+	right_col.add_child(ctrl_btn)
 
 	apply_custom_font(settings_canvas)
+	resume_btn.call_deferred("grab_focus")
+
+	center.modulate.a = 0.0
+	center.scale = Vector2(0.92, 0.92)
+	center.call_deferred("set_pivot_offset", vp_sz * 0.5)
+	var p_tw := settings_canvas.create_tween().set_parallel(true)
+	p_tw.tween_property(bg, "modulate:a", 1.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	p_tw.tween_property(center, "scale", Vector2.ONE, 0.34).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	p_tw.tween_property(center, "modulate:a", 1.0, 0.30).set_delay(0.04).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 func show_game_over_banner(winner_pid: int) -> void:
 	var existing := engine.get_node_or_null("GameOverUI")
@@ -3850,16 +4119,8 @@ func show_turn_banner(pid: int, turn_num: int) -> void:
 
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var style := StyleBoxFlat.new()
 	var is_local: bool = (pid == engine.local_player_id)
-	style.bg_color = Color(0.08, 0.11, 0.14, 0.92)
-	style.border_color = Color(0.40, 0.92, 0.50, 0.95) if is_local else Color(0.95, 0.78, 0.32, 0.95)
-	style.set_border_width_all(2)
-	style.corner_radius_top_left = 10; style.corner_radius_top_right = 10
-	style.corner_radius_bottom_left = 10; style.corner_radius_bottom_right = 10
-	style.content_margin_left = 26; style.content_margin_right = 26
-	style.content_margin_top = 8; style.content_margin_bottom = 8
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(30, 30, 10, 10))
 	center.add_child(panel)
 
 	var lbl := Label.new()
@@ -3884,161 +4145,233 @@ func show_turn_banner(pid: int, turn_num: int) -> void:
 	)
 
 
-func open_multiplayer_lobby() -> void:
+var _mp_on_close_cb: Callable = Callable()
+var _mp_closing: bool = false
+
+func open_multiplayer_lobby(on_close_cb: Callable = Callable()) -> void:
 	if lobby_canvas and is_instance_valid(lobby_canvas):
-		lobby_canvas.queue_free()
+		if _mp_closing: return
+		_mp_closing = true
+		var c_ref := lobby_canvas
 		lobby_canvas = null
+		if _mp_on_close_cb.is_valid():
+			var cb := _mp_on_close_cb
+			_mp_on_close_cb = Callable()
+			cb.call()
+		var rm := c_ref.get_node_or_null("MPRootMargin") as Control
+		var bg_n := c_ref.get_node_or_null("MPBg") as Control
+		var fg_n := c_ref.get_node_or_null("MPFog") as Control
+		var tw := c_ref.create_tween().set_parallel(true)
+		if rm:
+			rm.pivot_offset = rm.size * 0.5
+			tw.tween_property(rm, "scale", Vector2(0.84, 0.84), 0.52).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			tw.tween_property(rm, "modulate:a", 0.0, 0.44).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		if bg_n:
+			tw.tween_property(bg_n, "modulate:a", 0.0, 0.48).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		if fg_n:
+			tw.tween_property(fg_n, "modulate:a", 0.0, 0.44).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.chain().tween_callback(func():
+			_mp_closing = false
+			if is_instance_valid(c_ref): c_ref.queue_free()
+		)
 		return
+	_mp_closing = false
+	_mp_on_close_cb = on_close_cb
 
 	lobby_canvas = CanvasLayer.new()
 	lobby_canvas.name = "MultiplayerLobbyUI"
 	lobby_canvas.layer = 125
 	engine.add_child(lobby_canvas)
 
-	var bg := ColorRect.new()
-	bg.color = Color(0.02, 0.03, 0.06, 0.80)
+	# Full-screen AAA radial navy-to-royal-blue backdrop
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([Color(0.145, 0.30, 0.58, 1.0), Color(0.085, 0.145, 0.27, 1.0), Color(0.055, 0.085, 0.155, 1.0)])
+	grad.offsets = PackedFloat32Array([0.0, 0.52, 1.0])
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.gradient = grad
+	grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	grad_tex.fill_from = Vector2(0.5, 0.54)
+	grad_tex.fill_to = Vector2(0.5, 1.25)
+	grad_tex.width = 512
+	grad_tex.height = 512
+
+	var bg := TextureRect.new()
+	bg.name = "MPBg"
+	bg.texture = grad_tex
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bg.modulate.a = 0.0
 	lobby_canvas.add_child(bg)
+
+	var mp_fog := ColorRect.new()
+	mp_fog.name = "MPFog"
+	mp_fog.set_anchors_preset(Control.PRESET_FULL_RECT)
+	mp_fog.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var mp_fog_shader := Shader.new()
+	mp_fog_shader.code = """shader_type canvas_item;
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+	           mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * vnoise(p);
+		p = p * 2.02 + vec2(17.1, 31.7);
+		a *= 0.5;
+	}
+	return v;
+}
+void fragment() {
+	vec2 uv = UV * vec2(2.6, 1.6);
+	float t = TIME * 0.038;
+	float n1 = fbm(uv + vec2(t, t * 0.42));
+	float n2 = fbm(uv * 1.55 - vec2(t * 0.65, -t * 0.35));
+	float fog = smoothstep(0.24, 0.78, n1 * 0.58 + n2 * 0.42);
+	float radial = 1.0 - smoothstep(0.12, 0.98, length(UV - vec2(0.5, 0.52)));
+	vec3 mist_col = mix(vec3(0.24, 0.46, 0.86), vec3(0.56, 0.76, 1.0), n2);
+	COLOR = vec4(mist_col, fog * (0.20 + 0.22 * radial));
+}"""
+	var mp_fog_mat := ShaderMaterial.new()
+	mp_fog_mat.shader = mp_fog_shader
+	mp_fog.material = mp_fog_mat
+	mp_fog.modulate.a = 0.0
+	lobby_canvas.add_child(mp_fog)
 
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var is_compact := vp_sz.x < 820.0 or vp_sz.y < 520.0
 
-	var pill_btn := StyleBoxFlat.new()
-	pill_btn.bg_color = Color(0.13, 0.17, 0.26, 0.96); pill_btn.border_color = Color(0.45, 0.58, 0.78, 0.85); pill_btn.set_border_width_all(1)
-	pill_btn.set_corner_radius_all(12); pill_btn.content_margin_left = 12; pill_btn.content_margin_right = 12
-	var hover_btn := pill_btn.duplicate() as StyleBoxFlat
-	hover_btn.bg_color = Color(0.20, 0.26, 0.38, 1.0); hover_btn.border_color = Color(0.95, 0.80, 0.42, 1.0)
-	var del_style := pill_btn.duplicate() as StyleBoxFlat
-	del_style.bg_color = Color(0.38, 0.13, 0.14, 0.96); del_style.border_color = Color(0.88, 0.35, 0.35, 0.95)
-	var start_style := pill_btn.duplicate() as StyleBoxFlat
-	start_style.bg_color = Color(0.14, 0.38, 0.22, 0.98); start_style.border_color = Color(0.42, 0.85, 0.52, 1.0); start_style.set_border_width_all(2)
-	var showcase_style := StyleBoxFlat.new()
-	showcase_style.bg_color = Color(0.05, 0.07, 0.12, 0.94); showcase_style.border_color = Color(0.86, 0.72, 0.34, 0.92)
-	showcase_style.set_border_width_all(2); showcase_style.set_corner_radius_all(10); showcase_style.set_content_margin_all(8)
-	var showcase_hover := showcase_style.duplicate() as StyleBoxFlat
-	showcase_hover.border_color = Color(0.98, 0.85, 0.45, 1.0)
+	var mp_empty_style := StyleBoxEmpty.new()
+	var mp_focus_pill := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+	var mp_glass_style := _make_bezier_stylebox(14, 14, 6, 6)
+	var mp_glass_hover := _make_bezier_stylebox(14, 14, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
 
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	lobby_canvas.add_child(center)
+	var mp_gold_col := Color(0.96, 0.88, 0.62, 1.0)
+	var mp_bronze_col := Color(0.84, 0.38, 0.12, 1.0)
+	var mp_green_col := Color(0.38, 0.78, 0.42, 1.0)
+	var mp_sage_col := Color(0.58, 0.86, 0.62, 1.0)
+	var mp_del_col := Color(0.90, 0.36, 0.24, 1.0)
 
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(minf(840.0, vp_sz.x - 16.0), minf(600.0, vp_sz.y - 16.0))
-	var p_style := StyleBoxFlat.new()
-	p_style.bg_color = Color(0.06, 0.07, 0.11, 0.96); p_style.border_color = Color(0.90, 0.75, 0.38, 0.92); p_style.set_border_width_all(2)
-	p_style.set_corner_radius_all(18)
-	p_style.content_margin_left = 14 if is_compact else 24; p_style.content_margin_right = 14 if is_compact else 24
-	p_style.content_margin_top = 12 if is_compact else 18; p_style.content_margin_bottom = 12 if is_compact else 18
-	panel.add_theme_stylebox_override("panel", p_style)
-	center.add_child(panel)
+	var _style_mp_btn := func(b: Button, norm_col: Color, hov_col: Color, fsize: int):
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_font_size_override("font_size", fsize)
+		b.add_theme_color_override("font_color", norm_col)
+		b.add_theme_color_override("font_hover_color", hov_col)
+		b.add_theme_color_override("font_focus_color", hov_col)
+		b.add_theme_color_override("font_pressed_color", hov_col)
+		b.add_theme_color_override("font_disabled_color", Color(0.45, 0.48, 0.54, 0.45))
+		b.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+		b.add_theme_constant_override("shadow_offset_x", 0)
+		b.add_theme_constant_override("shadow_offset_y", 2)
+		b.add_theme_constant_override("shadow_outline_size", 2)
+		for sk in ["normal", "hover", "pressed", "disabled"]:
+			b.add_theme_stylebox_override(sk, mp_empty_style)
+		b.add_theme_stylebox_override("focus", mp_focus_pill)
+
+	var root_margin := MarginContainer.new()
+	root_margin.name = "MPRootMargin"
+	root_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root_margin.add_theme_constant_override("margin_left", 18 if is_compact else 44)
+	root_margin.add_theme_constant_override("margin_right", 18 if is_compact else 44)
+	root_margin.add_theme_constant_override("margin_top", 12 if is_compact else 22)
+	root_margin.add_theme_constant_override("margin_bottom", 12 if is_compact else 22)
+	lobby_canvas.add_child(root_margin)
 
 	var outer_vbox := VBoxContainer.new()
-	outer_vbox.add_theme_constant_override("separation", 10)
-	panel.add_child(outer_vbox)
+	outer_vbox.add_theme_constant_override("separation", 8 if is_compact else 12)
+	root_margin.add_child(outer_vbox)
 
-	# Header matching Single Player Setup
+	var nm: NetworkManager = engine.network_manager
+
+	# Header Row: <- Main Menu | MULTIPLAYER | Status
 	var hdr_hbox := HBoxContainer.new()
 	hdr_hbox.add_theme_constant_override("separation", 10)
 	outer_vbox.add_child(hdr_hbox)
 
 	var back_btn := Button.new()
 	back_btn.text = "← Main Menu"
-	back_btn.custom_minimum_size = Vector2(124, 38)
-	back_btn.add_theme_stylebox_override("normal", pill_btn)
-	back_btn.add_theme_stylebox_override("hover", hover_btn)
+	back_btn.custom_minimum_size = Vector2(150, 40)
+	_style_mp_btn.call(back_btn, mp_gold_col, mp_bronze_col, 17 if is_compact else 20)
 	back_btn.pressed.connect(func(): open_multiplayer_lobby())
 	hdr_hbox.add_child(back_btn)
 
 	var title := Label.new()
-	title.text = "MULTIPLAYER SETUP"
+	title.text = "MULTIPLAYER"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50, 1.0))
+	title.add_theme_font_size_override("font_size", 30 if is_compact else 44)
+	title.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	title.add_theme_constant_override("shadow_offset_x", 0)
+	title.add_theme_constant_override("shadow_offset_y", 4)
+	title.add_theme_constant_override("shadow_outline_size", 5)
 	hdr_hbox.add_child(title)
 
-	var hdr_sp := Control.new()
-	hdr_sp.custom_minimum_size = Vector2(124, 38)
-	hdr_hbox.add_child(hdr_sp)
-
-	outer_vbox.add_child(HSeparator.new())
-
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	outer_vbox.add_child(scroll)
-
-	var vbox := VBoxContainer.new()
-	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_theme_constant_override("separation", 10)
-	scroll.add_child(vbox)
-
-	var nm: NetworkManager = engine.network_manager
 	var status_lbl := Label.new()
-	status_lbl.text = "Status: %s" % ("Host / Connected" if (nm and nm.is_network_active()) else "Offline (Host or Join a Room)")
-	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status_lbl.text = "Host / Connected" if (nm and nm.is_network_active()) else "Offline"
+	status_lbl.custom_minimum_size = Vector2(150, 40)
+	status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	status_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	status_lbl.add_theme_font_size_override("font_size", 13)
-	status_lbl.add_theme_color_override("font_color", Color(0.65, 0.9, 1.0, 1.0))
-	vbox.add_child(status_lbl)
+	status_lbl.add_theme_color_override("font_color", Color(0.55, 0.90, 1.0, 0.95))
+	hdr_hbox.add_child(status_lbl)
 
-	var seats_lbl := Label.new()
-	seats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	seats_lbl.add_theme_font_size_override("font_size", 12)
-	vbox.add_child(seats_lbl)
-
-	var refresh_seats := func():
-		if not is_instance_valid(seats_lbl) or not nm: return
-		var parts: Array[String] = []
-		for s in [1, 2, 3, 4]:
-			var d_ready: String = (" — Deck: " + str(nm.seat_decks[s].get("deckName", "Ready"))) if nm.seat_decks.has(s) else " — (Selecting Deck...)"
-			if nm.seat_to_peer.has(s):
-				parts.append("Seat %d: %s%s" % [s, str(nm.seat_names.get(s, "Human")), d_ready])
-			else:
-				parts.append("Seat %d: AI Bot (Random Deck)" % s)
-		seats_lbl.text = "\n".join(parts)
-	refresh_seats.call()
-
-	if nm:
-		var status_cb := func(txt: String, _ok: bool):
-			if is_instance_valid(status_lbl): status_lbl.text = "Status: " + txt
-		nm.lobby_updated.connect(refresh_seats)
-		nm.connection_status_changed.connect(status_cb)
-		lobby_canvas.tree_exited.connect(func():
-			if is_instance_valid(nm):
-				if nm.lobby_updated.is_connected(refresh_seats): nm.lobby_updated.disconnect(refresh_seats)
-				if nm.connection_status_changed.is_connected(status_cb): nm.connection_status_changed.disconnect(status_cb)
-		)
+	# Room & Identity Strip (One crisp line)
+	var room_center := CenterContainer.new()
+	outer_vbox.add_child(room_center)
 
 	var room_row := HBoxContainer.new()
-	room_row.add_theme_constant_override("separation", 6)
-	vbox.add_child(room_row)
+	room_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	room_row.add_theme_constant_override("separation", 8 if is_compact else 12)
+	room_center.add_child(room_row)
+
+	var name_in := LineEdit.new()
+	name_in.text = nm.local_display_name if nm else ""
+	name_in.placeholder_text = "Your Name"
+	name_in.max_length = 20
+	name_in.custom_minimum_size = Vector2(120 if is_compact else 170, 38)
+	name_in.add_theme_stylebox_override("normal", mp_glass_style)
+	name_in.add_theme_stylebox_override("focus", mp_glass_hover)
+	name_in.text_changed.connect(func(new_n: String):
+		if nm: nm.set_local_display_name(new_n)
+	)
+	room_row.add_child(name_in)
 
 	var host_room_btn := Button.new()
 	host_room_btn.text = "Host Room"
 	host_room_btn.custom_minimum_size = Vector2(108, 38)
-	host_room_btn.add_theme_stylebox_override("normal", start_style)
-	host_room_btn.add_theme_stylebox_override("hover", hover_btn)
+	_style_mp_btn.call(host_room_btn, mp_green_col, mp_gold_col, 16 if is_compact else 18)
 	room_row.add_child(host_room_btn)
 
 	var copy_code_btn := Button.new()
 	copy_code_btn.text = ("Copy: " + nm.current_room_code) if (nm and not nm.current_room_code.is_empty()) else "Copy Code"
-	copy_code_btn.custom_minimum_size = Vector2(106, 38)
-	copy_code_btn.add_theme_stylebox_override("normal", pill_btn)
-	copy_code_btn.add_theme_stylebox_override("hover", hover_btn)
+	copy_code_btn.custom_minimum_size = Vector2(114, 38)
+	_style_mp_btn.call(copy_code_btn, mp_gold_col, mp_bronze_col, 15 if is_compact else 17)
 	room_row.add_child(copy_code_btn)
 
 	var code_in := LineEdit.new()
 	code_in.placeholder_text = "Room Code"
 	code_in.max_length = 12
-	code_in.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	code_in.custom_minimum_size = Vector2(90, 38)
+	code_in.custom_minimum_size = Vector2(110 if is_compact else 140, 38)
+	code_in.add_theme_stylebox_override("normal", mp_glass_style)
+	code_in.add_theme_stylebox_override("focus", mp_glass_hover)
 	room_row.add_child(code_in)
 
 	var join_room_btn := Button.new()
 	join_room_btn.text = "Join Room"
-	join_room_btn.custom_minimum_size = Vector2(102, 38)
-	join_room_btn.add_theme_stylebox_override("normal", pill_btn)
-	join_room_btn.add_theme_stylebox_override("hover", hover_btn)
+	join_room_btn.custom_minimum_size = Vector2(104, 38)
+	_style_mp_btn.call(join_room_btn, mp_gold_col, mp_bronze_col, 16 if is_compact else 18)
 	room_row.add_child(join_room_btn)
 
 	host_room_btn.pressed.connect(func():
@@ -4058,23 +4391,109 @@ func open_multiplayer_lobby() -> void:
 		if nm: nm.join_room(code_in.text)
 	)
 
-	vbox.add_child(HSeparator.new())
+	# Centered Deck Selector Bar
+	var deck_center := CenterContainer.new()
+	outer_vbox.add_child(deck_center)
 
-	# Deck Row matching Single Player Setup
 	var deck_row := HBoxContainer.new()
-	deck_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(deck_row)
-	var d_prev := Button.new(); d_prev.text = "◀"; d_prev.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_prev)
+	deck_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	deck_row.add_theme_constant_override("separation", 10)
+	deck_center.add_child(deck_row)
+
+	var d_bal_sp := Control.new(); d_bal_sp.custom_minimum_size = Vector2(90, 42); deck_row.add_child(d_bal_sp)
+	var d_prev := Button.new(); d_prev.text = "◀"; d_prev.custom_minimum_size = Vector2(42, 42); _style_mp_btn.call(d_prev, mp_gold_col, mp_bronze_col, 17); deck_row.add_child(d_prev)
+
 	var my_deck_opt := ScrollableSelectButton.new(self, "CHOOSE YOUR DECK")
-	my_deck_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	my_deck_opt.custom_minimum_size = Vector2(0, 40)
-	my_deck_opt.clip_text = true
+	my_deck_opt.custom_minimum_size = Vector2(240 if is_compact else 410, 44)
+	my_deck_opt.clip_text = false
+	my_deck_opt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	my_deck_opt.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	my_deck_opt.add_theme_font_size_override("font_size", 14 if is_compact else 17)
+	my_deck_opt.add_theme_color_override("font_color", Color(0.98, 0.96, 0.90, 1.0))
+	my_deck_opt.add_theme_stylebox_override("normal", mp_glass_style)
+	my_deck_opt.add_theme_stylebox_override("hover", mp_glass_hover)
+	my_deck_opt.add_theme_stylebox_override("focus", mp_glass_hover)
 	var cached_decks: Dictionary = engine.deck_loader._load_deck_cache() if engine.deck_loader else {}
 	for dk in cached_decks.keys():
 		my_deck_opt.add_item(str(cached_decks[dk].get("deckName", str(dk))))
 		my_deck_opt.set_item_metadata(my_deck_opt.get_item_count() - 1, dk)
 	deck_row.add_child(my_deck_opt)
-	var d_next := Button.new(); d_next.text = "▶"; d_next.custom_minimum_size = Vector2(38, 40); deck_row.add_child(d_next)
+
+	var d_next := Button.new(); d_next.text = "▶"; d_next.custom_minimum_size = Vector2(42, 42); _style_mp_btn.call(d_next, mp_gold_col, mp_bronze_col, 17); deck_row.add_child(d_next)
+	var d_rand := Button.new(); d_rand.text = "Random"; d_rand.custom_minimum_size = Vector2(90, 42); _style_mp_btn.call(d_rand, mp_sage_col, mp_gold_col, 17); deck_row.add_child(d_rand)
+
+	# Main 2-Column Body: Commander Preview (Left) | Sleeve & Playmat + Seats (Right)
+	var mp_body_hbox := HBoxContainer.new()
+	mp_body_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mp_body_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	mp_body_hbox.add_theme_constant_override("separation", 18 if is_compact else 46)
+	outer_vbox.add_child(mp_body_hbox)
+
+	var cmd_wrap := CenterContainer.new()
+	cmd_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mp_body_hbox.add_child(cmd_wrap)
+
+	var cmd_frame := PanelContainer.new()
+	var cmd_fs := StyleBoxFlat.new()
+	cmd_fs.bg_color = Color(0.04, 0.05, 0.08, 1.0)
+	cmd_fs.set_corner_radius_all(14)
+	cmd_fs.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	cmd_fs.shadow_size = 14
+	cmd_frame.add_theme_stylebox_override("panel", cmd_fs)
+	cmd_frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	cmd_wrap.add_child(cmd_frame)
+
+	var mp_cmd_rect := TextureRect.new()
+	mp_cmd_rect.custom_minimum_size = Vector2(165 if is_compact else 245, 230 if is_compact else 342)
+	mp_cmd_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	mp_cmd_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	mp_cmd_rect.texture = load("res://card_back.jpg") as Texture2D
+	cmd_frame.add_child(mp_cmd_rect)
+
+	var _mp_cmd_req_id := [0]
+	var _update_mp_cmd_preview := func():
+		if not is_instance_valid(my_deck_opt) or my_deck_opt.get_item_count() == 0 or my_deck_opt.selected < 0:
+			return
+		var sel_k: Variant = my_deck_opt.get_item_metadata(my_deck_opt.selected)
+		if sel_k == null or not cached_decks.has(sel_k): return
+		var deck_entry: Dictionary = cached_decks[sel_k]
+		var cmd_name := ""
+		var raw_cmd_str: String = str(deck_entry.get("commander", "")).strip_edges()
+		if not raw_cmd_str.is_empty():
+			cmd_name = raw_cmd_str.split("|")[0].strip_edges()
+		elif deck_entry.get("commanders") is Array and not (deck_entry["commanders"] as Array).is_empty():
+			cmd_name = str(deck_entry["commanders"][0]).strip_edges()
+		if cmd_name.is_empty():
+			mp_cmd_rect.texture = load("res://card_back.jpg") as Texture2D
+			return
+		_mp_cmd_req_id[0] += 1
+		var my_req_id: int = _mp_cmd_req_id[0]
+		var http_c := HTTPRequest.new()
+		lobby_canvas.add_child(http_c)
+		http_c.request_completed.connect(func(_res: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray):
+			http_c.queue_free()
+			if my_req_id != _mp_cmd_req_id[0] or not is_instance_valid(mp_cmd_rect): return
+			if code == 200:
+				var j := JSON.new()
+				if j.parse(body.get_string_from_utf8()) == OK and j.get_data() is Dictionary:
+					var cd: Dictionary = j.get_data()
+					var img_u := ""
+					if cd.has("image_uris") and cd["image_uris"] is Dictionary:
+						img_u = str(cd["image_uris"].get("normal", cd["image_uris"].get("large", "")))
+					elif cd.has("card_faces") and cd["card_faces"] is Array and not cd["card_faces"].is_empty():
+						img_u = str(cd["card_faces"][0].get("image_uris", {}).get("normal", ""))
+					if not img_u.is_empty():
+						var c_tex: Texture2D = CardManager.get_cached_image_texture(img_u)
+						if c_tex != null:
+							mp_cmd_rect.texture = c_tex
+						else:
+							CardManager.fetch_texture_deduped(img_u, func(tex: Texture2D):
+								if my_req_id == _mp_cmd_req_id[0] and is_instance_valid(mp_cmd_rect) and tex != null:
+									mp_cmd_rect.texture = tex
+							)
+		)
+		http_c.request("https://api.scryfall.com/cards/named?exact=" + cmd_name.uri_encode(), ["User-Agent: MTGBrawlSim/1.0", "Accept: */*"])
+
 	var _auto_sync_mp := func():
 		if not nm or not nm.is_network_active():
 			return
@@ -4091,25 +4510,36 @@ func open_multiplayer_lobby() -> void:
 		var cnt := my_deck_opt.get_item_count()
 		if cnt > 0:
 			my_deck_opt.select((my_deck_opt.selected - 1 + cnt) % cnt)
+			_update_mp_cmd_preview.call()
 			_auto_sync_mp.call()
 	)
 	d_next.pressed.connect(func():
 		var cnt := my_deck_opt.get_item_count()
 		if cnt > 0:
 			my_deck_opt.select((my_deck_opt.selected + 1) % cnt)
+			_update_mp_cmd_preview.call()
 			_auto_sync_mp.call()
 	)
-	my_deck_opt.item_selected.connect(func(_idx: int): _auto_sync_mp.call())
-	if nm:
-		var auto_conn_sync := func(_txt: String, is_ok: bool):
-			if is_ok: _auto_sync_mp.call()
-		nm.connection_status_changed.connect(auto_conn_sync)
-		lobby_canvas.tree_exited.connect(func():
-			if is_instance_valid(nm) and nm.connection_status_changed.is_connected(auto_conn_sync):
-				nm.connection_status_changed.disconnect(auto_conn_sync)
-		)
+	d_rand.pressed.connect(func():
+		var cnt := my_deck_opt.get_item_count()
+		if cnt > 0:
+			my_deck_opt.select(randi() % cnt)
+			_update_mp_cmd_preview.call()
+			_auto_sync_mp.call()
+	)
+	my_deck_opt.item_selected.connect(func(_idx: int):
+		_update_mp_cmd_preview.call()
+		_auto_sync_mp.call()
+	)
 
-	# Large Showcase Thumbnails for Sleeve & Playmat
+	# Right Column: Sleeve & Playmat + 2x2 Seats Grid
+	var mp_right_vbox := VBoxContainer.new()
+	mp_right_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mp_right_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mp_right_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	mp_right_vbox.add_theme_constant_override("separation", 10 if is_compact else 18)
+	mp_body_hbox.add_child(mp_right_vbox)
+
 	var _make_mp_slv_thumb := func(path: String) -> Texture2D:
 		if not path.is_empty() and FileAccess.file_exists(path):
 			var img := Image.load_from_file(path)
@@ -4142,131 +4572,160 @@ func open_multiplayer_lobby() -> void:
 		var fb := Image.create(240, 140, false, Image.FORMAT_RGBA8); fb.fill(Color(0.11, 0.13, 0.17, 1.0))
 		return ImageTexture.create_from_image(fb)
 
+	var art_frame_style := StyleBoxFlat.new()
+	art_frame_style.bg_color = Color(0.03, 0.04, 0.06, 0.92); art_frame_style.border_color = Color(0.06, 0.07, 0.10, 0.95)
+	art_frame_style.set_border_width_all(3); art_frame_style.set_corner_radius_all(6)
+	var art_frame_hover := art_frame_style.duplicate() as StyleBoxFlat
+	art_frame_hover.border_color = Color(0.96, 0.84, 0.44, 1.0)
+
 	var my_seat_init: int = nm.get_local_seat_id() if nm else 1
 	var cos_row := HBoxContainer.new()
-	cos_row.add_theme_constant_override("separation", 14)
+	cos_row.add_theme_constant_override("separation", 18 if is_compact else 38)
 	cos_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_child(cos_row)
+	mp_right_vbox.add_child(cos_row)
 
 	# Sleeve Showcase
-	var slv_panel := PanelContainer.new()
-	slv_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slv_panel.add_theme_stylebox_override("panel", showcase_style)
-	cos_row.add_child(slv_panel)
-	var slv_vbox := VBoxContainer.new(); slv_vbox.add_theme_constant_override("separation", 5); slv_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; slv_panel.add_child(slv_vbox)
-	var slv_hdr := Label.new(); slv_hdr.text = "CARD SLEEVE"; slv_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	slv_hdr.add_theme_font_size_override("font_size", 11); slv_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0)); slv_vbox.add_child(slv_hdr)
+	var slv_vbox := VBoxContainer.new(); slv_vbox.add_theme_constant_override("separation", 3); slv_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; cos_row.add_child(slv_vbox)
 	var cur_slv_mp := str(engine.player_sleeves.get(my_seat_init, engine.player_sleeves.get(1, "")))
-	var slv_cc := CenterContainer.new(); slv_vbox.add_child(slv_cc)
 	var mp_slv_btn := Button.new(); mp_slv_btn.text = ""; mp_slv_btn.icon = _make_mp_slv_thumb.call(cur_slv_mp)
 	mp_slv_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_slv_btn.expand_icon = true
-	mp_slv_btn.custom_minimum_size = Vector2(58 if is_compact else 68, 80 if is_compact else 94)
-	mp_slv_btn.add_theme_stylebox_override("normal", showcase_style); mp_slv_btn.add_theme_stylebox_override("hover", showcase_hover)
-	slv_cc.add_child(mp_slv_btn)
-	var slv_lbl := Label.new(); slv_lbl.text = cur_slv_mp.get_file() if not cur_slv_mp.is_empty() else "Default Card Back"; slv_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; slv_lbl.clip_text = true; slv_lbl.add_theme_font_size_override("font_size", 11); slv_vbox.add_child(slv_lbl)
-	var mp_slv_opt := ScrollableSelectButton.new(self, "CHOOSE CARD SLEEVE"); mp_slv_opt.custom_minimum_size = Vector2(170, 28)
-	mp_slv_opt.add_item("Preset: Default Card Back", 0); mp_slv_opt.set_item_metadata(0, "")
+	mp_slv_btn.custom_minimum_size = Vector2(82 if is_compact else 112, 114 if is_compact else 156)
+	mp_slv_btn.add_theme_stylebox_override("normal", art_frame_style); mp_slv_btn.add_theme_stylebox_override("hover", art_frame_hover); mp_slv_btn.add_theme_stylebox_override("focus", art_frame_hover)
+	slv_vbox.add_child(mp_slv_btn)
+	var slv_c_row := HBoxContainer.new(); slv_c_row.alignment = BoxContainer.ALIGNMENT_CENTER; slv_c_row.add_theme_constant_override("separation", 4); slv_vbox.add_child(slv_c_row)
+	var slv_prev := Button.new(); slv_prev.text = "◀"; slv_prev.custom_minimum_size = Vector2(34, 34); _style_mp_btn.call(slv_prev, mp_gold_col, mp_bronze_col, 13)
+	var slv_pick := Button.new(); slv_pick.text = "Sleeve"; slv_pick.custom_minimum_size = Vector2(68, 34); _style_mp_btn.call(slv_pick, mp_gold_col, mp_bronze_col, 14)
+	var slv_next := Button.new(); slv_next.text = "▶"; slv_next.custom_minimum_size = Vector2(34, 34); _style_mp_btn.call(slv_next, mp_gold_col, mp_bronze_col, 13)
+	slv_c_row.add_child(slv_prev); slv_c_row.add_child(slv_pick); slv_c_row.add_child(slv_next)
 	var mp_b_slvs: Array = engine.get_builtin_cosmetics_list("sleeve") if engine.has_method("get_builtin_cosmetics_list") else []
-	for bi in range(mp_b_slvs.size()):
-		var b_i: Dictionary = mp_b_slvs[bi]
-		mp_slv_opt.add_item("Preset: " + str(b_i["name"]), bi + 1); mp_slv_opt.set_item_metadata(bi + 1, str(b_i["path"]))
-		if str(b_i["path"]) == cur_slv_mp: mp_slv_opt.selected = bi + 1
-	slv_vbox.add_child(mp_slv_opt)
-	var slv_b_row := HBoxContainer.new(); slv_b_row.alignment = BoxContainer.ALIGNMENT_CENTER; slv_b_row.add_theme_constant_override("separation", 6); slv_vbox.add_child(slv_b_row)
-	var slv_pick := Button.new(); slv_pick.text = "Choose Art"; slv_pick.custom_minimum_size = Vector2(90, 32); slv_pick.add_theme_stylebox_override("normal", pill_btn); slv_pick.add_theme_stylebox_override("hover", hover_btn); slv_b_row.add_child(slv_pick)
-	var slv_rst := Button.new(); slv_rst.text = "Reset"; slv_rst.custom_minimum_size = Vector2(58, 32); slv_rst.add_theme_stylebox_override("normal", del_style); slv_b_row.add_child(slv_rst)
+	var slv_paths: Array[String] = [""]; var slv_names: Array[String] = ["Default"]
+	for bi in mp_b_slvs: slv_paths.append(str(bi["path"])); slv_names.append(str(bi["name"]))
+	var slv_idx := [maxi(0, slv_paths.find(cur_slv_mp))]
+	var slv_lbl := Label.new(); slv_lbl.text = slv_names[slv_idx[0]] if cur_slv_mp.is_empty() or slv_paths.find(cur_slv_mp) >= 0 else cur_slv_mp.get_file()
+	slv_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; slv_lbl.add_theme_font_size_override("font_size", 11); slv_lbl.add_theme_color_override("font_color", Color(0.75, 0.80, 0.90, 0.85)); slv_vbox.add_child(slv_lbl)
+	slv_prev.pressed.connect(func():
+		slv_idx[0] = (slv_idx[0] - 1 + slv_paths.size()) % slv_paths.size()
+		var p_path := slv_paths[slv_idx[0]]; var my_s: int = nm.get_local_seat_id() if nm else 1
+		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = slv_names[slv_idx[0]]; _auto_sync_mp.call()
+	)
+	slv_next.pressed.connect(func():
+		slv_idx[0] = (slv_idx[0] + 1) % slv_paths.size()
+		var p_path := slv_paths[slv_idx[0]]; var my_s: int = nm.get_local_seat_id() if nm else 1
+		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = slv_names[slv_idx[0]]; _auto_sync_mp.call()
+	)
 	var _pick_mp_slv := func():
 		if OS.get_name() == "Android": OS.request_permissions()
 		var fd := FileDialog.new(); fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE; fd.access = FileDialog.ACCESS_FILESYSTEM; fd.use_native_dialog = true
 		fd.title = "Select Your Custom Sleeve"; fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files"); lobby_canvas.add_child(fd)
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
-			engine.set_player_sleeve(my_s, path)
-			mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file(); _auto_sync_mp.call()
-			fd.queue_free()
+			engine.set_player_sleeve(my_s, path); mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file(); _auto_sync_mp.call(); fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
 	mp_slv_btn.pressed.connect(_pick_mp_slv); slv_pick.pressed.connect(_pick_mp_slv)
-	mp_slv_opt.item_selected.connect(func(idx: int):
-		var my_s: int = nm.get_local_seat_id() if nm else 1
-		var p_path := str(mp_slv_opt.get_item_metadata(idx))
-		engine.set_player_sleeve(my_s, p_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(p_path); slv_lbl.text = mp_slv_opt.get_item_text(idx).replace("Preset: ", ""); _auto_sync_mp.call()
-	)
-	slv_rst.pressed.connect(func():
-		var my_s: int = nm.get_local_seat_id() if nm else 1
-		mp_slv_opt.selected = 0
-		engine.set_player_sleeve(my_s, ""); mp_slv_btn.icon = _make_mp_slv_thumb.call(""); slv_lbl.text = "Default Card Back"; _auto_sync_mp.call()
-	)
 
 	# Playmat Showcase
-	var mat_panel := PanelContainer.new()
-	mat_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mat_panel.add_theme_stylebox_override("panel", showcase_style)
-	cos_row.add_child(mat_panel)
-	var mat_vbox := VBoxContainer.new(); mat_vbox.add_theme_constant_override("separation", 5); mat_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; mat_panel.add_child(mat_vbox)
-	var mat_hdr := Label.new(); mat_hdr.text = "PLAYMAT ART"; mat_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mat_hdr.add_theme_font_size_override("font_size", 11); mat_hdr.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0)); mat_vbox.add_child(mat_hdr)
+	var mat_vbox := VBoxContainer.new(); mat_vbox.add_theme_constant_override("separation", 3); mat_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; cos_row.add_child(mat_vbox)
 	var cur_mat_mp := str(engine.player_playmats.get(my_seat_init, engine.player_playmats.get(1, "")))
-	var mat_cc := CenterContainer.new(); mat_vbox.add_child(mat_cc)
 	var mp_mat_btn := Button.new(); mp_mat_btn.text = ""; mp_mat_btn.icon = _make_mp_mat_thumb.call(cur_mat_mp)
 	mp_mat_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER; mp_mat_btn.expand_icon = true
-	mp_mat_btn.custom_minimum_size = Vector2(114 if is_compact else 136, 72 if is_compact else 84)
-	mp_mat_btn.add_theme_stylebox_override("normal", showcase_style); mp_mat_btn.add_theme_stylebox_override("hover", showcase_hover)
-	mat_cc.add_child(mp_mat_btn)
-	var mat_lbl := Label.new(); mat_lbl.text = cur_mat_mp.get_file() if not cur_mat_mp.is_empty() else "Default Table Mat"; mat_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; mat_lbl.clip_text = true; mat_lbl.add_theme_font_size_override("font_size", 11); mat_vbox.add_child(mat_lbl)
-	var mp_mat_opt := ScrollableSelectButton.new(self, "CHOOSE PLAYMAT"); mp_mat_opt.custom_minimum_size = Vector2(185, 28)
-	mp_mat_opt.add_item("Preset: Default Table Mat", 0); mp_mat_opt.set_item_metadata(0, "")
+	mp_mat_btn.custom_minimum_size = Vector2(130 if is_compact else 182, 84 if is_compact else 116)
+	mp_mat_btn.add_theme_stylebox_override("normal", art_frame_style); mp_mat_btn.add_theme_stylebox_override("hover", art_frame_hover); mp_mat_btn.add_theme_stylebox_override("focus", art_frame_hover)
+	mat_vbox.add_child(mp_mat_btn)
+	var mat_c_row := HBoxContainer.new(); mat_c_row.alignment = BoxContainer.ALIGNMENT_CENTER; mat_c_row.add_theme_constant_override("separation", 4); mat_vbox.add_child(mat_c_row)
+	var mat_prev := Button.new(); mat_prev.text = "◀"; mat_prev.custom_minimum_size = Vector2(34, 34); _style_mp_btn.call(mat_prev, mp_gold_col, mp_bronze_col, 13)
+	var mat_pick := Button.new(); mat_pick.text = "Playmat"; mat_pick.custom_minimum_size = Vector2(74, 34); _style_mp_btn.call(mat_pick, mp_gold_col, mp_bronze_col, 14)
+	var mat_next := Button.new(); mat_next.text = "▶"; mat_next.custom_minimum_size = Vector2(34, 34); _style_mp_btn.call(mat_next, mp_gold_col, mp_bronze_col, 13)
+	mat_c_row.add_child(mat_prev); mat_c_row.add_child(mat_pick); mat_c_row.add_child(mat_next)
 	var mp_b_mats: Array = engine.get_builtin_cosmetics_list("playmat") if engine.has_method("get_builtin_cosmetics_list") else []
-	for mi in range(mp_b_mats.size()):
-		var m_i: Dictionary = mp_b_mats[mi]
-		mp_mat_opt.add_item("Preset: " + str(m_i["name"]), mi + 1); mp_mat_opt.set_item_metadata(mi + 1, str(m_i["path"]))
-		if str(m_i["path"]) == cur_mat_mp: mp_mat_opt.selected = mi + 1
-	mat_vbox.add_child(mp_mat_opt)
-	var mat_b_row := HBoxContainer.new(); mat_b_row.alignment = BoxContainer.ALIGNMENT_CENTER; mat_b_row.add_theme_constant_override("separation", 6); mat_vbox.add_child(mat_b_row)
-	var mat_pick := Button.new(); mat_pick.text = "Choose Art"; mat_pick.custom_minimum_size = Vector2(90, 32); mat_pick.add_theme_stylebox_override("normal", pill_btn); mat_pick.add_theme_stylebox_override("hover", hover_btn); mat_b_row.add_child(mat_pick)
-	var mat_rst := Button.new(); mat_rst.text = "Reset"; mat_rst.custom_minimum_size = Vector2(58, 32); mat_rst.add_theme_stylebox_override("normal", del_style); mat_b_row.add_child(mat_rst)
+	var mat_paths: Array[String] = [""]; var mat_names: Array[String] = ["Default"]
+	for mi in mp_b_mats: mat_paths.append(str(mi["path"])); mat_names.append(str(mi["name"]))
+	var mat_idx := [maxi(0, mat_paths.find(cur_mat_mp))]
+	var mat_lbl := Label.new(); mat_lbl.text = mat_names[mat_idx[0]] if cur_mat_mp.is_empty() or mat_paths.find(cur_mat_mp) >= 0 else cur_mat_mp.get_file()
+	mat_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; mat_lbl.add_theme_font_size_override("font_size", 11); mat_lbl.add_theme_color_override("font_color", Color(0.75, 0.80, 0.90, 0.85)); mat_vbox.add_child(mat_lbl)
+	mat_prev.pressed.connect(func():
+		mat_idx[0] = (mat_idx[0] - 1 + mat_paths.size()) % mat_paths.size()
+		var p_path := mat_paths[mat_idx[0]]; var my_s: int = nm.get_local_seat_id() if nm else 1
+		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mat_names[mat_idx[0]]; _auto_sync_mp.call()
+	)
+	mat_next.pressed.connect(func():
+		mat_idx[0] = (mat_idx[0] + 1) % mat_paths.size()
+		var p_path := mat_paths[mat_idx[0]]; var my_s: int = nm.get_local_seat_id() if nm else 1
+		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mat_names[mat_idx[0]]; _auto_sync_mp.call()
+	)
 	var _pick_mp_mat := func():
 		if OS.get_name() == "Android": OS.request_permissions()
 		var fd := FileDialog.new(); fd.file_mode = FileDialog.FILE_MODE_OPEN_FILE; fd.access = FileDialog.ACCESS_FILESYSTEM; fd.use_native_dialog = true
 		fd.title = "Select Your Custom Playmat"; fd.add_filter("*.png, *.jpg, *.jpeg, *.webp", "Image Files"); lobby_canvas.add_child(fd)
 		fd.file_selected.connect(func(path: String):
 			var my_s: int = nm.get_local_seat_id() if nm else 1
-			engine.set_player_playmat(my_s, path)
-			mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file(); _auto_sync_mp.call()
-			fd.queue_free()
+			engine.set_player_playmat(my_s, path); mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file(); _auto_sync_mp.call(); fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
 	mp_mat_btn.pressed.connect(_pick_mp_mat); mat_pick.pressed.connect(_pick_mp_mat)
-	mp_mat_opt.item_selected.connect(func(idx: int):
-		var my_s: int = nm.get_local_seat_id() if nm else 1
-		var p_path := str(mp_mat_opt.get_item_metadata(idx))
-		engine.set_player_playmat(my_s, p_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(p_path); mat_lbl.text = mp_mat_opt.get_item_text(idx).replace("Preset: ", ""); _auto_sync_mp.call()
-	)
-	mat_rst.pressed.connect(func():
-		var my_s: int = nm.get_local_seat_id() if nm else 1
-		mp_mat_opt.selected = 0
-		engine.set_player_playmat(my_s, ""); mp_mat_btn.icon = _make_mp_mat_thumb.call(""); mat_lbl.text = "Default Table Mat"; _auto_sync_mp.call()
-	)
+
+	# Seats Section with hairline dividers & 2x2 Seat Grid
+	var seats_hdr_row := HBoxContainer.new(); seats_hdr_row.alignment = BoxContainer.ALIGNMENT_CENTER; seats_hdr_row.add_theme_constant_override("separation", 12); mp_right_vbox.add_child(seats_hdr_row)
+	var sl_l := ColorRect.new(); sl_l.color = Color(0.95, 0.86, 0.56, 0.35); sl_l.custom_minimum_size = Vector2(72, 1); sl_l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var sl_t := Label.new(); sl_t.text = "SEATS"; sl_t.add_theme_font_size_override("font_size", 14); sl_t.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98, 0.94))
+	var sl_r := ColorRect.new(); sl_r.color = Color(0.95, 0.86, 0.56, 0.35); sl_r.custom_minimum_size = Vector2(72, 1); sl_r.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	seats_hdr_row.add_child(sl_l); seats_hdr_row.add_child(sl_t); seats_hdr_row.add_child(sl_r)
+
+	var seats_grid := GridContainer.new()
+	seats_grid.columns = 2
+	seats_grid.add_theme_constant_override("h_separation", 14)
+	seats_grid.add_theme_constant_override("v_separation", 8)
+	mp_right_vbox.add_child(seats_grid)
+
+	var seat_cards := {}
+	for s in [1, 2, 3, 4]:
+		var sp := PanelContainer.new()
+		sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sp.add_theme_stylebox_override("panel", mp_glass_style)
+		var sl := Label.new()
+		sl.add_theme_font_size_override("font_size", 12)
+		sl.clip_text = true
+		sp.add_child(sl)
+		seats_grid.add_child(sp)
+		seat_cards[s] = sl
+
+	var refresh_seats := func():
+		if not nm: return
+		for s in [1, 2, 3, 4]:
+			if not is_instance_valid(seat_cards.get(s)): continue
+			var sl: Label = seat_cards[s]
+			if nm.seat_to_peer.has(s):
+				var d_ready: String = str(nm.seat_decks[s].get("deckName", "Ready")) if nm.seat_decks.has(s) else "Selecting..."
+				sl.text = "P%d %s · %s" % [s, str(nm.seat_names.get(s, "Human")), d_ready]
+				sl.add_theme_color_override("font_color", Color(0.62, 0.94, 0.68, 1.0) if nm.seat_decks.has(s) else mp_gold_col)
+			else:
+				sl.text = "P%d AI Bot · Random Deck" % s
+				sl.add_theme_color_override("font_color", Color(0.68, 0.74, 0.85, 0.78))
+	refresh_seats.call()
+
+	# Bottom Footer: Disconnect | START MATCH
+	var foot_center := CenterContainer.new()
+	outer_vbox.add_child(foot_center)
 
 	var foot_row := HBoxContainer.new()
-	foot_row.add_theme_constant_override("separation", 10)
-	vbox.add_child(foot_row)
+	foot_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	foot_row.add_theme_constant_override("separation", 32)
+	foot_center.add_child(foot_row)
 
 	var disc_btn := Button.new()
 	disc_btn.text = "Disconnect"
-	disc_btn.custom_minimum_size = Vector2(130, 44)
-	disc_btn.add_theme_stylebox_override("normal", del_style)
+	disc_btn.custom_minimum_size = Vector2(140, 46)
+	_style_mp_btn.call(disc_btn, mp_del_col, mp_gold_col, 18)
+	disc_btn.disabled = not (nm and nm.is_network_active())
 	disc_btn.pressed.connect(func():
 		if nm: nm.disconnect_game()
 	)
 	foot_row.add_child(disc_btn)
 
 	var start_mp_btn := Button.new()
-	start_mp_btn.text = "START MULTIPLAYER MATCH (HOST)"
-	start_mp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	start_mp_btn.custom_minimum_size = Vector2(0, 44)
-	start_mp_btn.add_theme_stylebox_override("normal", start_style)
-	start_mp_btn.add_theme_stylebox_override("hover", start_style)
+	start_mp_btn.text = "START MATCH"
+	start_mp_btn.custom_minimum_size = Vector2(220, 48)
+	_style_mp_btn.call(start_mp_btn, mp_green_col, mp_gold_col, 24 if is_compact else 30)
 	start_mp_btn.disabled = not (nm and nm.is_hosting and nm.is_network_active())
 	start_mp_btn.pressed.connect(func():
 		if not nm or not nm.is_hosting or not nm.is_network_active(): return
@@ -4281,13 +4740,35 @@ func open_multiplayer_lobby() -> void:
 		nm.host_start_network_match(1, final_decks)
 	)
 	foot_row.add_child(start_mp_btn)
+
 	if nm:
-		nm.lobby_updated.connect(func():
-			if is_instance_valid(start_mp_btn):
-				start_mp_btn.disabled = not (nm.is_hosting and nm.is_network_active())
+		var status_cb := func(txt: String, is_ok: bool):
+			if is_instance_valid(status_lbl): status_lbl.text = txt
+			if is_instance_valid(disc_btn): disc_btn.disabled = not nm.is_network_active()
+			if is_instance_valid(start_mp_btn): start_mp_btn.disabled = not (nm.is_hosting and nm.is_network_active())
+			if is_ok: _auto_sync_mp.call()
+		var lobby_cb := func():
+			refresh_seats.call()
+			if is_instance_valid(disc_btn): disc_btn.disabled = not nm.is_network_active()
+			if is_instance_valid(start_mp_btn): start_mp_btn.disabled = not (nm.is_hosting and nm.is_network_active())
+		nm.lobby_updated.connect(lobby_cb)
+		nm.connection_status_changed.connect(status_cb)
+		lobby_canvas.tree_exited.connect(func():
+			if is_instance_valid(nm):
+				if nm.lobby_updated.is_connected(lobby_cb): nm.lobby_updated.disconnect(lobby_cb)
+				if nm.connection_status_changed.is_connected(status_cb): nm.connection_status_changed.disconnect(status_cb)
 		)
 
+	_update_mp_cmd_preview.call()
 	apply_custom_font(lobby_canvas)
+	root_margin.modulate.a = 0.0
+	root_margin.scale = Vector2(0.84, 0.84)
+	root_margin.call_deferred("set_pivot_offset", vp_sz * 0.5)
+	var mp_in_tw := lobby_canvas.create_tween().set_parallel(true)
+	mp_in_tw.tween_property(bg, "modulate:a", 1.0, 0.46).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	mp_in_tw.tween_property(mp_fog, "modulate:a", 1.0, 0.52).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	mp_in_tw.tween_property(root_margin, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	mp_in_tw.tween_property(root_margin, "modulate:a", 1.0, 0.54).set_delay(0.08).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	var popup := CanvasLayer.new()
@@ -4352,7 +4833,7 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	vbox.add_child(auto_b)
 	apply_custom_font(popup)
 
-func show_toast(msg: String, col: Color = Color(1.0, 0.55, 0.35, 1.0)) -> void:
+func show_toast(msg: String, _col: Color = Color(1.0, 0.55, 0.35, 1.0)) -> void:
 	if not engine: return
 	var tc := CanvasLayer.new()
 	tc.layer = 65
@@ -4364,21 +4845,21 @@ func show_toast(msg: String, col: Color = Color(1.0, 0.55, 0.35, 1.0)) -> void:
 	tc.add_child(center)
 	var pan := PanelContainer.new()
 	pan.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var st := StyleBoxFlat.new()
-	st.bg_color = Color(0.12, 0.08, 0.08, 0.94); st.border_color = col; st.set_border_width_all(2)
-	st.corner_radius_top_left = 10; st.corner_radius_top_right = 10; st.corner_radius_bottom_left = 10; st.corner_radius_bottom_right = 10
-	st.content_margin_left = 18; st.content_margin_right = 18; st.content_margin_top = 8; st.content_margin_bottom = 8
-	pan.add_theme_stylebox_override("panel", st)
+	pan.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(pan)
 	var lbl := Label.new()
 	lbl.text = msg
 	lbl.add_theme_font_size_override("font_size", 15)
-	lbl.add_theme_color_override("font_color", Color(1.0, 0.92, 0.85, 1.0))
+	lbl.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.55))
+	lbl.add_theme_constant_override("shadow_offset_y", 2)
 	pan.add_child(lbl)
-	apply_custom_font(tc)
+	_apply_custom_font_inner(tc)
+	pan.modulate.a = 0.0
 	var tw := engine.create_tween()
-	tw.tween_interval(1.6)
-	tw.tween_property(pan, "modulate:a", 0.0, 0.4)
+	tw.tween_property(pan, "modulate:a", 1.0, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(1.65)
+	tw.tween_property(pan, "modulate:a", 0.0, 0.40).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 	tw.tween_callback(func():
 		if is_instance_valid(tc): tc.queue_free()
 	)
@@ -4416,13 +4897,7 @@ func open_scrollable_picker(title_text: String, items: Array, selected_idx: int,
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(minf(520.0, vp_sz.x - 24.0), minf(460.0, vp_sz.y - 32.0))
-	var p_style := StyleBoxFlat.new()
-	p_style.bg_color = Color(0.07, 0.09, 0.14, 0.98)
-	p_style.border_color = Color(0.86, 0.72, 0.34, 0.92)
-	p_style.set_border_width_all(2)
-	p_style.set_corner_radius_all(12)
-	p_style.set_content_margin_all(14)
-	panel.add_theme_stylebox_override("panel", p_style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -4707,11 +5182,7 @@ func show_player_station_preview(pid: int) -> void:
 		player_preview_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 		player_preview_panel.offset_left = -330; player_preview_panel.offset_right = -18
 		player_preview_panel.offset_top = -170; player_preview_panel.offset_bottom = 170
-		var st := StyleBoxFlat.new()
-		st.bg_color = Color(0.08, 0.09, 0.13, 0.96); st.border_color = engine.UI_BORDER; st.set_border_width_all(2)
-		st.corner_radius_top_left = 10; st.corner_radius_top_right = 10; st.corner_radius_bottom_left = 10; st.corner_radius_bottom_right = 10
-		st.content_margin_left = 16; st.content_margin_right = 16; st.content_margin_top = 14; st.content_margin_bottom = 14
-		player_preview_panel.add_theme_stylebox_override("panel", st)
+		player_preview_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 		card_preview_canvas.add_child(player_preview_panel)
 
 		player_preview_label = RichTextLabel.new()
@@ -4794,14 +5265,7 @@ func show_dice_roll_banner(msg: String, btn_text: String = "", on_btn: Callable 
 		var half_w := clampf(engine.get_viewport().get_visible_rect().size.x * 0.44, 150.0, 310.0)
 		panel.offset_left = -half_w; panel.offset_right = half_w
 		panel.offset_top = 52; panel.offset_bottom = 112
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color(0.06, 0.10, 0.20, 0.94)
-		style.border_color = Color(0.84, 0.72, 0.40, 0.92)
-		style.set_border_width_all(2)
-		style.set_corner_radius_all(14)
-		style.content_margin_left = 20; style.content_margin_right = 20
-		style.content_margin_top = 12; style.content_margin_bottom = 12
-		panel.add_theme_stylebox_override("panel", style)
+		panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 		_dice_banner_canvas.add_child(panel)
 
 		var vbox := VBoxContainer.new()
@@ -4819,13 +5283,8 @@ func show_dice_roll_banner(msg: String, btn_text: String = "", on_btn: Callable 
 		var act_btn := Button.new()
 		act_btn.name = "BannerBtn"
 		act_btn.custom_minimum_size = Vector2(240, 40)
-		var b_style := StyleBoxFlat.new()
-		b_style.bg_color = Color(0.11, 0.20, 0.40, 1.0)
-		b_style.border_color = Color(0.86, 0.72, 0.36, 0.95)
-		b_style.set_border_width_all(2)
-		b_style.set_corner_radius_all(10)
-		act_btn.add_theme_stylebox_override("normal", b_style)
-		act_btn.add_theme_stylebox_override("hover", b_style)
+		act_btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6))
+		act_btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
 		act_btn.visible = false
 		vbox.add_child(act_btn)
 		apply_custom_font(_dice_banner_canvas)
@@ -4873,14 +5332,7 @@ func open_first_player_choice_popup(active_pids: Array[int], on_roll_d20: Callab
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.06, 0.10, 0.20, 0.96)
-	style.border_color = Color(0.95, 0.78, 0.35, 0.95)
-	style.set_border_width_all(2)
-	style.set_corner_radius_all(16)
-	style.content_margin_left = 26; style.content_margin_right = 26
-	style.content_margin_top = 22; style.content_margin_bottom = 22
-	panel.add_theme_stylebox_override("panel", style)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -4894,11 +5346,7 @@ func open_first_player_choice_popup(active_pids: Array[int], on_roll_d20: Callab
 	title.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36, 1.0))
 	vbox.add_child(title)
 
-	var roll_btn_style := StyleBoxFlat.new()
-	roll_btn_style.bg_color = Color(0.11, 0.20, 0.42, 1.0)
-	roll_btn_style.border_color = Color(0.95, 0.78, 0.35, 1.0)
-	roll_btn_style.set_border_width_all(2)
-	roll_btn_style.set_corner_radius_all(12)
+	var roll_btn_style := _make_bezier_stylebox(12, 12, 6, 6, Color(1.15, 1.25, 1.55, 1.0))
 
 	var roll_btn := Button.new()
 	roll_btn.text = "Roll 20-Sided Dice (d20)"
@@ -5061,10 +5509,7 @@ func open_commander_damage_matrix() -> void:
 	canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	var st := StyleBoxFlat.new()
-	st.bg_color = engine.UI_BACKGROUND; st.border_color = engine.UI_BORDER; st.set_border_width_all(2)
-	st.set_corner_radius_all(12); st.set_content_margin_all(18)
-	panel.add_theme_stylebox_override("panel", st)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -5145,10 +5590,7 @@ func open_card_zoom_popup(card_node: Node3D) -> void:
 	canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	var st := StyleBoxFlat.new()
-	st.bg_color = engine.UI_BACKGROUND; st.border_color = engine.UI_BORDER; st.set_border_width_all(2)
-	st.set_corner_radius_all(14); st.set_content_margin_all(18)
-	panel.add_theme_stylebox_override("panel", st)
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
 	center.add_child(panel)
 
 	var hbox := HBoxContainer.new()

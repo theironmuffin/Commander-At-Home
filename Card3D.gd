@@ -55,6 +55,7 @@ var blocking_target_creature: Node3D = null
 
 var has_summoning_sickness: bool = true
 var loyalty_activated_this_turn: bool = false
+var class_level: int = 1
 var goaded_by_player_id: int = 0
 var custom_statuses: Array[String] = []
 var has_flying: bool = false
@@ -62,9 +63,15 @@ var parsed_abilities: Dictionary = {}
 
 # Continuous Layer Modifications (Layer 6 & Layer 7)
 var layer_granted_keywords: Array[String] = []
+var layer_granted_activated_abilities: Array[Dictionary] = []
 var layer_controller_id: int = -1
 var type_overrides: Array[String] = []
+var type_removals: Array[String] = []
+var type_replace: String = ""
 var color_overrides: Array[String] = []
+var color_replace: Array[String] = []
+var color_removals: Array[String] = []
+var has_changeling: bool = false
 var abilities_removed: bool = false
 var layer_base_power_override: int = -999
 var layer_base_toughness_override: int = -999
@@ -130,6 +137,70 @@ func _ready() -> void:
 	if event_bus:
 		event_bus.phase_changed.connect(_on_phase_changed_trigger)
 
+static var _bezier_badge_mat_billboard: ShaderMaterial = null
+static var _bezier_badge_mat_flat: ShaderMaterial = null
+
+static func _get_bezier_badge_mat(is_billboard: bool) -> ShaderMaterial:
+	if is_billboard and _bezier_badge_mat_billboard != null:
+		return _bezier_badge_mat_billboard
+	if not is_billboard and _bezier_badge_mat_flat != null:
+		return _bezier_badge_mat_flat
+	var sh := Shader.new()
+	if is_billboard:
+		sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+void vertex() {
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
+	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0), vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0), vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0), vec4(0.0, 0.0, 0.0, 1.0));
+}
+void fragment() {
+	float d = clamp(abs(UV.x - 0.5) * 2.0, 0.0, 1.0);
+	float bez = 1.0 - (d * d * (3.0 - 2.0 * d));
+	float v_f = smoothstep(0.0, 0.22, UV.y) * smoothstep(1.0, 0.78, UV.y);
+	ALBEDO = vec3(0.04, 0.07, 0.14);
+	ALPHA = pow(bez, 1.25) * v_f * 0.90;
+}"""
+	else:
+		sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+void fragment() {
+	float d = clamp(abs(UV.x - 0.5) * 2.0, 0.0, 1.0);
+	float bez = 1.0 - (d * d * (3.0 - 2.0 * d));
+	float v_f = smoothstep(0.0, 0.22, UV.y) * smoothstep(1.0, 0.78, UV.y);
+	ALBEDO = vec3(0.04, 0.07, 0.14);
+	ALPHA = pow(bez, 1.25) * v_f * 0.90;
+}"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	mat.render_priority = -1
+	if is_billboard: _bezier_badge_mat_billboard = mat
+	else: _bezier_badge_mat_flat = mat
+	return mat
+
+func _attach_bezier_backdrop(lbl: Label3D, quad_w: float, quad_h: float, is_billboard: bool) -> void:
+	if lbl == null or lbl.get_node_or_null("BezierBackdrop") != null: return
+	var mi := MeshInstance3D.new()
+	mi.name = "BezierBackdrop"
+	var qm := QuadMesh.new()
+	qm.size = Vector2(quad_w, quad_h)
+	mi.mesh = qm
+	mi.material_override = _get_bezier_badge_mat(is_billboard)
+	mi.position = Vector3(0.0, 0.0, -0.004)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lbl.add_child(mi)
+
+func _sync_badge_backdrop(lbl: Label3D, base_w: float) -> void:
+	if lbl == null: return
+	var bd := lbl.get_node_or_null("BezierBackdrop") as MeshInstance3D
+	if bd == null: return
+	var has_t := lbl.visible and not lbl.text.strip_edges().is_empty()
+	bd.visible = has_t
+	if has_t:
+		var longest := 1
+		for ln in lbl.text.split("\n"):
+			longest = maxi(longest, ln.length())
+		bd.scale.x = clampf(float(longest) * 0.28, 0.75, 2.6) * (base_w / 0.26)
+
 func _setup_counter_label() -> void:
 	counter_label = Label3D.new()
 	counter_label.name = "CounterLabel"
@@ -157,6 +228,7 @@ func _setup_pt_badge() -> void:
 		pt_badge_label.font = BELEREN_FONT
 	front_face.add_child(pt_badge_label)
 	MagicRules.apply_label3d_shadow(pt_badge_label, Vector3(0.012, -0.014, -0.002), 0.85)
+	_attach_bezier_backdrop(pt_badge_label, 0.24, 0.10, true)
 
 	loyalty_badge_label = Label3D.new()
 	loyalty_badge_label.name = "LoyaltyBadge"
@@ -276,14 +348,28 @@ func refresh_visual_status() -> void:
 	if is_creat and is_on_battlefield:
 		pt_badge_label.visible = true
 		pt_badge_label.text = "%d/%d" % [dynamic_power, dynamic_toughness]
+		var base_p_cmp: int = MagicRules.get_base_power(card_data, active_face_index)
+		var base_t_cmp: int = MagicRules.get_base_toughness(card_data, active_face_index)
+		if dynamic_power > base_p_cmp or dynamic_toughness > base_t_cmp:
+			pt_badge_label.modulate = Color(0.45, 1.0, 0.55, 1.0)
+		elif dynamic_power < base_p_cmp or dynamic_toughness < base_t_cmp:
+			pt_badge_label.modulate = Color(1.0, 0.42, 0.38, 1.0)
+		else:
+			pt_badge_label.modulate = Color(1.0, 1.0, 0.8, 1.0)
 		if marked_damage > 0:
 			pt_badge_label.text += " (-%d)" % marked_damage
 	else:
 		pt_badge_label.visible = false
 	MagicRules.sync_label3d_shadow(pt_badge_label)
+	_sync_badge_backdrop(pt_badge_label, 0.24)
 
 	if status_badge_label:
-		status_badge_label.visible = false
+		if is_on_battlefield and bool(parsed_abilities.get("is_class", false)):
+			status_badge_label.visible = true
+			status_badge_label.text = "Lv.%d" % class_level
+			MagicRules.sync_label3d_shadow(status_badge_label)
+		else:
+			status_badge_label.visible = false
 
 
 func _input(event: InputEvent) -> void:
@@ -493,6 +579,7 @@ func toggle_tap() -> void:
 
 func make_active(data: Dictionary) -> void:
 	in_library = false
+	class_level = 1
 	set_process(true)
 	setup(data)
 	if collision_shape: collision_shape.disabled = false
@@ -579,6 +666,8 @@ func get_activated_abilities() -> Array:
 			for ab_t in tga.get("activated_abilities", []):
 				out.append(ab_t)
 	if not abilities_removed:
+		for l_ab in layer_granted_activated_abilities:
+			out.append(l_ab)
 		for att in attachments:
 			if is_instance_valid(att) and "parsed_abilities" in att:
 				if "abilities_removed" in att and bool(att.abilities_removed): continue
@@ -617,6 +706,15 @@ func setup_library() -> void:
 	is_interactive = false; in_library = true; is_on_battlefield = false; is_tapped = false
 	rotation = Vector3(0, 0, PI)
 	force_unhover()
+	set_highlight(false)
+	set_playable_glow(false)
+	set_target_highlight(false)
+	set_combat_status("")
+	if _flair_root:
+		_flair_root.visible = false
+		_flair_signature = ""
+		for ch in _flair_root.get_children(): ch.queue_free()
+		_flair_items.clear()
 	if collision_shape: collision_shape.disabled = true
 	_update_foil_shader()
 	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else LOCAL_CARD_BACK
@@ -720,8 +818,12 @@ func _refresh_counter_label() -> void:
 		counter_label.modulate = Color(0.4, 0.9, 0.4, 1)
 	elif counter_amount < 0:
 		counter_label.modulate = Color(0.9, 0.4, 0.4, 1)
+	elif custom_counters.has("shield"):
+		counter_label.modulate = Color(0.48, 0.88, 1.0, 1)
+	elif custom_counters.has("finality") or custom_counters.has("time"):
+		counter_label.modulate = Color(0.84, 0.62, 1.0, 1)
 	else:
-		counter_label.modulate = Color(0.95, 0.85, 0.4, 1)
+		counter_label.modulate = Color(0.98, 0.84, 0.36, 1)
 
 func clear_counters() -> void:
 	counter_amount = 0; plus_counters = 0; marked_damage = 0; has_deathtouch_damage = false
@@ -1185,6 +1287,10 @@ func _add_flair_torus(col: Color, inner_r: float, outer_r: float, y: float, spee
 
 func _refresh_keyword_flairs() -> void:
 	if not _flair_root: return
+	if in_library:
+		_flair_root.visible = false
+		_flair_signature = ""
+		return
 	var has_gy_play := (not is_on_battlefield and not in_library) and (
 		not str(parsed_abilities.get("flashback_cost", "")).is_empty()
 		or not str(parsed_abilities.get("escape_cost", "")).is_empty()

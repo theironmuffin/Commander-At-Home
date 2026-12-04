@@ -104,200 +104,239 @@ func show_deck_selector_ui() -> void:
 			engine.sound_manager.stop_menu_music(2.2)
 	)
 
-	var bg_overlay := ColorRect.new()
-	bg_overlay.color = Color(0.02, 0.03, 0.06, 0.74)
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([Color(0.145, 0.30, 0.58, 1.0), Color(0.085, 0.145, 0.27, 1.0), Color(0.055, 0.085, 0.155, 1.0)])
+	grad.offsets = PackedFloat32Array([0.0, 0.52, 1.0])
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.gradient = grad
+	grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	grad_tex.fill_from = Vector2(0.5, 0.54)
+	grad_tex.fill_to = Vector2(0.5, 1.25)
+	grad_tex.width = 512
+	grad_tex.height = 512
+
+	var bg_overlay := TextureRect.new()
+	bg_overlay.texture = grad_tex
+	bg_overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg_overlay.stretch_mode = TextureRect.STRETCH_SCALE
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	canvas.add_child(bg_overlay)
+
+	# Drifting procedural foggy noise overlay over the radial gradient
+	var fog_rect := ColorRect.new()
+	fog_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fog_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var fog_shader := Shader.new()
+	fog_shader.code = """shader_type canvas_item;
+float hash21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+	           mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+float fbm(vec2 p) {
+	float v = 0.0;
+	float a = 0.5;
+	for (int i = 0; i < 4; i++) {
+		v += a * vnoise(p);
+		p = p * 2.02 + vec2(17.1, 31.7);
+		a *= 0.5;
+	}
+	return v;
+}
+void fragment() {
+	vec2 uv = UV * vec2(2.6, 1.6);
+	float t = TIME * 0.038;
+	float n1 = fbm(uv + vec2(t, t * 0.42));
+	float n2 = fbm(uv * 1.55 - vec2(t * 0.65, -t * 0.35));
+	float fog = smoothstep(0.24, 0.78, n1 * 0.58 + n2 * 0.42);
+	float radial = 1.0 - smoothstep(0.12, 0.98, length(UV - vec2(0.5, 0.52)));
+	vec3 mist_col = mix(vec3(0.24, 0.46, 0.86), vec3(0.56, 0.76, 1.0), n2);
+	COLOR = vec4(mist_col, fog * (0.20 + 0.22 * radial));
+}"""
+	var fog_mat := ShaderMaterial.new()
+	fog_mat.shader = fog_shader
+	fog_rect.material = fog_mat
+	canvas.add_child(fog_rect)
 
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var is_compact := vp_sz.x < 820.0 or vp_sz.y < 520.0
 
-	var pill_input_style := StyleBoxFlat.new()
-	pill_input_style.bg_color = Color(0.05, 0.06, 0.09, 0.96); pill_input_style.border_color = Color(0.32, 0.42, 0.56, 0.9); pill_input_style.set_border_width_all(1)
-	pill_input_style.corner_radius_top_left = 12; pill_input_style.corner_radius_top_right = 12; pill_input_style.corner_radius_bottom_left = 12; pill_input_style.corner_radius_bottom_right = 12
-	pill_input_style.content_margin_left = 14; pill_input_style.content_margin_right = 14
-
-	var pill_btn_style := StyleBoxFlat.new()
-	pill_btn_style.bg_color = Color(0.13, 0.17, 0.26, 0.96); pill_btn_style.border_color = Color(0.45, 0.58, 0.78, 0.85); pill_btn_style.set_border_width_all(1)
-	pill_btn_style.corner_radius_top_left = 12; pill_btn_style.corner_radius_top_right = 12; pill_btn_style.corner_radius_bottom_left = 12; pill_btn_style.corner_radius_bottom_right = 12
-	pill_btn_style.content_margin_left = 14; pill_btn_style.content_margin_right = 14
-
-	var hover_btn_style := pill_btn_style.duplicate()
-	hover_btn_style.bg_color = Color(0.20, 0.26, 0.38, 1.0); hover_btn_style.border_color = Color(0.95, 0.80, 0.42, 1.0)
-
-	var active_tab_style := pill_btn_style.duplicate()
-	active_tab_style.bg_color = Color(0.22, 0.30, 0.46, 1.0); active_tab_style.border_color = Color(0.95, 0.80, 0.40, 1.0)
-	active_tab_style.set_border_width_all(2)
-
-	var del_style := pill_btn_style.duplicate()
-	del_style.bg_color = Color(0.38, 0.13, 0.14, 0.96); del_style.border_color = Color(0.88, 0.35, 0.35, 0.95)
-
-	var start_btn_style := pill_btn_style.duplicate()
-	start_btn_style.bg_color = Color(0.14, 0.38, 0.22, 0.98); start_btn_style.border_color = Color(0.42, 0.85, 0.52, 1.0)
-	start_btn_style.set_border_width_all(2)
-
-	var hero_btn_style := pill_btn_style.duplicate()
-	hero_btn_style.bg_color = Color(0.16, 0.34, 0.24, 0.98); hero_btn_style.border_color = Color(0.95, 0.80, 0.40, 1.0)
-	hero_btn_style.set_border_width_all(2)
 
 	# ==========================================================
-	# STAGE 1: CINEMATIC SPLASH SCREEN
+	# STAGE 1: AAA TITLE SCREEN
 	# ==========================================================
 	var splash_center := CenterContainer.new()
 	splash_center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	canvas.add_child(splash_center)
 
-	var splash_card := PanelContainer.new()
-	splash_card.custom_minimum_size = Vector2(minf(540.0, vp_sz.x - 20.0), 0)
-	var splash_style := StyleBoxFlat.new()
-	splash_style.bg_color = Color(0.06, 0.07, 0.11, 0.92)
-	splash_style.border_color = Color(0.90, 0.75, 0.38, 0.95)
-	splash_style.set_border_width_all(2)
-	splash_style.corner_radius_top_left = 20; splash_style.corner_radius_top_right = 20
-	splash_style.corner_radius_bottom_left = 20; splash_style.corner_radius_bottom_right = 20
-	splash_style.content_margin_left = 18 if is_compact else 34; splash_style.content_margin_right = 18 if is_compact else 34
-	splash_style.content_margin_top = 14 if is_compact else 30; splash_style.content_margin_bottom = 14 if is_compact else 26
-	splash_card.add_theme_stylebox_override("panel", splash_style)
-	var splash_scroll := ScrollContainer.new()
-	splash_scroll.custom_minimum_size = Vector2(minf(560.0, vp_sz.x - 16.0), minf(560.0, vp_sz.y - 16.0))
-	splash_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	splash_center.add_child(splash_scroll)
-	var splash_inner_center := CenterContainer.new()
-	splash_inner_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	splash_inner_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	splash_scroll.add_child(splash_inner_center)
-	splash_inner_center.add_child(splash_card)
-
 	var splash_vbox := VBoxContainer.new()
-	splash_vbox.add_theme_constant_override("separation", 14)
-	splash_card.add_child(splash_vbox)
+	splash_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	splash_vbox.add_theme_constant_override("separation", 6 if is_compact else 10)
+	splash_center.add_child(splash_vbox)
 
-	# 5-Mana Pip Crest
-	var pip_row := HBoxContainer.new()
-	pip_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	pip_row.add_theme_constant_override("separation", 12)
-	splash_vbox.add_child(pip_row)
-	var pip_defs := [
-		["W", Color(0.98, 0.95, 0.78)],
-		["U", Color(0.32, 0.68, 0.98)],
-		["B", Color(0.62, 0.44, 0.78)],
-		["R", Color(0.95, 0.36, 0.28)],
-		["G", Color(0.32, 0.80, 0.44)]
-	]
-	for pd in pip_defs:
-		var pip_p := PanelContainer.new()
-		pip_p.custom_minimum_size = Vector2(30, 30)
-		var ps := StyleBoxFlat.new()
-		ps.bg_color = Color(pd[1].r * 0.28, pd[1].g * 0.28, pd[1].b * 0.28, 0.95)
-		ps.border_color = pd[1]; ps.set_border_width_all(2)
-		ps.corner_radius_top_left = 15; ps.corner_radius_top_right = 15; ps.corner_radius_bottom_left = 15; ps.corner_radius_bottom_right = 15
-		pip_p.add_theme_stylebox_override("panel", ps)
-		var pl := Label.new()
-		pl.text = pd[0]
-		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		pl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		pl.add_theme_font_size_override("font_size", 14)
-		pl.add_theme_color_override("font_color", pd[1])
-		pip_p.add_child(pl)
-		pip_row.add_child(pip_p)
+	var title_wrap := Control.new()
+	title_wrap.custom_minimum_size = Vector2(560 if is_compact else 860, 56 if is_compact else 84)
+	title_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	splash_vbox.add_child(title_wrap)
 
 	var hero_title := Label.new()
 	hero_title.text = "COMMANDER AT HOME"
+	hero_title.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hero_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hero_title.add_theme_font_size_override("font_size", 34 if is_compact else 40)
-	hero_title.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50, 1.0))
-	splash_vbox.add_child(hero_title)
+	hero_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hero_title.add_theme_font_size_override("font_size", 38 if is_compact else 62)
+	hero_title.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	hero_title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	hero_title.add_theme_constant_override("shadow_offset_x", 0)
+	hero_title.add_theme_constant_override("shadow_offset_y", 5)
+	hero_title.add_theme_constant_override("shadow_outline_size", 6)
+	title_wrap.add_child(hero_title)
 
-	splash_vbox.add_child(HSeparator.new())
+	var title_spacer := Control.new()
+	title_spacer.custom_minimum_size = Vector2(0, 24 if is_compact else 54)
+	splash_vbox.add_child(title_spacer)
 
-	var splash_play_btn := Button.new()
-	splash_play_btn.text = "PLAY SINGLE PLAYER"
-	splash_play_btn.custom_minimum_size = Vector2(0, 50)
-	splash_play_btn.add_theme_font_size_override("font_size", 17)
-	splash_play_btn.add_theme_stylebox_override("normal", hero_btn_style)
-	splash_play_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	var empty_menu_style := StyleBoxEmpty.new()
+	var light_gold_col := Color(0.96, 0.88, 0.62, 1.0)
+	var deep_bronze_col := Color(0.80, 0.36, 0.11, 1.0)
+	var make_title_btn := func(btn_label: String) -> Button:
+		var b := Button.new()
+		b.text = btn_label
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.custom_minimum_size = Vector2(320, 34 if is_compact else 40)
+		b.add_theme_font_size_override("font_size", 18 if is_compact else 22)
+		b.add_theme_color_override("font_color", light_gold_col)
+		b.add_theme_color_override("font_hover_color", deep_bronze_col)
+		b.add_theme_color_override("font_focus_color", deep_bronze_col)
+		b.add_theme_color_override("font_pressed_color", deep_bronze_col)
+		b.add_theme_color_override("font_disabled_color", Color(0.55, 0.50, 0.38, 0.55))
+		b.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+		b.add_theme_constant_override("shadow_offset_x", 0)
+		b.add_theme_constant_override("shadow_offset_y", 1)
+		b.add_theme_constant_override("shadow_outline_size", 2)
+		for st_k in ["normal", "hover", "pressed", "focus", "disabled"]:
+			b.add_theme_stylebox_override(st_k, empty_menu_style)
+		b.mouse_entered.connect(func():
+			if not b.disabled: b.grab_focus()
+		)
+		return b
+
+	var splash_play_btn: Button = make_title_btn.call("SINGLE PLAYER")
 	splash_vbox.add_child(splash_play_btn)
 
-	var splash_mp_btn := Button.new()
-	splash_mp_btn.text = "PLAY MULTIPLAYER"
-	splash_mp_btn.custom_minimum_size = Vector2(0, 48)
-	splash_mp_btn.add_theme_font_size_override("font_size", 16)
-	splash_mp_btn.add_theme_stylebox_override("normal", active_tab_style)
-	splash_mp_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	var splash_mp_btn: Button = make_title_btn.call("MULTIPLAYER")
 	splash_vbox.add_child(splash_mp_btn)
 
 	var has_save: bool = "SAVE_GAME_PATH" in engine and FileAccess.file_exists(engine.SAVE_GAME_PATH)
-	var splash_resume_btn: Button = null
-	if has_save:
-		splash_resume_btn = Button.new()
-		splash_resume_btn.text = "RESUME SAVED GAME"
-		splash_resume_btn.custom_minimum_size = Vector2(0, 46)
-		splash_resume_btn.add_theme_font_size_override("font_size", 15)
-		splash_resume_btn.add_theme_stylebox_override("normal", pill_btn_style)
-		splash_resume_btn.add_theme_stylebox_override("hover", hover_btn_style)
-		splash_resume_btn.pressed.connect(func():
-			if engine.has_method("load_game_from_disk") and engine.load_game_from_disk():
+	var splash_resume_btn: Button = make_title_btn.call("RESUME SAVED GAME")
+	splash_resume_btn.pressed.connect(func():
+		if not has_save:
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("No saved game found yet.", Color(0.95, 0.78, 0.35, 1.0))
+			return
+		if engine.has_method("load_game_from_disk") and engine.load_game_from_disk():
+			if engine.has_method("play_room_entry_transition"):
+				engine.play_room_entry_transition(canvas)
+			else:
 				canvas.queue_free()
-				if engine.sound_manager and engine.sound_manager.has_method("start_game_playlist"):
-					engine.sound_manager.start_game_playlist()
-				if engine.has_method("refresh_playable_card_glows"):
-					engine.refresh_playable_card_glows()
-				if engine.has_method("resume_gameplay_after_decision"):
-					engine.resume_gameplay_after_decision()
-			elif engine.hud_manager and engine.hud_manager.has_method("show_toast"):
-				engine.hud_manager.show_toast("Could not load saved game.", Color(1.0, 0.4, 0.35, 1.0))
-		)
-		splash_vbox.add_child(splash_resume_btn)
+			if engine.sound_manager and engine.sound_manager.has_method("start_game_playlist"):
+				engine.sound_manager.start_game_playlist()
+			if engine.has_method("refresh_playable_card_glows"):
+				engine.refresh_playable_card_glows()
+			if engine.has_method("resume_gameplay_after_decision"):
+				engine.resume_gameplay_after_decision()
+		elif engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+			engine.hud_manager.show_toast("Could not load saved game.", Color(1.0, 0.4, 0.35, 1.0))
+	)
+	splash_vbox.add_child(splash_resume_btn)
 
-	var splash_lib_btn := Button.new()
-	splash_lib_btn.text = "DECK MANAGEMENT"
-	splash_lib_btn.custom_minimum_size = Vector2(0, 46)
-	splash_lib_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	splash_lib_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	var splash_lib_btn: Button = make_title_btn.call("DECK MANAGEMENT")
 	splash_vbox.add_child(splash_lib_btn)
 
-	var splash_set_btn := Button.new()
-	splash_set_btn.text = "SETTINGS"
-	splash_set_btn.custom_minimum_size = Vector2(0, 46)
-	splash_set_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	splash_set_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	var splash_set_btn: Button = make_title_btn.call("SETTINGS")
 	splash_vbox.add_child(splash_set_btn)
 
-	var splash_quit_btn := Button.new()
-	splash_quit_btn.text = "QUIT GAME"
-	splash_quit_btn.custom_minimum_size = Vector2(0, 44)
-	splash_quit_btn.add_theme_stylebox_override("normal", del_style)
-	splash_quit_btn.add_theme_stylebox_override("hover", del_style)
+	var splash_quit_btn: Button = make_title_btn.call("QUIT GAME")
 	splash_quit_btn.pressed.connect(func():
 		if is_instance_valid(engine) and engine.get_tree():
 			engine.get_tree().quit()
 	)
 	splash_vbox.add_child(splash_quit_btn)
 
-	splash_card.modulate.a = 0.0
-	var sp_tw := engine.create_tween()
-	sp_tw.tween_property(splash_card, "modulate:a", 1.0, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	splash_play_btn.call_deferred("grab_focus")
+
+	var _title_btns: Array[Button] = [splash_play_btn, splash_mp_btn, splash_resume_btn, splash_lib_btn, splash_set_btn, splash_quit_btn]
+	for tb in _title_btns:
+		var btn_wrap := Control.new()
+		btn_wrap.custom_minimum_size = Vector2(340, 36 if is_compact else 42)
+		btn_wrap.mouse_filter = Control.MOUSE_FILTER_PASS
+		var b_idx := tb.get_index()
+		splash_vbox.remove_child(tb)
+		splash_vbox.add_child(btn_wrap)
+		splash_vbox.move_child(btn_wrap, b_idx)
+		tb.set_anchors_preset(Control.PRESET_FULL_RECT)
+		btn_wrap.add_child(tb)
+		tb.modulate.a = 0.0
+		tb.position.y = -24.0
+
+	hero_title.modulate.a = 0.0
+	hero_title.position.y = 56.0
+	var intro_tw := canvas.create_tween().set_parallel(true)
+	intro_tw.tween_property(hero_title, "modulate:a", 1.0, 1.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	intro_tw.tween_property(hero_title, "position:y", 0.0, 1.65).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	for idx in range(_title_btns.size()):
+		var tb := _title_btns[idx]
+		var delay := 0.95 + float(idx) * 0.16
+		intro_tw.tween_property(tb, "modulate:a", 1.0, 0.68).set_delay(delay).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		intro_tw.tween_property(tb, "position:y", 0.0, 0.72).set_delay(delay).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 	# ==========================================================
-	# STAGE 2: REDESIGNED MATCH SETUP CONSOLE
+	# STAGE 2A: AAA FULL-SCREEN DECK MANAGEMENT & SETTINGS
 	# ==========================================================
-	var center_container := CenterContainer.new()
+	var aaa_empty_style := StyleBoxEmpty.new()
+	var aaa_focus_pill := HUDManager._make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+	var aaa_glass_style := HUDManager._make_bezier_stylebox(14, 14, 6, 6)
+	var aaa_glass_hover := HUDManager._make_bezier_stylebox(14, 14, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
+
+	var aaa_gold_col := Color(0.96, 0.88, 0.62, 1.0)
+	var aaa_bronze_col := Color(0.84, 0.38, 0.12, 1.0)
+	var aaa_del_col := Color(0.92, 0.38, 0.32, 1.0)
+	var _style_aaa_btn := func(b: Button, norm_col: Color, hov_col: Color, fsize: int):
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_font_size_override("font_size", fsize)
+		b.add_theme_color_override("font_color", norm_col)
+		b.add_theme_color_override("font_hover_color", hov_col)
+		b.add_theme_color_override("font_focus_color", hov_col)
+		b.add_theme_color_override("font_pressed_color", hov_col)
+		b.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+		b.add_theme_constant_override("shadow_offset_x", 0)
+		b.add_theme_constant_override("shadow_offset_y", 2)
+		b.add_theme_constant_override("shadow_outline_size", 2)
+		for sk in ["normal", "hover", "pressed", "disabled"]:
+			b.add_theme_stylebox_override(sk, aaa_empty_style)
+		b.add_theme_stylebox_override("focus", aaa_focus_pill)
+
+	var center_container := MarginContainer.new()
 	center_container.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center_container.add_theme_constant_override("margin_left", 20 if is_compact else 48)
+	center_container.add_theme_constant_override("margin_right", 20 if is_compact else 48)
+	center_container.add_theme_constant_override("margin_top", 14 if is_compact else 26)
+	center_container.add_theme_constant_override("margin_bottom", 14 if is_compact else 26)
 	center_container.visible = false
 	canvas.add_child(center_container)
 
-	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(minf(860.0, vp_sz.x - 16.0), minf(580.0, vp_sz.y - 16.0))
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.06, 0.07, 0.11, 0.95); panel_style.border_color = Color(0.90, 0.75, 0.38, 0.92); panel_style.set_border_width_all(2)
-	panel_style.corner_radius_top_left = 18; panel_style.corner_radius_top_right = 18; panel_style.corner_radius_bottom_left = 18; panel_style.corner_radius_bottom_right = 18
-	panel_style.content_margin_left = 12 if is_compact else 26; panel_style.content_margin_right = 12 if is_compact else 26; panel_style.content_margin_top = 10 if is_compact else 18; panel_style.content_margin_bottom = 10 if is_compact else 18
-	panel.add_theme_stylebox_override("panel", panel_style)
-	center_container.add_child(panel)
-
 	var root_vbox := VBoxContainer.new()
-	root_vbox.add_theme_constant_override("separation", 12)
-	panel.add_child(root_vbox)
+	root_vbox.add_theme_constant_override("separation", 14 if is_compact else 22)
+	center_container.add_child(root_vbox)
 
 	var setup_hdr_hbox := HBoxContainer.new()
 	setup_hdr_hbox.add_theme_constant_override("separation", 10)
@@ -305,33 +344,39 @@ func show_deck_selector_ui() -> void:
 
 	var back_title_btn := Button.new()
 	back_title_btn.text = "← Main Menu"
-	back_title_btn.custom_minimum_size = Vector2(124, 38)
-	back_title_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	back_title_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	back_title_btn.custom_minimum_size = Vector2(150, 42)
+	_style_aaa_btn.call(back_title_btn, aaa_gold_col, aaa_bronze_col, 17 if is_compact else 20)
 	setup_hdr_hbox.add_child(back_title_btn)
 
 	var title := Label.new()
-	title.text = "SINGLE PLAYER SETUP"
+	title.text = "DECK MANAGEMENT"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 22)
-	title.add_theme_color_override("font_color", Color(0.98, 0.86, 0.50, 1.0))
+	title.add_theme_font_size_override("font_size", 32 if is_compact else 48)
+	title.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	title.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	title.add_theme_constant_override("shadow_offset_x", 0)
+	title.add_theme_constant_override("shadow_offset_y", 4)
+	title.add_theme_constant_override("shadow_outline_size", 5)
 	setup_hdr_hbox.add_child(title)
 
 	var hdr_spacer := Control.new()
-	hdr_spacer.custom_minimum_size = Vector2(124, 38)
+	hdr_spacer.custom_minimum_size = Vector2(150, 42)
 	setup_hdr_hbox.add_child(hdr_spacer)
-
-	root_vbox.add_child(HSeparator.new())
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if is_compact else ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	root_vbox.add_child(scroll)
 
+	var pages_center := CenterContainer.new()
+	pages_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pages_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.add_child(pages_center)
+
 	var pages_holder := VBoxContainer.new()
-	pages_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(pages_holder)
+	pages_holder.custom_minimum_size = Vector2(minf(780.0, vp_sz.x - 40.0), 0)
+	pages_center.add_child(pages_holder)
 
 	# ==========================================================
 	# PAGE 1: DECK LIBRARY & MAINTENANCE
@@ -342,50 +387,56 @@ func show_deck_selector_ui() -> void:
 
 	var lib_hdr := Label.new()
 	lib_hdr.text = "Import decks from Moxfield or Archidekt and manage your local library."
-	lib_hdr.add_theme_color_override("font_color", Color(0.75, 0.80, 0.88, 1))
+	lib_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lib_hdr.add_theme_font_size_override("font_size", 15)
+	lib_hdr.add_theme_color_override("font_color", Color(0.78, 0.85, 0.96, 0.90))
+	lib_hdr.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
+	lib_hdr.add_theme_constant_override("shadow_offset_y", 1)
 	page_library.add_child(lib_hdr)
 
 	var import_hbox := HBoxContainer.new()
-	import_hbox.add_theme_constant_override("separation", 10)
+	import_hbox.add_theme_constant_override("separation", 12)
 	page_library.add_child(import_hbox)
 
 	var url_input := LineEdit.new()
 	url_input.placeholder_text = "Paste Moxfield or Archidekt URL..."
 	url_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	url_input.custom_minimum_size = Vector2(0, 40)
-	url_input.add_theme_stylebox_override("normal", pill_input_style)
+	url_input.custom_minimum_size = Vector2(0, 44)
+	url_input.add_theme_stylebox_override("normal", aaa_glass_style)
+	url_input.add_theme_stylebox_override("focus", aaa_glass_hover)
 	import_hbox.add_child(url_input)
 
 	var import_btn := Button.new()
 	import_btn.text = "IMPORT"
-	import_btn.custom_minimum_size = Vector2(110, 40)
-	import_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	import_btn.add_theme_stylebox_override("hover", pill_btn_style)
+	import_btn.custom_minimum_size = Vector2(116, 44)
+	_style_aaa_btn.call(import_btn, aaa_gold_col, aaa_bronze_col, 17)
 	import_hbox.add_child(import_btn)
 
 	var bulk_hbox := HBoxContainer.new()
-	bulk_hbox.add_theme_constant_override("separation", 10)
+	bulk_hbox.add_theme_constant_override("separation", 12)
 	page_library.add_child(bulk_hbox)
 
 	var site_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "IMPORT SOURCE")
-	site_opt.custom_minimum_size = Vector2(130, 40)
+	site_opt.custom_minimum_size = Vector2(138, 44)
 	site_opt.add_item("Archidekt")
 	site_opt.add_item("Moxfield")
-	site_opt.add_theme_stylebox_override("normal", pill_input_style)
+	site_opt.add_theme_stylebox_override("normal", aaa_glass_style)
+	site_opt.add_theme_stylebox_override("hover", aaa_glass_hover)
+	site_opt.add_theme_stylebox_override("focus", aaa_glass_hover)
 	bulk_hbox.add_child(site_opt)
 
 	var user_input := LineEdit.new()
 	user_input.placeholder_text = "Username (import all Commander decks)..."
 	user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	user_input.custom_minimum_size = Vector2(0, 40)
-	user_input.add_theme_stylebox_override("normal", pill_input_style)
+	user_input.custom_minimum_size = Vector2(0, 44)
+	user_input.add_theme_stylebox_override("normal", aaa_glass_style)
+	user_input.add_theme_stylebox_override("focus", aaa_glass_hover)
 	bulk_hbox.add_child(user_input)
 
 	var bulk_btn := Button.new()
 	bulk_btn.text = "IMPORT ALL"
-	bulk_btn.custom_minimum_size = Vector2(128, 40)
-	bulk_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	bulk_btn.add_theme_stylebox_override("hover", pill_btn_style)
+	bulk_btn.custom_minimum_size = Vector2(124, 44)
+	_style_aaa_btn.call(bulk_btn, aaa_gold_col, aaa_bronze_col, 17)
 	bulk_hbox.add_child(bulk_btn)
 
 	var bulk_status_vbox := VBoxContainer.new()
@@ -407,31 +458,38 @@ func show_deck_selector_ui() -> void:
 	bulk_status_lbl.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0, 1.0))
 	bulk_status_vbox.add_child(bulk_status_lbl)
 
-	var manage_hbox := HBoxContainer.new()
-	manage_hbox.add_theme_constant_override("separation", 10)
-	page_library.add_child(manage_hbox)
+	var lib_div := HBoxContainer.new()
+	lib_div.alignment = BoxContainer.ALIGNMENT_CENTER
+	lib_div.add_theme_constant_override("separation", 12)
+	page_library.add_child(lib_div)
+	var ld_l := ColorRect.new(); ld_l.color = Color(0.95, 0.86, 0.56, 0.30); ld_l.custom_minimum_size = Vector2(100, 1); ld_l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var ld_txt := Label.new(); ld_txt.text = "SAVED DECKS"; ld_txt.add_theme_font_size_override("font_size", 14); ld_txt.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98, 0.90))
+	var ld_r := ColorRect.new(); ld_r.color = Color(0.95, 0.86, 0.56, 0.30); ld_r.custom_minimum_size = Vector2(100, 1); ld_r.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lib_div.add_child(ld_l); lib_div.add_child(ld_txt); lib_div.add_child(ld_r)
 
-	var manage_lbl := Label.new()
-	manage_lbl.text = "Saved Decks:"
-	manage_lbl.custom_minimum_size = Vector2(110, 0)
-	manage_hbox.add_child(manage_lbl)
+	var manage_hbox := HBoxContainer.new()
+	manage_hbox.add_theme_constant_override("separation", 12)
+	page_library.add_child(manage_hbox)
 
 	var manage_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "SAVED DECKS")
 	manage_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	manage_opt.custom_minimum_size = Vector2(0, 38)
-	manage_opt.add_theme_stylebox_override("normal", pill_input_style)
+	manage_opt.custom_minimum_size = Vector2(0, 44)
+	manage_opt.add_theme_stylebox_override("normal", aaa_glass_style)
+	manage_opt.add_theme_stylebox_override("hover", aaa_glass_hover)
+	manage_opt.add_theme_stylebox_override("focus", aaa_glass_hover)
 	manage_hbox.add_child(manage_opt)
 
 	var delete_btn := Button.new()
 	delete_btn.text = "DELETE"
-	delete_btn.custom_minimum_size = Vector2(110, 38)
-	delete_btn.add_theme_stylebox_override("normal", del_style)
-	delete_btn.add_theme_stylebox_override("hover", del_style)
+	delete_btn.custom_minimum_size = Vector2(116, 44)
+	_style_aaa_btn.call(delete_btn, aaa_del_col, aaa_gold_col, 17)
 	manage_hbox.add_child(delete_btn)
 
 	var deck_info_lbl := Label.new()
 	deck_info_lbl.text = ""
+	deck_info_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	deck_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	deck_info_lbl.add_theme_font_size_override("font_size", 15)
 	deck_info_lbl.add_theme_color_override("font_color", Color(0.85, 0.88, 0.92, 1))
 	page_library.add_child(deck_info_lbl)
 
@@ -444,9 +502,21 @@ func show_deck_selector_ui() -> void:
 	page_table.add_theme_constant_override("separation", 14)
 	pages_holder.add_child(page_table)
 
+	var _make_sec_hdr := func(sec_title: String) -> HBoxContainer:
+		var h := HBoxContainer.new()
+		h.alignment = BoxContainer.ALIGNMENT_CENTER
+		h.add_theme_constant_override("separation", 12)
+		var ll := ColorRect.new(); ll.color = Color(0.95, 0.86, 0.56, 0.30); ll.custom_minimum_size = Vector2(88, 1); ll.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		var lb := Label.new(); lb.text = sec_title; lb.add_theme_font_size_override("font_size", 14); lb.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98, 0.92))
+		var lr := ColorRect.new(); lr.color = Color(0.95, 0.86, 0.56, 0.30); lr.custom_minimum_size = Vector2(88, 1); lr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		h.add_child(ll); h.add_child(lb); h.add_child(lr)
+		return h
+
+	page_table.add_child(_make_sec_hdr.call("TABLE & GAMEPLAY"))
+
 	var tbl_grid := GridContainer.new()
-	tbl_grid.columns = 2
-	tbl_grid.add_theme_constant_override("h_separation", 14)
+	tbl_grid.columns = 1 if is_compact else 3
+	tbl_grid.add_theme_constant_override("h_separation", 18)
 	tbl_grid.add_theme_constant_override("v_separation", 12)
 	page_table.add_child(tbl_grid)
 
@@ -456,8 +526,8 @@ func show_deck_selector_ui() -> void:
 		return "Surface: " + t_id.replace("_", " ").capitalize()
 	pm_btn.text = _pm_lbl.call()
 	pm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pm_btn.custom_minimum_size = Vector2(0, 40)
-	pm_btn.add_theme_stylebox_override("normal", pill_btn_style)
+	pm_btn.custom_minimum_size = Vector2(0, 46)
+	_style_aaa_btn.call(pm_btn, aaa_gold_col, aaa_bronze_col, 17)
 	pm_btn.pressed.connect(func():
 		var themes: Array = Array(engine.TABLE_SURFACES)
 		var cur_idx: int = themes.find(str(engine.current_playmat_theme))
@@ -472,8 +542,8 @@ func show_deck_selector_ui() -> void:
 		return "AI Difficulty: Casual" if d == 0 else ("AI Difficulty: cEDH" if d == 2 else "AI Difficulty: Tuned")
 	diff_btn.text = _diff_lbl.call()
 	diff_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	diff_btn.custom_minimum_size = Vector2(0, 40)
-	diff_btn.add_theme_stylebox_override("normal", pill_btn_style)
+	diff_btn.custom_minimum_size = Vector2(0, 46)
+	_style_aaa_btn.call(diff_btn, aaa_gold_col, aaa_bronze_col, 17)
 	diff_btn.pressed.connect(func():
 		if engine.ai_controller:
 			engine.ai_controller.difficulty = (int(engine.ai_controller.difficulty) + 1) % 3
@@ -481,61 +551,64 @@ func show_deck_selector_ui() -> void:
 	)
 	tbl_grid.add_child(diff_btn)
 
-	var mv_box := HBoxContainer.new()
-	mv_box.add_theme_constant_override("separation", 8)
-	var mv_lbl := Label.new(); mv_lbl.text = "Master Vol"; mv_lbl.custom_minimum_size = Vector2(85, 0)
-	mv_box.add_child(mv_lbl)
-	var mv_sl := HSlider.new(); mv_sl.min_value = 0.0; mv_sl.max_value = 1.0; mv_sl.step = 0.05
-	mv_sl.value = float(engine.sound_manager.master_volume) if engine.sound_manager else 0.85
-	mv_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mv_sl.value_changed.connect(func(v: float):
-		if engine.sound_manager: engine.sound_manager.set_master_volume(v)
-	)
-	mv_box.add_child(mv_sl)
-	tbl_grid.add_child(mv_box)
-
-	var sv_box := HBoxContainer.new()
-	sv_box.add_theme_constant_override("separation", 8)
-	var sv_lbl := Label.new(); sv_lbl.text = "SFX Vol"; sv_lbl.custom_minimum_size = Vector2(85, 0)
-	sv_box.add_child(sv_lbl)
-	var sv_sl := HSlider.new(); sv_sl.min_value = 0.0; sv_sl.max_value = 1.0; sv_sl.step = 0.05
-	sv_sl.value = float(engine.sound_manager.sfx_volume) if engine.sound_manager else 0.85
-	sv_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sv_sl.value_changed.connect(func(v: float):
-		if engine.sound_manager: engine.sound_manager.set_sfx_volume(v)
-	)
-	sv_box.add_child(sv_sl)
-	tbl_grid.add_child(sv_box)
-
-	var mus_box := HBoxContainer.new()
-	mus_box.add_theme_constant_override("separation", 8)
-	var mus_lbl := Label.new(); mus_lbl.text = "Music Vol"; mus_lbl.custom_minimum_size = Vector2(85, 0)
-	mus_box.add_child(mus_lbl)
-	var mus_sl := HSlider.new(); mus_sl.min_value = 0.0; mus_sl.max_value = 1.0; mus_sl.step = 0.05
-	mus_sl.value = float(engine.sound_manager.music_volume) if engine.sound_manager else 0.75
-	mus_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mus_sl.value_changed.connect(func(v: float):
-		if engine.sound_manager: engine.sound_manager.set_music_volume(v)
-	)
-	mus_box.add_child(mus_sl)
-	tbl_grid.add_child(mus_box)
-
 	var font_toggle_btn := Button.new()
 	var _font_lbl := func() -> String:
 		var m_str: String = str(engine.ui_font_mode) if "ui_font_mode" in engine else "mustica"
 		return "Font: MusticaPro" if m_str == "mustica" else "Font: Beleren"
 	font_toggle_btn.text = _font_lbl.call()
 	font_toggle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	font_toggle_btn.custom_minimum_size = Vector2(0, 42)
-	font_toggle_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	font_toggle_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	font_toggle_btn.custom_minimum_size = Vector2(0, 46)
+	_style_aaa_btn.call(font_toggle_btn, aaa_gold_col, aaa_bronze_col, 17)
 	font_toggle_btn.pressed.connect(func():
 		if "ui_font_mode" in engine:
 			engine.ui_font_mode = "beleren" if engine.ui_font_mode == "mustica" else "mustica"
 			font_toggle_btn.text = _font_lbl.call()
 			engine.hud_manager.apply_custom_font(canvas)
 	)
-	page_table.add_child(font_toggle_btn)
+	tbl_grid.add_child(font_toggle_btn)
+
+	page_table.add_child(_make_sec_hdr.call("AUDIO"))
+
+	var _make_vol_row := func(lbl_txt: String, init_val: float, on_chg: Callable) -> HBoxContainer:
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 14)
+		var lb := Label.new()
+		lb.text = lbl_txt
+		lb.custom_minimum_size = Vector2(120, 0)
+		lb.add_theme_font_size_override("font_size", 17)
+		lb.add_theme_color_override("font_color", aaa_gold_col)
+		hb.add_child(lb)
+		var sl := HSlider.new()
+		sl.min_value = 0.0; sl.max_value = 1.0; sl.step = 0.05
+		sl.value = init_val
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.custom_minimum_size = Vector2(0, 32)
+		hb.add_child(sl)
+		var pct := Label.new()
+		pct.text = "%d%%" % int(round(init_val * 100.0))
+		pct.custom_minimum_size = Vector2(54, 0)
+		pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		pct.add_theme_font_size_override("font_size", 16)
+		pct.add_theme_color_override("font_color", Color(0.85, 0.90, 0.98, 0.95))
+		hb.add_child(pct)
+		sl.value_changed.connect(func(v: float):
+			pct.text = "%d%%" % int(round(v * 100.0))
+			on_chg.call(v)
+		)
+		return hb
+
+	var mv_init: float = float(engine.sound_manager.master_volume) if engine.sound_manager else 0.85
+	page_table.add_child(_make_vol_row.call("Master Vol", mv_init, func(v: float):
+		if engine.sound_manager: engine.sound_manager.set_master_volume(v)
+	))
+	var sv_init: float = float(engine.sound_manager.sfx_volume) if engine.sound_manager else 0.85
+	page_table.add_child(_make_vol_row.call("SFX Vol", sv_init, func(v: float):
+		if engine.sound_manager: engine.sound_manager.set_sfx_volume(v)
+	))
+	var mus_init: float = float(engine.sound_manager.music_volume) if engine.sound_manager else 0.75
+	page_table.add_child(_make_vol_row.call("Music Vol", mus_init, func(v: float):
+		if engine.sound_manager: engine.sound_manager.set_music_volume(v)
+	))
 
 	# ==========================================================
 	# PAGE 3: PLAYER SETUP & LAUNCH
@@ -644,137 +717,292 @@ func show_deck_selector_ui() -> void:
 		fb.fill(Color(0.11, 0.13, 0.17, 1.0))
 		return ImageTexture.create_from_image(fb)
 
-	# --- Player 1 Deck Selection ---
+	# ==========================================================
+	# STAGE 2B: AAA FULL-SCREEN SINGLE PLAYER SCREEN
+	# ==========================================================
+	var single_player_screen := MarginContainer.new()
+	single_player_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	single_player_screen.add_theme_constant_override("margin_left", 20 if is_compact else 48)
+	single_player_screen.add_theme_constant_override("margin_right", 20 if is_compact else 48)
+	single_player_screen.add_theme_constant_override("margin_top", 14 if is_compact else 26)
+	single_player_screen.add_theme_constant_override("margin_bottom", 14 if is_compact else 26)
+	single_player_screen.visible = false
+	canvas.add_child(single_player_screen)
+
+	var sp_root_vbox := VBoxContainer.new()
+	sp_root_vbox.add_theme_constant_override("separation", 10 if is_compact else 16)
+	single_player_screen.add_child(sp_root_vbox)
+
+	var sp_empty_style := StyleBoxEmpty.new()
+	var sp_focus_pill := HUDManager._make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+	var sp_gold_col := Color(0.96, 0.88, 0.62, 1.0)
+	var sp_bronze_col := Color(0.84, 0.38, 0.12, 1.0)
+	var sp_green_col := Color(0.38, 0.78, 0.42, 1.0)
+	var sp_sage_col := Color(0.58, 0.86, 0.62, 1.0)
+	var sp_off_col := Color(0.82, 0.34, 0.12, 1.0)
+
+	var _style_sp_text_btn := func(b: Button, norm_col: Color, hov_col: Color, fsize: int, use_focus_pill: bool = false):
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_font_size_override("font_size", fsize)
+		b.add_theme_color_override("font_color", norm_col)
+		b.add_theme_color_override("font_hover_color", hov_col)
+		b.add_theme_color_override("font_focus_color", hov_col)
+		b.add_theme_color_override("font_pressed_color", hov_col)
+		b.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.48))
+		b.add_theme_constant_override("shadow_offset_x", 0)
+		b.add_theme_constant_override("shadow_offset_y", 2)
+		b.add_theme_constant_override("shadow_outline_size", 2)
+		for sk in ["normal", "hover", "pressed", "disabled"]:
+			b.add_theme_stylebox_override(sk, sp_empty_style)
+		b.add_theme_stylebox_override("focus", (sp_focus_pill as StyleBox) if use_focus_pill else (sp_empty_style as StyleBox))
+
+	# Top Header Row: Main Menu | SINGLE PLAYER | Spacer
+	var sp_hdr_hbox := HBoxContainer.new()
+	sp_root_vbox.add_child(sp_hdr_hbox)
+
+	var sp_back_btn := Button.new()
+	sp_back_btn.text = "← Main Menu"
+	sp_back_btn.custom_minimum_size = Vector2(150, 42)
+	_style_sp_text_btn.call(sp_back_btn, sp_gold_col, sp_bronze_col, 17 if is_compact else 20, true)
+	sp_hdr_hbox.add_child(sp_back_btn)
+
+	var sp_title_lbl := Label.new()
+	sp_title_lbl.text = "SINGLE PLAYER"
+	sp_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp_title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sp_title_lbl.add_theme_font_size_override("font_size", 32 if is_compact else 48)
+	sp_title_lbl.add_theme_color_override("font_color", Color(0.98, 0.89, 0.56, 1.0))
+	sp_title_lbl.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	sp_title_lbl.add_theme_constant_override("shadow_offset_x", 0)
+	sp_title_lbl.add_theme_constant_override("shadow_offset_y", 4)
+	sp_title_lbl.add_theme_constant_override("shadow_outline_size", 5)
+	sp_hdr_hbox.add_child(sp_title_lbl)
+
+	var sp_hdr_spacer := Control.new()
+	sp_hdr_spacer.custom_minimum_size = Vector2(150, 42)
+	sp_hdr_hbox.add_child(sp_hdr_spacer)
+
+	# Centered Deck Selector Bar: [96px spacer] < [ Deck Banner ] > Random
+	var sp_deck_center := CenterContainer.new()
+	sp_root_vbox.add_child(sp_deck_center)
+
 	var p1_deck_row := HBoxContainer.new()
-	p1_deck_row.add_theme_constant_override("separation", 8)
-	page_players.add_child(p1_deck_row)
+	p1_deck_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	p1_deck_row.add_theme_constant_override("separation", 10)
+	sp_deck_center.add_child(p1_deck_row)
+
+	var deck_left_bal := Control.new()
+	deck_left_bal.custom_minimum_size = Vector2(96, 44)
+	p1_deck_row.add_child(deck_left_bal)
 
 	var prev_btn := Button.new()
 	prev_btn.text = "◀"
-	prev_btn.custom_minimum_size = Vector2(40, 44)
+	prev_btn.custom_minimum_size = Vector2(44, 46)
+	_style_sp_text_btn.call(prev_btn, sp_gold_col, sp_bronze_col, 18, true)
 	p1_deck_row.add_child(prev_btn)
 
+	var deck_banner_style := HUDManager._make_bezier_stylebox(18, 18, 6, 6)
+	var deck_banner_hover := HUDManager._make_bezier_stylebox(18, 18, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
+
 	var option_btn := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "CHOOSE YOUR DECK")
-	option_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	option_btn.custom_minimum_size = Vector2(180 if is_compact else 300, 44)
-	option_btn.clip_text = true
-	option_btn.add_theme_stylebox_override("normal", pill_input_style)
+	option_btn.custom_minimum_size = Vector2(260 if is_compact else 440, 48)
+	option_btn.clip_text = false
+	option_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	option_btn.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	option_btn.add_theme_font_size_override("font_size", 15 if is_compact else 18)
+	option_btn.add_theme_color_override("font_color", Color(0.98, 0.96, 0.90, 1.0))
+	option_btn.add_theme_stylebox_override("normal", deck_banner_style)
+	option_btn.add_theme_stylebox_override("hover", deck_banner_hover)
+	option_btn.add_theme_stylebox_override("focus", deck_banner_hover)
 	p1_deck_row.add_child(option_btn)
 	player_dropdowns[1] = option_btn
 
 	var next_btn := Button.new()
 	next_btn.text = "▶"
-	next_btn.custom_minimum_size = Vector2(40, 44)
+	next_btn.custom_minimum_size = Vector2(44, 46)
+	_style_sp_text_btn.call(next_btn, sp_gold_col, sp_bronze_col, 18, true)
 	p1_deck_row.add_child(next_btn)
 
 	var rand_p1_btn := Button.new()
-	rand_p1_btn.text = "🎲 Random"
-	rand_p1_btn.custom_minimum_size = Vector2(92, 44)
-	rand_p1_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	rand_p1_btn.add_theme_stylebox_override("hover", hover_btn_style)
+	rand_p1_btn.text = "Random"
+	rand_p1_btn.custom_minimum_size = Vector2(96, 46)
+	_style_sp_text_btn.call(rand_p1_btn, sp_sage_col, sp_gold_col, 17 if is_compact else 19, true)
 	p1_deck_row.add_child(rand_p1_btn)
 
+	# Main 2-Column Content Row: Commander Preview (Left) | Sleeve & Playmat + Players (Right)
+	var sp_body_hbox := HBoxContainer.new()
+	sp_body_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp_body_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	sp_body_hbox.add_theme_constant_override("separation", 20 if is_compact else 52)
+	sp_root_vbox.add_child(sp_body_hbox)
+
+	var cmd_preview_wrap := CenterContainer.new()
+	cmd_preview_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp_body_hbox.add_child(cmd_preview_wrap)
+
+	var cmd_card_frame := PanelContainer.new()
+	var cmd_frame_style := StyleBoxFlat.new()
+	cmd_frame_style.bg_color = Color(0.04, 0.05, 0.08, 1.0)
+	cmd_frame_style.border_color = Color(0.04, 0.05, 0.08, 1.0)
+	cmd_frame_style.set_border_width_all(0)
+	cmd_frame_style.set_corner_radius_all(14)
+	cmd_frame_style.shadow_color = Color(0.0, 0.0, 0.0, 0.55)
+	cmd_frame_style.shadow_size = 14
+	cmd_card_frame.add_theme_stylebox_override("panel", cmd_frame_style)
+	cmd_card_frame.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
+	cmd_preview_wrap.add_child(cmd_card_frame)
+
+	var cmd_preview_rect := TextureRect.new()
+	cmd_preview_rect.custom_minimum_size = Vector2(180 if is_compact else 285, 252 if is_compact else 398)
+	cmd_preview_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	cmd_preview_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	cmd_preview_rect.texture = load("res://card_back.jpg") as Texture2D
+	cmd_card_frame.add_child(cmd_preview_rect)
+
+	var _cmd_preview_req_id := [0]
+	var _update_cmd_preview := func():
+		if not is_instance_valid(option_btn) or option_btn.get_item_count() == 0 or option_btn.selected < 0:
+			return
+		var sel_key: Variant = option_btn.get_item_metadata(option_btn.selected)
+		if sel_key == null: return
+		var cache := _load_deck_cache()
+		var deck_entry: Dictionary = cache.get(sel_key, {})
+		var cmd_name := ""
+		var raw_cmd_str: String = str(deck_entry.get("commander", "")).strip_edges()
+		if not raw_cmd_str.is_empty():
+			cmd_name = raw_cmd_str.split("|")[0].strip_edges()
+		elif deck_entry.get("commanders") is Array and not (deck_entry["commanders"] as Array).is_empty():
+			cmd_name = str(deck_entry["commanders"][0]).strip_edges()
+		if cmd_name.is_empty():
+			cmd_preview_rect.texture = load("res://card_back.jpg") as Texture2D
+			return
+		_cmd_preview_req_id[0] += 1
+		var my_req_id: int = _cmd_preview_req_id[0]
+		var http_c := HTTPRequest.new()
+		canvas.add_child(http_c)
+		http_c.request_completed.connect(func(_res: int, code: int, _hdrs: PackedStringArray, body: PackedByteArray):
+			http_c.queue_free()
+			if my_req_id != _cmd_preview_req_id[0] or not is_instance_valid(cmd_preview_rect): return
+			if code == 200:
+				var j := JSON.new()
+				if j.parse(body.get_string_from_utf8()) == OK and j.get_data() is Dictionary:
+					var cd: Dictionary = j.get_data()
+					var img_u := ""
+					if cd.has("image_uris") and cd["image_uris"] is Dictionary:
+						img_u = str(cd["image_uris"].get("normal", cd["image_uris"].get("large", "")))
+					elif cd.has("card_faces") and cd["card_faces"] is Array and not cd["card_faces"].is_empty():
+						img_u = str(cd["card_faces"][0].get("image_uris", {}).get("normal", ""))
+					if not img_u.is_empty():
+						var c_tex: Texture2D = CardManager.get_cached_image_texture(img_u)
+						if c_tex != null:
+							cmd_preview_rect.texture = c_tex
+						else:
+							CardManager.fetch_texture_deduped(img_u, func(tex: Texture2D):
+								if my_req_id == _cmd_preview_req_id[0] and is_instance_valid(cmd_preview_rect) and tex != null:
+									cmd_preview_rect.texture = tex
+							)
+		)
+		http_c.request("https://api.scryfall.com/cards/named?exact=" + cmd_name.uri_encode(), ["User-Agent: MTGBrawlSim/1.0", "Accept: */*"])
+
+	option_btn.item_selected.connect(func(_idx: int): _update_cmd_preview.call())
 	prev_btn.pressed.connect(func():
 		var cnt := option_btn.get_item_count()
-		if cnt > 0: option_btn.select((option_btn.selected - 1 + cnt) % cnt)
+		if cnt > 0:
+			option_btn.select((option_btn.selected - 1 + cnt) % cnt)
+			_update_cmd_preview.call()
 	)
 	next_btn.pressed.connect(func():
 		var cnt := option_btn.get_item_count()
-		if cnt > 0: option_btn.select((option_btn.selected + 1) % cnt)
+		if cnt > 0:
+			option_btn.select((option_btn.selected + 1) % cnt)
+			_update_cmd_preview.call()
 	)
 	rand_p1_btn.pressed.connect(func():
 		var cnt := option_btn.get_item_count()
-		if cnt > 0: option_btn.select(randi() % cnt)
+		if cnt > 0:
+			option_btn.select(randi() % cnt)
+			_update_cmd_preview.call()
 	)
 
-	# --- Player 1 Sleeve & Playmat Showcase ---
+	# Right Column: Sleeve & Playmat + Players
+	var sp_right_vbox := VBoxContainer.new()
+	sp_right_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp_right_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sp_right_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	sp_right_vbox.add_theme_constant_override("separation", 14 if is_compact else 24)
+	sp_body_hbox.add_child(sp_right_vbox)
+
 	var cos_row := HBoxContainer.new()
-	cos_row.add_theme_constant_override("separation", 14)
+	cos_row.add_theme_constant_override("separation", 20 if is_compact else 44)
 	cos_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	page_players.add_child(cos_row)
+	sp_right_vbox.add_child(cos_row)
 
-	var showcase_style := StyleBoxFlat.new()
-	showcase_style.bg_color = Color(0.05, 0.07, 0.12, 0.94)
-	showcase_style.border_color = Color(0.86, 0.72, 0.34, 0.92)
-	showcase_style.set_border_width_all(2)
-	showcase_style.set_corner_radius_all(10)
-	showcase_style.set_content_margin_all(10)
+	var art_frame_style := StyleBoxFlat.new()
+	art_frame_style.bg_color = Color(0.03, 0.04, 0.06, 0.92)
+	art_frame_style.border_color = Color(0.06, 0.07, 0.10, 0.95)
+	art_frame_style.set_border_width_all(3)
+	art_frame_style.set_corner_radius_all(6)
+	var art_frame_hover := art_frame_style.duplicate() as StyleBoxFlat
+	art_frame_hover.border_color = Color(0.96, 0.84, 0.44, 1.0)
 
-	var showcase_hover := showcase_style.duplicate() as StyleBoxFlat
-	showcase_hover.border_color = Color(0.98, 0.85, 0.45, 1.0)
-
-	# Sleeve Showcase Card
-	var slv_panel := PanelContainer.new()
-	slv_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	slv_panel.add_theme_stylebox_override("panel", showcase_style)
-	cos_row.add_child(slv_panel)
-
+	# Sleeve Showcase
 	var slv_vbox := VBoxContainer.new()
-	slv_vbox.add_theme_constant_override("separation", 6)
+	slv_vbox.add_theme_constant_override("separation", 4)
 	slv_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	slv_panel.add_child(slv_vbox)
-
-	var slv_title := Label.new()
-	slv_title.text = "CARD SLEEVE"
-	slv_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	slv_title.add_theme_font_size_override("font_size", 12)
-	slv_title.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0))
-	slv_vbox.add_child(slv_title)
+	cos_row.add_child(slv_vbox)
 
 	var cur_slv: String = str(engine.player_sleeves.get(1, "")) if "player_sleeves" in engine else ""
-	var slv_center := CenterContainer.new()
-	slv_vbox.add_child(slv_center)
 	var sleeve_btn := Button.new()
 	sleeve_btn.text = ""
 	sleeve_btn.icon = _make_sleeve_thumb.call(cur_slv)
 	sleeve_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sleeve_btn.expand_icon = true
-	sleeve_btn.custom_minimum_size = Vector2(88 if is_compact else 112, 122 if is_compact else 154)
-	sleeve_btn.add_theme_stylebox_override("normal", showcase_style)
-	sleeve_btn.add_theme_stylebox_override("hover", showcase_hover)
-	sleeve_btn.add_theme_stylebox_override("pressed", showcase_hover)
-	slv_center.add_child(sleeve_btn)
+	sleeve_btn.custom_minimum_size = Vector2(96 if is_compact else 132, 134 if is_compact else 184)
+	sleeve_btn.add_theme_stylebox_override("normal", art_frame_style)
+	sleeve_btn.add_theme_stylebox_override("hover", art_frame_hover)
+	sleeve_btn.add_theme_stylebox_override("focus", art_frame_hover)
+	sleeve_btn.add_theme_stylebox_override("pressed", art_frame_hover)
+	slv_vbox.add_child(sleeve_btn)
 
-	var slv_name_lbl := Label.new()
-	slv_name_lbl.text = cur_slv.get_file() if not cur_slv.is_empty() else "Default Card Back"
-	slv_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	slv_name_lbl.clip_text = true
-	slv_name_lbl.add_theme_font_size_override("font_size", 11)
-	slv_name_lbl.add_theme_color_override("font_color", Color(0.76, 0.82, 0.92, 0.95))
-	slv_vbox.add_child(slv_name_lbl)
+	var slv_ctrl_row := HBoxContainer.new()
+	slv_ctrl_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	slv_ctrl_row.add_theme_constant_override("separation", 4)
+	slv_vbox.add_child(slv_ctrl_row)
 
-	var slv_preset_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "CARD SLEEVE PRESETS")
-	slv_preset_opt.custom_minimum_size = Vector2(180, 38)
-	slv_preset_opt.add_item("Preset: Default Card Back", 0)
-	slv_preset_opt.set_item_metadata(0, "")
+	var slv_prev := Button.new(); slv_prev.text = "◀"; slv_prev.custom_minimum_size = Vector2(36, 36); _style_sp_text_btn.call(slv_prev, sp_gold_col, sp_bronze_col, 14, true)
+	var slv_pick_btn := Button.new(); slv_pick_btn.text = "Sleeve"; slv_pick_btn.custom_minimum_size = Vector2(72, 36); _style_sp_text_btn.call(slv_pick_btn, sp_gold_col, sp_bronze_col, 14, true)
+	var slv_next := Button.new(); slv_next.text = "▶"; slv_next.custom_minimum_size = Vector2(36, 36); _style_sp_text_btn.call(slv_next, sp_gold_col, sp_bronze_col, 14, true)
+	slv_ctrl_row.add_child(slv_prev); slv_ctrl_row.add_child(slv_pick_btn); slv_ctrl_row.add_child(slv_next)
+
 	var builtin_slvs: Array = engine.get_builtin_cosmetics_list("sleeve") if engine.has_method("get_builtin_cosmetics_list") else []
-	var sel_slv_idx := 0
-	for bi in range(builtin_slvs.size()):
-		var b_item: Dictionary = builtin_slvs[bi]
-		slv_preset_opt.add_item("Preset: " + str(b_item["name"]), bi + 1)
-		slv_preset_opt.set_item_metadata(bi + 1, str(b_item["path"]))
-		if str(b_item["path"]) == cur_slv: sel_slv_idx = bi + 1
-	slv_preset_opt.selected = sel_slv_idx
-	slv_vbox.add_child(slv_preset_opt)
+	var slv_paths: Array[String] = [""]
+	var slv_names: Array[String] = ["Default"]
+	for bi in builtin_slvs:
+		slv_paths.append(str(bi["path"]))
+		slv_names.append(str(bi["name"]))
+	var slv_idx := [maxi(0, slv_paths.find(cur_slv))]
+	var slv_sub_lbl := Label.new()
+	slv_sub_lbl.text = slv_names[slv_idx[0]] if cur_slv.is_empty() or slv_paths.find(cur_slv) >= 0 else cur_slv.get_file()
+	slv_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	slv_sub_lbl.add_theme_font_size_override("font_size", 11)
+	slv_sub_lbl.add_theme_color_override("font_color", Color(0.75, 0.80, 0.90, 0.85))
+	slv_vbox.add_child(slv_sub_lbl)
 
-	var slv_btns := HBoxContainer.new()
-	slv_btns.alignment = BoxContainer.ALIGNMENT_CENTER
-	slv_btns.add_theme_constant_override("separation", 6)
-	slv_vbox.add_child(slv_btns)
-
-	var slv_pick_btn := Button.new()
-	slv_pick_btn.text = "Choose Art"
-	slv_pick_btn.custom_minimum_size = Vector2(96, 34)
-	slv_pick_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	slv_pick_btn.add_theme_stylebox_override("hover", hover_btn_style)
-	slv_btns.add_child(slv_pick_btn)
-
-	var sleeve_rst := Button.new()
-	sleeve_rst.text = "Reset"
-	sleeve_rst.custom_minimum_size = Vector2(64, 34)
-	sleeve_rst.add_theme_stylebox_override("normal", del_style)
-	sleeve_rst.add_theme_stylebox_override("hover", del_style)
-	slv_btns.add_child(sleeve_rst)
+	slv_prev.pressed.connect(func():
+		slv_idx[0] = (slv_idx[0] - 1 + slv_paths.size()) % slv_paths.size()
+		var p_path := slv_paths[slv_idx[0]]
+		if engine.has_method("set_player_sleeve"): engine.set_player_sleeve(1, p_path)
+		sleeve_btn.icon = _make_sleeve_thumb.call(p_path)
+		slv_sub_lbl.text = slv_names[slv_idx[0]]
+	)
+	slv_next.pressed.connect(func():
+		slv_idx[0] = (slv_idx[0] + 1) % slv_paths.size()
+		var p_path := slv_paths[slv_idx[0]]
+		if engine.has_method("set_player_sleeve"): engine.set_player_sleeve(1, p_path)
+		sleeve_btn.icon = _make_sleeve_thumb.call(p_path)
+		slv_sub_lbl.text = slv_names[slv_idx[0]]
+	)
 
 	var _open_sleeve_picker := func():
 		if OS.get_name() == "Android":
@@ -791,7 +1019,7 @@ func show_deck_selector_ui() -> void:
 				var safe_p: String = engine.cache_custom_image_locally(path, "sleeve") if engine.has_method("cache_custom_image_locally") else path
 				engine.set_player_sleeve(1, safe_p)
 			sleeve_btn.icon = _make_sleeve_thumb.call(path)
-			slv_name_lbl.text = path.get_file()
+			slv_sub_lbl.text = path.get_file()
 			fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free())
@@ -799,93 +1027,64 @@ func show_deck_selector_ui() -> void:
 
 	sleeve_btn.pressed.connect(_open_sleeve_picker)
 	slv_pick_btn.pressed.connect(_open_sleeve_picker)
-	slv_preset_opt.item_selected.connect(func(idx: int):
-		var p_path := str(slv_preset_opt.get_item_metadata(idx))
-		if engine.has_method("set_player_sleeve"):
-			engine.set_player_sleeve(1, p_path)
-		sleeve_btn.icon = _make_sleeve_thumb.call(p_path)
-		slv_name_lbl.text = slv_preset_opt.get_item_text(idx).replace("Preset: ", "")
-	)
-	sleeve_rst.pressed.connect(func():
-		if engine.has_method("set_player_sleeve"):
-			engine.set_player_sleeve(1, "")
-		slv_preset_opt.selected = 0
-		sleeve_btn.icon = _make_sleeve_thumb.call("")
-		slv_name_lbl.text = "Default Card Back"
-	)
 
-	# Playmat Showcase Card
-	var mat_panel := PanelContainer.new()
-	mat_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	mat_panel.add_theme_stylebox_override("panel", showcase_style)
-	cos_row.add_child(mat_panel)
-
+	# Playmat Showcase
 	var mat_vbox := VBoxContainer.new()
-	mat_vbox.add_theme_constant_override("separation", 6)
+	mat_vbox.add_theme_constant_override("separation", 4)
 	mat_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	mat_panel.add_child(mat_vbox)
-
-	var mat_title := Label.new()
-	mat_title.text = "PLAYMAT ART"
-	mat_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mat_title.add_theme_font_size_override("font_size", 12)
-	mat_title.add_theme_color_override("font_color", Color(0.95, 0.78, 0.35, 1.0))
-	mat_vbox.add_child(mat_title)
+	cos_row.add_child(mat_vbox)
 
 	var cur_pm: String = str(engine.player_playmats.get(1, "")) if "player_playmats" in engine else ""
-	var mat_center := CenterContainer.new()
-	mat_vbox.add_child(mat_center)
 	var mat_btn := Button.new()
 	mat_btn.text = ""
 	mat_btn.icon = _make_playmat_thumb.call(cur_pm)
 	mat_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	mat_btn.expand_icon = true
-	mat_btn.custom_minimum_size = Vector2(168 if is_compact else 230, 122 if is_compact else 154)
-	mat_btn.add_theme_stylebox_override("normal", showcase_style)
-	mat_btn.add_theme_stylebox_override("hover", showcase_hover)
-	mat_btn.add_theme_stylebox_override("pressed", showcase_hover)
-	mat_center.add_child(mat_btn)
+	mat_btn.custom_minimum_size = Vector2(150 if is_compact else 210, 96 if is_compact else 132)
+	mat_btn.add_theme_stylebox_override("normal", art_frame_style)
+	mat_btn.add_theme_stylebox_override("hover", art_frame_hover)
+	mat_btn.add_theme_stylebox_override("focus", art_frame_hover)
+	mat_btn.add_theme_stylebox_override("pressed", art_frame_hover)
+	mat_vbox.add_child(mat_btn)
 
-	var mat_name_lbl := Label.new()
-	mat_name_lbl.text = cur_pm.get_file() if not cur_pm.is_empty() else "Default Table Mat"
-	mat_name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	mat_name_lbl.clip_text = true
-	mat_name_lbl.add_theme_font_size_override("font_size", 11)
-	mat_name_lbl.add_theme_color_override("font_color", Color(0.76, 0.82, 0.92, 0.95))
-	mat_vbox.add_child(mat_name_lbl)
+	var mat_ctrl_row := HBoxContainer.new()
+	mat_ctrl_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	mat_ctrl_row.add_theme_constant_override("separation", 4)
+	mat_vbox.add_child(mat_ctrl_row)
 
-	var mat_preset_opt := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "PLAYMAT PRESETS")
-	mat_preset_opt.custom_minimum_size = Vector2(200, 38)
-	mat_preset_opt.add_item("Preset: Default Table Mat", 0)
-	mat_preset_opt.set_item_metadata(0, "")
+	var mat_prev := Button.new(); mat_prev.text = "◀"; mat_prev.custom_minimum_size = Vector2(36, 36); _style_sp_text_btn.call(mat_prev, sp_gold_col, sp_bronze_col, 14, true)
+	var mat_pick_btn := Button.new(); mat_pick_btn.text = "Playmat"; mat_pick_btn.custom_minimum_size = Vector2(78, 36); _style_sp_text_btn.call(mat_pick_btn, sp_gold_col, sp_bronze_col, 14, true)
+	var mat_next := Button.new(); mat_next.text = "▶"; mat_next.custom_minimum_size = Vector2(36, 36); _style_sp_text_btn.call(mat_next, sp_gold_col, sp_bronze_col, 14, true)
+	mat_ctrl_row.add_child(mat_prev); mat_ctrl_row.add_child(mat_pick_btn); mat_ctrl_row.add_child(mat_next)
+
 	var builtin_mats: Array = engine.get_builtin_cosmetics_list("playmat") if engine.has_method("get_builtin_cosmetics_list") else []
-	var sel_mat_idx := 0
-	for mi in range(builtin_mats.size()):
-		var m_item: Dictionary = builtin_mats[mi]
-		mat_preset_opt.add_item("Preset: " + str(m_item["name"]), mi + 1)
-		mat_preset_opt.set_item_metadata(mi + 1, str(m_item["path"]))
-		if str(m_item["path"]) == cur_pm: sel_mat_idx = mi + 1
-	mat_preset_opt.selected = sel_mat_idx
-	mat_vbox.add_child(mat_preset_opt)
+	var mat_paths: Array[String] = [""]
+	var mat_names: Array[String] = ["Default"]
+	for mi in builtin_mats:
+		mat_paths.append(str(mi["path"]))
+		mat_names.append(str(mi["name"]))
+	var mat_idx := [maxi(0, mat_paths.find(cur_pm))]
+	var mat_sub_lbl := Label.new()
+	mat_sub_lbl.text = mat_names[mat_idx[0]] if cur_pm.is_empty() or mat_paths.find(cur_pm) >= 0 else cur_pm.get_file()
+	mat_sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mat_sub_lbl.add_theme_font_size_override("font_size", 11)
+	mat_sub_lbl.add_theme_color_override("font_color", Color(0.75, 0.80, 0.90, 0.85))
+	mat_vbox.add_child(mat_sub_lbl)
 
-	var mat_btns := HBoxContainer.new()
-	mat_btns.alignment = BoxContainer.ALIGNMENT_CENTER
-	mat_btns.add_theme_constant_override("separation", 6)
-	mat_vbox.add_child(mat_btns)
-
-	var mat_pick_btn := Button.new()
-	mat_pick_btn.text = "Choose Art"
-	mat_pick_btn.custom_minimum_size = Vector2(96, 34)
-	mat_pick_btn.add_theme_stylebox_override("normal", pill_btn_style)
-	mat_pick_btn.add_theme_stylebox_override("hover", hover_btn_style)
-	mat_btns.add_child(mat_pick_btn)
-
-	var mat_rst := Button.new()
-	mat_rst.text = "Reset"
-	mat_rst.custom_minimum_size = Vector2(64, 34)
-	mat_rst.add_theme_stylebox_override("normal", del_style)
-	mat_rst.add_theme_stylebox_override("hover", del_style)
-	mat_btns.add_child(mat_rst)
+	mat_prev.pressed.connect(func():
+		mat_idx[0] = (mat_idx[0] - 1 + mat_paths.size()) % mat_paths.size()
+		var p_path := mat_paths[mat_idx[0]]
+		if engine.has_method("set_player_playmat"): engine.set_player_playmat(1, p_path)
+		mat_btn.icon = _make_playmat_thumb.call(p_path)
+		mat_sub_lbl.text = mat_names[mat_idx[0]]
+	)
+	mat_next.pressed.connect(func():
+		mat_idx[0] = (mat_idx[0] + 1) % mat_paths.size()
+		var p_path := mat_paths[mat_idx[0]]
+		if engine.has_method("set_player_playmat"): engine.set_player_playmat(1, p_path)
+		mat_btn.icon = _make_playmat_thumb.call(p_path)
+		mat_sub_lbl.text = mat_names[mat_idx[0]]
+	)
 
 	var _open_mat_picker := func():
 		if OS.get_name() == "Android":
@@ -902,7 +1101,7 @@ func show_deck_selector_ui() -> void:
 				var safe_p: String = engine.cache_custom_image_locally(path, "playmat") if engine.has_method("cache_custom_image_locally") else path
 				engine.set_player_playmat(1, safe_p)
 			mat_btn.icon = _make_playmat_thumb.call(path)
-			mat_name_lbl.text = path.get_file()
+			mat_sub_lbl.text = path.get_file()
 			fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free())
@@ -910,51 +1109,56 @@ func show_deck_selector_ui() -> void:
 
 	mat_btn.pressed.connect(_open_mat_picker)
 	mat_pick_btn.pressed.connect(_open_mat_picker)
-	mat_preset_opt.item_selected.connect(func(idx: int):
-		var p_path := str(mat_preset_opt.get_item_metadata(idx))
-		if engine.has_method("set_player_playmat"):
-			engine.set_player_playmat(1, p_path)
-		mat_btn.icon = _make_playmat_thumb.call(p_path)
-		mat_name_lbl.text = mat_preset_opt.get_item_text(idx).replace("Preset: ", "")
-	)
-	mat_rst.pressed.connect(func():
-		if engine.has_method("set_player_playmat"):
-			engine.set_player_playmat(1, "")
-		mat_preset_opt.selected = 0
-		mat_btn.icon = _make_playmat_thumb.call("")
-		mat_name_lbl.text = "Default Table Mat"
-	)
 
-	# --- AI Opponents (ON/OFF Only, Random Decks Assigned Automatically) ---
+	# Players Section with crisp hairline dividers
+	var players_hdr_row := HBoxContainer.new()
+	players_hdr_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	players_hdr_row.add_theme_constant_override("separation", 12)
+	sp_right_vbox.add_child(players_hdr_row)
+
+	var pl_line_l := ColorRect.new(); pl_line_l.color = Color(0.95, 0.86, 0.56, 0.35); pl_line_l.custom_minimum_size = Vector2(68, 1); pl_line_l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var players_hdr := Label.new()
+	players_hdr.text = "PLAYERS"
+	players_hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	players_hdr.add_theme_font_size_override("font_size", 15 if is_compact else 18)
+	players_hdr.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98, 0.95))
+	players_hdr.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.45))
+	players_hdr.add_theme_constant_override("shadow_offset_y", 1)
+	var pl_line_r := ColorRect.new(); pl_line_r.color = Color(0.95, 0.86, 0.56, 0.35); pl_line_r.custom_minimum_size = Vector2(68, 1); pl_line_r.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	players_hdr_row.add_child(pl_line_l); players_hdr_row.add_child(players_hdr); players_hdr_row.add_child(pl_line_r)
+
 	var opp_row := HBoxContainer.new()
 	opp_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	opp_row.add_theme_constant_override("separation", 10)
-	page_players.add_child(opp_row)
+	opp_row.add_theme_constant_override("separation", 16 if is_compact else 30)
+	sp_right_vbox.add_child(opp_row)
 
+	var ai_toggles: Array[Button] = []
 	for ai_pid in [2, 3, 4]:
 		var ai_toggle := Button.new()
 		var is_on := bool(player_active_flags.get(ai_pid, true))
-		ai_toggle.text = "P%d AI: ON" % ai_pid if is_on else "P%d AI: OFF" % ai_pid
-		ai_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ai_toggle.custom_minimum_size = Vector2(110, 42)
-		ai_toggle.add_theme_stylebox_override("normal", active_tab_style if is_on else del_style)
-		ai_toggle.add_theme_stylebox_override("hover", hover_btn_style if is_on else del_style)
+		ai_toggle.text = ("P%d: ON" % ai_pid) if is_on else ("P%d: OFF" % ai_pid)
+		ai_toggle.custom_minimum_size = Vector2(106, 42)
+		_style_sp_text_btn.call(ai_toggle, sp_green_col if is_on else sp_off_col, sp_gold_col, 18 if is_compact else 21, true)
 		var pid_cap: int = int(ai_pid)
 		ai_toggle.pressed.connect(func():
 			var next_on := not bool(player_active_flags.get(pid_cap, true))
 			player_active_flags[pid_cap] = next_on
-			ai_toggle.text = "P%d AI: ON" % pid_cap if next_on else "P%d AI: OFF" % pid_cap
-			ai_toggle.add_theme_stylebox_override("normal", active_tab_style if next_on else del_style)
-			ai_toggle.add_theme_stylebox_override("hover", hover_btn_style if next_on else del_style)
+			ai_toggle.text = ("P%d: ON" % pid_cap) if next_on else ("P%d: OFF" % pid_cap)
+			_style_sp_text_btn.call(ai_toggle, sp_green_col if next_on else sp_off_col, sp_gold_col, 18 if is_compact else 21, true)
 		)
 		opp_row.add_child(ai_toggle)
+		ai_toggles.append(ai_toggle)
 
 	populate_all_dropdowns.call()
+	_update_cmd_preview.call()
 
 	import_btn.pressed.connect(func():
 		var url := url_input.text.strip_edges()
 		if not url.is_empty():
-			import_deck_from_url_multi(url, url_input, import_btn, populate_all_dropdowns)
+			import_deck_from_url_multi(url, url_input, import_btn, func():
+				populate_all_dropdowns.call()
+				_update_cmd_preview.call()
+			)
 	)
 
 	bulk_btn.pressed.connect(func():
@@ -971,23 +1175,53 @@ func show_deck_selector_ui() -> void:
 			bulk_status_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.30, 1.0))
 			return
 		var site_name := site_opt.get_item_text(site_opt.selected)
-		import_user_commander_decks(site_name, uname, bulk_btn, bulk_status_vbox, bulk_progress, bulk_status_lbl, populate_all_dropdowns)
+		import_user_commander_decks(site_name, uname, bulk_btn, bulk_status_vbox, bulk_progress, bulk_status_lbl, func():
+			populate_all_dropdowns.call()
+			_update_cmd_preview.call()
+		)
 	)
 
+	# Bottom Center: START GAME
+	var sp_start_center := CenterContainer.new()
+	sp_root_vbox.add_child(sp_start_center)
+
 	var load_btn := Button.new()
-	load_btn.text = "START COMMANDER MATCH"
-	load_btn.custom_minimum_size = Vector2(0, 48)
-	load_btn.add_theme_font_size_override("font_size", 15)
-	load_btn.add_theme_stylebox_override("normal", start_btn_style)
-	load_btn.add_theme_stylebox_override("hover", start_btn_style)
-	page_players.add_child(load_btn)
+	load_btn.text = "START GAME"
+	load_btn.custom_minimum_size = Vector2(260, 52)
+	_style_sp_text_btn.call(load_btn, sp_green_col, Color(0.98, 0.92, 0.58, 1.0), 24 if is_compact else 32, true)
+	sp_start_center.add_child(load_btn)
+
+	# Explicit D-Pad / Keyboard Focus Graph for Single Player Screen
+	sp_back_btn.focus_neighbor_bottom = prev_btn.get_path()
+	prev_btn.focus_neighbor_top = sp_back_btn.get_path()
+	option_btn.focus_neighbor_top = sp_back_btn.get_path()
+	next_btn.focus_neighbor_top = sp_back_btn.get_path()
+	rand_p1_btn.focus_neighbor_top = sp_back_btn.get_path()
+	prev_btn.focus_neighbor_bottom = sleeve_btn.get_path()
+	option_btn.focus_neighbor_bottom = sleeve_btn.get_path()
+	next_btn.focus_neighbor_bottom = mat_btn.get_path()
+	rand_p1_btn.focus_neighbor_bottom = mat_btn.get_path()
+	sleeve_btn.focus_neighbor_top = option_btn.get_path()
+	mat_btn.focus_neighbor_top = option_btn.get_path()
+	sleeve_btn.focus_neighbor_bottom = slv_pick_btn.get_path()
+	mat_btn.focus_neighbor_bottom = mat_pick_btn.get_path()
+	slv_prev.focus_neighbor_bottom = ai_toggles[0].get_path()
+	slv_pick_btn.focus_neighbor_bottom = ai_toggles[0].get_path()
+	slv_next.focus_neighbor_bottom = ai_toggles[1].get_path()
+	mat_prev.focus_neighbor_bottom = ai_toggles[1].get_path()
+	mat_pick_btn.focus_neighbor_bottom = ai_toggles[2].get_path()
+	mat_next.focus_neighbor_bottom = ai_toggles[2].get_path()
+	for tog_b in ai_toggles:
+		tog_b.focus_neighbor_top = slv_pick_btn.get_path()
+		tog_b.focus_neighbor_bottom = load_btn.get_path()
+	load_btn.focus_neighbor_top = ai_toggles[1].get_path()
 
 	load_btn.pressed.connect(func():
 		var cache := _load_deck_cache()
 		var cache_keys := cache.keys()
 		if cache_keys.is_empty():
 			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
-				engine.hud_manager.show_toast("Import at least one deck in Deck Library first!", Color(0.95, 0.45, 0.35, 1.0))
+				engine.hud_manager.show_toast("Import at least one deck in Deck Management first!", Color(0.95, 0.45, 0.35, 1.0))
 			return
 		var selections := {}
 		var opt1: HUDManager.ScrollableSelectButton = player_dropdowns[1]
@@ -1025,18 +1259,72 @@ func show_deck_selector_ui() -> void:
 		title.text = "DECK MANAGEMENT" if tab_idx == 0 else ("SETTINGS" if tab_idx == 1 else "SINGLE PLAYER SETUP")
 
 	var _current_tab := [0]
+	var _nav_tw := [null]
 	var _open_setup_tab := func(t_idx: int):
 		_current_tab[0] = t_idx
-		splash_center.visible = false
-		center_container.visible = true
-		_switch_tab.call(t_idx)
-		if t_idx == 0: url_input.grab_focus()
-		elif t_idx == 1: pm_btn.grab_focus()
-		else: load_btn.grab_focus()
+		if _nav_tw[0] != null and (_nav_tw[0] as Tween).is_valid():
+			(_nav_tw[0] as Tween).kill()
+		var from_splash := splash_center.visible
+		var dst: Control = single_player_screen if t_idx == 2 else center_container
+		var other: Control = center_container if t_idx == 2 else single_player_screen
+		other.visible = false
+		other.scale = Vector2.ONE
+		other.modulate.a = 1.0
+		if t_idx == 2:
+			_update_cmd_preview.call()
+		else:
+			_switch_tab.call(t_idx)
+		if from_splash:
+			splash_center.pivot_offset = splash_center.size * 0.5
+			dst.pivot_offset = dst.size * 0.5
+			dst.visible = true
+			dst.scale = Vector2(0.86, 0.86)
+			dst.modulate.a = 0.0
+			var tw := canvas.create_tween().set_parallel(true)
+			_nav_tw[0] = tw
+			tw.tween_property(splash_center, "scale", Vector2(1.20, 1.20), 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			tw.tween_property(splash_center, "modulate:a", 0.0, 0.48).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.tween_property(dst, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.tween_property(dst, "modulate:a", 1.0, 0.54).set_delay(0.08).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.chain().tween_callback(func():
+				splash_center.visible = false
+				splash_center.scale = Vector2.ONE
+				splash_center.modulate.a = 1.0
+			)
+		else:
+			dst.visible = true
+			dst.scale = Vector2.ONE
+			dst.modulate.a = 1.0
+		if t_idx == 2: load_btn.grab_focus()
+		elif t_idx == 0: url_input.grab_focus()
+		else: pm_btn.grab_focus()
 
 	var _show_splash := func():
-		center_container.visible = false
+		if _nav_tw[0] != null and (_nav_tw[0] as Tween).is_valid():
+			(_nav_tw[0] as Tween).kill()
+		var src: Control = single_player_screen if single_player_screen.visible else center_container
+		if not src.visible:
+			splash_center.visible = true
+			splash_center.scale = Vector2.ONE
+			splash_center.modulate.a = 1.0
+			splash_play_btn.grab_focus()
+			return
+		src.pivot_offset = src.size * 0.5
+		splash_center.pivot_offset = splash_center.size * 0.5
 		splash_center.visible = true
+		splash_center.scale = Vector2(1.20, 1.20)
+		splash_center.modulate.a = 0.0
+		var tw := canvas.create_tween().set_parallel(true)
+		_nav_tw[0] = tw
+		tw.tween_property(src, "scale", Vector2(0.84, 0.84), 0.52).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		tw.tween_property(src, "modulate:a", 0.0, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(splash_center, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(splash_center, "modulate:a", 1.0, 0.54).set_delay(0.08).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.chain().tween_callback(func():
+			src.visible = false
+			src.scale = Vector2.ONE
+			src.modulate.a = 1.0
+		)
 		splash_play_btn.grab_focus()
 
 	splash_play_btn.pressed.connect(func():
@@ -1044,11 +1332,38 @@ func show_deck_selector_ui() -> void:
 	)
 	splash_lib_btn.pressed.connect(func(): _open_setup_tab.call(0))
 	splash_set_btn.pressed.connect(func(): _open_setup_tab.call(1))
+	var _zoom_back_from_mp := func():
+		if not is_instance_valid(canvas) or not is_instance_valid(splash_center): return
+		if _nav_tw[0] != null and (_nav_tw[0] as Tween).is_valid():
+			(_nav_tw[0] as Tween).kill()
+		splash_center.pivot_offset = splash_center.size * 0.5
+		splash_center.visible = true
+		splash_center.scale = Vector2(1.20, 1.20)
+		splash_center.modulate.a = 0.0
+		var tw := canvas.create_tween().set_parallel(true)
+		_nav_tw[0] = tw
+		tw.tween_property(splash_center, "scale", Vector2.ONE, 0.62).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tw.tween_property(splash_center, "modulate:a", 1.0, 0.54).set_delay(0.08).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		splash_play_btn.grab_focus()
+
 	splash_mp_btn.pressed.connect(func():
 		if engine.hud_manager and engine.hud_manager.has_method("open_multiplayer_lobby"):
-			engine.hud_manager.open_multiplayer_lobby()
+			if _nav_tw[0] != null and (_nav_tw[0] as Tween).is_valid():
+				(_nav_tw[0] as Tween).kill()
+			splash_center.pivot_offset = splash_center.size * 0.5
+			var tw := canvas.create_tween().set_parallel(true)
+			_nav_tw[0] = tw
+			tw.tween_property(splash_center, "scale", Vector2(1.20, 1.20), 0.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+			tw.tween_property(splash_center, "modulate:a", 0.0, 0.48).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tw.chain().tween_callback(func():
+				splash_center.visible = false
+				splash_center.scale = Vector2.ONE
+				splash_center.modulate.a = 1.0
+			)
+			engine.hud_manager.open_multiplayer_lobby(_zoom_back_from_mp)
 	)
 	back_title_btn.pressed.connect(_show_splash)
+	sp_back_btn.pressed.connect(_show_splash)
 
 	# Controller LB/RB tab switching & B/Esc back-to-title
 	var nav_node := Node.new()
@@ -1077,7 +1392,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if center_container.visible: _open_setup_tab.call((int(_current_tab[0]) + 1) % 3)
 	)
 	nav_node.set("on_back", func():
-		if center_container.visible: _show_splash.call()
+		if center_container.visible or single_player_screen.visible: _show_splash.call()
 	)
 	canvas.add_child(nav_node)
 
@@ -1657,6 +1972,8 @@ func load_and_spawn_all_decks(selections: Dictionary) -> void:
 			engine.hud_manager.update_loading_progress(progress, "Loaded Player %d deck..." % pid)
 			if _pending_deck_loads <= 0:
 				engine.hud_manager.hide_loading_screen()
+				if engine.has_method("play_room_entry_transition"):
+					engine.play_room_entry_transition()
 				if engine.sound_manager and engine.sound_manager.has_method("start_game_playlist"):
 					engine.sound_manager.start_game_playlist()
 				if engine.has_method("start_first_player_decision"):

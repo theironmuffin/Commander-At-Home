@@ -317,10 +317,23 @@ static func setup_room(engine: Node) -> void:
 	var chan_light := OmniLight3D.new()
 	chan_light.position = Vector3(0.0, 8.8, 0.0)
 	chan_light.light_color = Color(1.0, 0.92, 0.78, 1.0)
-	chan_light.light_energy = 3.4
+	chan_light.light_energy = 3.1
 	chan_light.omni_range = 42.0
 	chan_light.shadow_enabled = false
 	room.add_child(chan_light)
+
+	var table_spot := SpotLight3D.new()
+	table_spot.name = "TabletopSpotlight"
+	table_spot.position = Vector3(0.0, 9.6, 0.0)
+	table_spot.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	table_spot.light_color = Color(1.0, 0.96, 0.88, 1.0)
+	table_spot.light_energy = 1.65
+	table_spot.spot_range = 24.0
+	table_spot.spot_angle = 54.0
+	table_spot.spot_attenuation = 0.85
+	table_spot.shadow_enabled = not (OS.get_name() in ["Android", "iOS"])
+	table_spot.shadow_bias = 0.04
+	room.add_child(table_spot)
 
 	# Wall Sconces (physical fixture + warm glow) centered on all 4 walls
 	var sconce_defs := [

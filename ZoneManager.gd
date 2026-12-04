@@ -186,27 +186,35 @@ func update_battlefield_positions(animated: bool = false) -> void:
 		if not engine.player_stations.has(pid): continue
 		var st: Dictionary = engine.player_stations[pid]
 		var lands_anc: Node3D = st["lands_anchor"]
+		var support_anc: Node3D = st.get("support_anchor", st["non_lands_anchor"])
 		var non_lands_anc: Node3D = st["non_lands_anchor"]
 		var opp_lands: Array[Node3D] = []
-		var opp_non_lands: Array[Node3D] = []
-		for c in engine.battlefield_lands:
-			if is_instance_valid(c) and engine.get_card_controller_id(c) == pid:
-				if c.get_parent() != lands_anc:
-					var gt_l: Transform3D = c.global_transform
-					c.reparent(lands_anc, true)
-					c.global_transform = gt_l
+		var opp_support_left: Array[Node3D] = []
+		var opp_support_pws: Array[Node3D] = []
+		var opp_creatures: Array[Node3D] = []
+		for c in engine.battlefield_lands + engine.battlefield_non_lands:
+			if not is_instance_valid(c) or engine.get_card_controller_id(c) != pid: continue
+			if c.get("attached_to") != null: continue
+			var is_creat_row := MagicRules.is_creature(c.card_data, 0, c)
+			var dst_anc: Node3D = non_lands_anc if is_creat_row else (lands_anc if MagicRules.is_land(c.card_data) else support_anc)
+			if c.get_parent() != dst_anc:
+				var gt_c: Transform3D = c.global_transform
+				c.reparent(dst_anc, true)
+				c.global_transform = gt_c
+			if is_creat_row:
+				opp_creatures.append(c)
+			elif MagicRules.is_land(c.card_data):
 				opp_lands.append(c)
-		for c in engine.battlefield_non_lands:
-			if is_instance_valid(c) and engine.get_card_controller_id(c) == pid:
-				if c.get_parent() != non_lands_anc:
-					var gt_n: Transform3D = c.global_transform
-					c.reparent(non_lands_anc, true)
-					c.global_transform = gt_n
-				opp_non_lands.append(c)
+			elif MagicRules.is_planeswalker(c.card_data):
+				opp_support_pws.append(c)
+			else:
+				opp_support_left.append(c)
 		if not opp_lands.is_empty() and lands_anc:
 			_arrange_cards_in_row(opp_lands, engine.battlefield_lands_spacing_x, 0.0, 0.0, animated, null, lands_anc)
-		if not opp_non_lands.is_empty() and non_lands_anc:
-			_arrange_cards_in_row(opp_non_lands, engine.battlefield_non_lands_spacing_x, 0.0, 0.0, animated, null, non_lands_anc)
+		if (not opp_support_left.is_empty() or not opp_support_pws.is_empty()) and support_anc:
+			_arrange_split_support_row(opp_support_left, opp_support_pws, engine.battlefield_non_lands_spacing_x, animated, support_anc)
+		if not opp_creatures.is_empty() and non_lands_anc:
+			_arrange_cards_in_row(opp_creatures, engine.battlefield_non_lands_spacing_x, 0.0, 0.0, animated, null, non_lands_anc)
 	for perm in engine.battlefield_lands + engine.battlefield_non_lands:
 		if is_instance_valid(perm):
 			if perm.has_method("set_hand_light_layer"):
@@ -255,15 +263,83 @@ func reposition_all_piles() -> void:
 			var depth_y: float = float(mini(i, 24)) * 0.0055
 			_start_card_tween(c, Vector3(fan_idx * 0.012 + float(j["dx"]) * 0.7, depth_y, fan_idx * 0.014 + float(j["dz"]) * 0.7), Vector3(0.0, float(j["dyaw"]) * 1.1, 0.0), 0.25)
 
-func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z_pos: float, animated: bool, _tween: Tween, parent_anchor: Node3D = null) -> void:
-	# Group same-named cards (separated by tapped state) into stacks of up to max_stack_group_size (5)
-	var max_per_stack: int = max(1, engine.max_stack_group_size)
+func _build_card_stacks(cards: Array[Node3D]) -> Array[Array]:
 	var stacks: Array[Array] = []
-	var group_lookup: Dictionary = {} # key -> index of current non-full stack in `stacks`
+	var group_lookup: Dictionary = {}
+	for card in cards:
+		if not is_instance_valid(card): continue
+		var c_name: String = str(card.card_data.get("name", "Card"))
+		var c_tl := MagicRules.get_card_type_line(card.card_data).to_lower()
+		var is_dense_ok: bool = ("basic" in c_tl and "land" in c_tl) or ("token" in c_tl) or bool(card.get("is_token"))
+		var max_per_stack: int = maxi(6, engine.max_stack_group_size) if is_dense_ok else maxi(1, engine.max_stack_group_size)
+		var key: String = "%s|%s" % [c_name, "T" if card.is_tapped else "U"]
+		var placed := false
+		if group_lookup.has(key):
+			var stack_idx: int = int(group_lookup[key])
+			if stacks[stack_idx].size() < max_per_stack:
+				stacks[stack_idx].append(card)
+				placed = true
+		if not placed:
+			stacks.append([card])
+			group_lookup[key] = stacks.size() - 1
+	return stacks
+
+func _arrange_split_support_row(left_cards: Array[Node3D], right_cards: Array[Node3D], spacing: float, animated: bool, parent_anchor: Node3D) -> void:
+	if left_cards.is_empty():
+		_arrange_cards_in_row(right_cards, spacing, 0.0, 0.0, animated, null, parent_anchor)
+		return
+	if right_cards.is_empty():
+		_arrange_cards_in_row(left_cards, spacing, 0.0, 0.0, animated, null, parent_anchor)
+		return
+	var l_stacks := _build_card_stacks(left_cards)
+	var r_stacks := _build_card_stacks(right_cards)
+	var max_w: float = minf(engine.max_battlefield_width, 5.3)
+	var total_cnt: int = l_stacks.size() + r_stacks.size()
+	var gap_extra: float = 0.55
+	var act_spacing: float = spacing
+	var raw_w: float = float(max(0, total_cnt - 1)) * spacing + gap_extra
+	if raw_w > max_w and total_cnt > 1:
+		act_spacing = maxf(0.32, (max_w - gap_extra) / float(total_cnt - 1))
+	var total_w: float = float(max(0, total_cnt - 1)) * act_spacing + gap_extra
+	var cur_x: float = -total_w * 0.5
+	for s_idx in range(l_stacks.size()):
+		_position_stack_at(l_stacks[s_idx], cur_x, 0.0, 0.0, animated, parent_anchor)
+		cur_x += act_spacing
+	cur_x += gap_extra
+	for s_idx in range(r_stacks.size()):
+		_position_stack_at(r_stacks[s_idx], cur_x, 0.0, 0.0, animated, parent_anchor)
+		cur_x += act_spacing
+
+func _position_stack_at(stack_cards: Array, base_x: float, y_pos: float, z_pos: float, animated: bool, parent_anchor: Node3D) -> void:
+	for j in range(stack_cards.size()):
+		var card: Node3D = stack_cards[j]
+		if parent_anchor != null and card.get_parent() != parent_anchor:
+			var gt := card.global_transform
+			card.reparent(parent_anchor, true)
+			card.global_transform = gt
+		var cascade_offset := Vector3(j * 0.025, j * 0.004, j * 0.025)
+		var jit := _get_card_jitter(card)
+		var lk_cnt: int = (card.get_meta("linked_exiled_cards") as Array).size() if card.has_meta("linked_exiled_cards") else 0
+		var linked_lift: float = (0.010 + 0.010 * float(lk_cnt)) if lk_cnt > 0 else 0.0
+		var target_pos := Vector3(base_x + float(jit["dx"]), y_pos + linked_lift, z_pos + float(jit["dz"])) + cascade_offset
+		var target_rot := Vector3(0.0, (deg_to_rad(-90.0) if card.is_tapped else 0.0) + float(jit["dyaw"]), 0.0)
+		if animated:
+			_start_card_tween(card, target_pos, target_rot, 0.35)
+		else:
+			_kill_card_tweens(card)
+			card.position = target_pos
+			card.rotation = target_rot
+
+func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z_pos: float, animated: bool, _tween: Tween, parent_anchor: Node3D = null) -> void:
+	var stacks: Array[Array] = []
+	var group_lookup: Dictionary = {}
 
 	for card in cards:
 		if not is_instance_valid(card): continue
 		var c_name: String = str(card.card_data.get("name", "Card"))
+		var c_tl := MagicRules.get_card_type_line(card.card_data).to_lower()
+		var is_dense_ok: bool = ("basic" in c_tl and "land" in c_tl) or ("token" in c_tl) or bool(card.get("is_token"))
+		var max_per_stack: int = maxi(6, engine.max_stack_group_size) if is_dense_ok else maxi(1, engine.max_stack_group_size)
 		var key: String = "%s|%s" % [c_name, "T" if card.is_tapped else "U"]
 
 		var placed := false
@@ -279,63 +355,76 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 
 	if stacks.is_empty(): return
 
-	var max_w: float = engine.max_battlefield_width
+	var max_w: float = minf(engine.max_battlefield_width, 5.3)
 	var num_stacks: int = stacks.size()
-	var row_width: float = minf(float(max(0, num_stacks - 1)) * spacing, max_w)
-	var actual_spacing: float = row_width / float(max(1, num_stacks - 1)) if num_stacks > 1 else spacing
-	var start_x: float = -row_width / 2.0
+	var sub_rows: Array = [stacks]
+	var sub_z_offsets: Array[float] = [0.0]
+	if num_stacks > 9:
+		var split_at := ceili(float(num_stacks) / 2.0)
+		sub_rows = [stacks.slice(0, split_at), stacks.slice(split_at)]
+		sub_z_offsets = [-0.28, 0.28]
 
-	for s_idx in range(num_stacks):
-		var stack_cards: Array = stacks[s_idx]
-		var base_x: float = start_x + (s_idx * actual_spacing)
-		for j in range(stack_cards.size()):
-			var card: Node3D = stack_cards[j]
-			if parent_anchor != null and card.get_parent() != parent_anchor:
-				var gt := card.global_transform
-				card.reparent(parent_anchor, true)
-				card.global_transform = gt
-			var cascade_offset := Vector3(j * 0.04, j * 0.004, j * 0.06)
-			var atk_offset := Vector3.ZERO
-			if card.is_on_battlefield and bool(card.get("is_attacking")):
-				if parent_anchor == null:
-					atk_offset = Vector3(0.0, 0.06, -0.65)
-				else:
-					var dir_local: Vector3 = parent_anchor.to_local(Vector3.ZERO) - parent_anchor.to_local(parent_anchor.global_position)
-					dir_local.y = 0.0
-					if dir_local.length() > 0.01:
-						atk_offset = dir_local.normalized() * 0.65 + Vector3(0.0, 0.06, 0.0)
-			var jit := _get_card_jitter(card)
-			var lk_cnt: int = (card.get_meta("linked_exiled_cards") as Array).size() if card.has_meta("linked_exiled_cards") else 0
-			var linked_lift: float = (0.010 + 0.010 * float(lk_cnt)) if lk_cnt > 0 else 0.0
-			var target_pos := Vector3(base_x + float(jit["dx"]), y_pos + linked_lift, z_pos + float(jit["dz"])) + cascade_offset + atk_offset
-			var target_rot := Vector3(0.0, (deg_to_rad(-90.0) if card.is_tapped else 0.0) + float(jit["dyaw"]), 0.0)
-			if animated:
-				_start_card_tween(card, target_pos, target_rot, 0.35)
-			else:
-				_kill_card_tweens(card)
-				card.position = target_pos
-				card.rotation = target_rot
-			if "attachments" in card and not card.attachments.is_empty():
-				for a_idx in range(card.attachments.size()):
-					var att: Node3D = card.attachments[a_idx]
-					if not is_instance_valid(att): continue
-					if parent_anchor != null and att.get_parent() != parent_anchor:
-						var gt_att := att.global_transform
-						att.reparent(parent_anchor, true)
-						att.global_transform = gt_att
-					att.is_tapped = false
-					var att_pos := target_pos + Vector3(-0.08 * float(a_idx + 1), -0.004 * float(a_idx + 1), -0.14 * float(a_idx + 1))
-					var att_rot := Vector3.ZERO
-					if animated:
-						_start_card_tween(att, att_pos, att_rot, 0.35)
+	for sr_idx in range(sub_rows.size()):
+		var sr_stacks: Array = sub_rows[sr_idx]
+		var sr_z_off: float = sub_z_offsets[sr_idx]
+		var sr_cnt: int = sr_stacks.size()
+		var row_width: float = minf(float(max(0, sr_cnt - 1)) * spacing, max_w)
+		var actual_spacing: float = row_width / float(max(1, sr_cnt - 1)) if sr_cnt > 1 else spacing
+		var start_x: float = -row_width / 2.0
+
+		for s_idx in range(sr_cnt):
+			var stack_cards: Array = sr_stacks[s_idx]
+			var base_x: float = start_x + (s_idx * actual_spacing)
+			for j in range(stack_cards.size()):
+				var card: Node3D = stack_cards[j]
+				if parent_anchor != null and card.get_parent() != parent_anchor:
+					var gt := card.global_transform
+					card.reparent(parent_anchor, true)
+					card.global_transform = gt
+				var cascade_offset := Vector3(j * 0.025, j * 0.004, sr_z_off + j * 0.025)
+				var atk_offset := Vector3.ZERO
+				if card.is_on_battlefield and bool(card.get("is_attacking")):
+					if parent_anchor == null:
+						atk_offset = Vector3(0.0, 0.06, -0.65)
 					else:
-						_kill_card_tweens(att)
-						att.position = att_pos
-						att.rotation = att_rot
+						var dir_local: Vector3 = parent_anchor.to_local(Vector3.ZERO) - parent_anchor.to_local(parent_anchor.global_position)
+						dir_local.y = 0.0
+						if dir_local.length() > 0.01:
+							atk_offset = dir_local.normalized() * 0.65 + Vector3(0.0, 0.06, 0.0)
+				var jit := _get_card_jitter(card)
+				var lk_cnt: int = (card.get_meta("linked_exiled_cards") as Array).size() if card.has_meta("linked_exiled_cards") else 0
+				var linked_lift: float = (0.010 + 0.010 * float(lk_cnt)) if lk_cnt > 0 else 0.0
+				var target_pos := Vector3(base_x + float(jit["dx"]), y_pos + linked_lift, z_pos + float(jit["dz"])) + cascade_offset + atk_offset
+				var target_rot := Vector3(0.0, (deg_to_rad(-90.0) if card.is_tapped else 0.0) + float(jit["dyaw"]), 0.0)
+				if animated:
+					_start_card_tween(card, target_pos, target_rot, 0.35)
+				else:
+					_kill_card_tweens(card)
+					card.position = target_pos
+					card.rotation = target_rot
+				if "attachments" in card and not card.attachments.is_empty():
+					for a_idx in range(card.attachments.size()):
+						var att: Node3D = card.attachments[a_idx]
+						if not is_instance_valid(att): continue
+						if parent_anchor != null and att.get_parent() != parent_anchor:
+							var gt_att := att.global_transform
+							att.reparent(parent_anchor, true)
+							att.global_transform = gt_att
+						att.is_tapped = false
+						var att_pos := target_pos + Vector3(-0.08 * float(a_idx + 1), -0.004 * float(a_idx + 1), -0.14 * float(a_idx + 1))
+						var att_rot := Vector3.ZERO
+						if animated:
+							_start_card_tween(att, att_pos, att_rot, 0.35)
+						else:
+							_kill_card_tweens(att)
+							att.position = att_pos
+							att.rotation = att_rot
 
 var _next_timestamp_seq: int = 1
 
 func remove_from_battlefield(card_node: Node3D) -> void:
+	if card_node and is_instance_valid(card_node) and card_node.has_meta("copy_of_card_data"):
+		card_node.remove_meta("copy_of_card_data")
 	_release_linked_exile_for_host(card_node)
 	var was_on_bf_rem: bool = card_node != null and is_instance_valid(card_node) and bool(card_node.get("is_on_battlefield"))
 	if was_on_bf_rem:
@@ -460,7 +549,8 @@ func move_to_bottom_library(card_node: Node3D) -> void:
 
 	for i in range(lib_list.size()):
 		var c: Node3D = lib_list[i]
-		_start_card_tween(c, Vector3(0.0, i * engine.card_thickness, 0.0), Vector3.ZERO, 0.35)
+		if is_instance_valid(c):
+			_start_card_tween(c, Vector3(0.0, i * engine.card_thickness, 0.0), Vector3(0.0, 0.0, PI), 0.35)
 	update_zone_counters()
 
 func move_to_command_zone(card_node: Node3D) -> void:
@@ -507,7 +597,9 @@ func move_to_stack(card_node: Node3D) -> void:
 	card_node.reparent(engine.central_stack_anchor, true)
 	card_node.global_transform = global_trans
 
-	engine.event_ledger.log_event(GameEventLedger.EventType.STACK_PUSHED, {"card_name": card_node.card_data.get("name", "")})
+	var sp_tgt: Variant = card_node.get_meta("chosen_target") if card_node.has_meta("chosen_target") else null
+	var sp_tdesc: String = engine.describe_target_for_log(sp_tgt) if engine.has_method("describe_target_for_log") else ""
+	engine.event_ledger.log_event(GameEventLedger.EventType.STACK_PUSHED, {"kind": "spell", "player_id": engine.get_card_owner_id(card_node), "card_name": card_node.card_data.get("name", ""), "target_desc": sp_tdesc})
 	update_hand_positions(true)
 
 	var idx: int = engine.active_stack.size() - 1
@@ -645,7 +737,6 @@ func _update_linked_exile_for_host(host_node: Node3D) -> void:
 	if host_parent == null: return
 	var lk: Array = host_node.get_meta("linked_exiled_cards")
 	var new_proxies: Array = []
-	var slot := 0
 	for c_v in lk:
 		if not (c_v is Node3D) or not is_instance_valid(c_v): continue
 		var cn := c_v as Node3D
@@ -663,7 +754,6 @@ func _update_linked_exile_for_host(host_node: Node3D) -> void:
 		if proxy.has_method("set_exiled_under_tint"):
 			proxy.set_exiled_under_tint(true)
 		new_proxies.append(proxy)
-		slot += 1
 	if not new_proxies.is_empty():
 		host_node.set_meta("linked_exile_proxies", new_proxies)
 		var min_host_y := 0.010 + 0.010 * float(new_proxies.size())
@@ -778,6 +868,9 @@ func _animate_to_pile(card_node: Node3D, anchor: Node3D, y_offset: float, stack_
 	card_node.reparent(anchor, true)
 	card_node.global_transform = global_trans
 
+	if bool(card_node.get("in_library")):
+		_start_card_tween(card_node, Vector3(0.0, y_offset, 0.0), Vector3(0.0, 0.0, PI), 0.35)
+		return
 	var fan_idx: int = stack_index % 8
 	var depth_y: float = maxf(y_offset, float(mini(stack_index, 24)) * 0.0055)
 	var yaw_j: float = float(((stack_index * 37) % 9) - 4) * 0.014
@@ -823,6 +916,10 @@ func move_to_battlefield_from_zone(card_node: Node3D, controller_id: int, enter_
 			card_node.modify_named_counter("loyalty", start_loy)
 	if is_land_card: engine.battlefield_lands.append(card_node)
 	else: engine.battlefield_non_lands.append(card_node)
+	if MagicRules.is_saga(card_node.card_data) and card_node.has_method("modify_named_counter"):
+		card_node.modify_named_counter("lore", 1)
+		if engine.has_method("_trigger_saga_chapters"):
+			engine._trigger_saga_chapters(card_node, 1)
 	if _get_eb(): _get_eb().notify_etb(card_node, "Graveyard")
 	engine.check_and_queue_triggers("ETB", card_node)
 	update_battlefield_positions(true)

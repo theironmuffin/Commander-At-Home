@@ -570,6 +570,8 @@ func _step_single_phase() -> void:
 					if "has_deathtouch_damage" in c: c.has_deathtouch_damage = false
 					if c.has_method("refresh_visual_status"): c.refresh_visual_status()
 					if c.has_meta("temp_granted_keywords"): c.remove_meta("temp_granted_keywords")
+					for tm_k in ["temp_added_types", "temp_removed_types", "temp_type_replace", "temp_added_colors", "temp_color_replace"]:
+						if c.has_meta(tm_k): c.remove_meta(tm_k)
 					if c.has_meta("base_pt_override") and (c.has_meta("base_pt_until_eot") or c.has_meta("animated_until_eot") or not MagicRules.is_land(c.card_data)):
 						c.remove_meta("base_pt_override")
 						c.remove_meta("base_pt_until_eot")
@@ -588,6 +590,11 @@ func _step_single_phase() -> void:
 						engine.zone_manager.update_battlefield_positions(true)
 		TurnPhase.CLEANUP:
 			engine.empty_mana_pool()
+			engine.run_state_based_actions()
+			if not engine.active_stack.is_empty():
+				priority_player_id = active_player_id
+				if _get_eb(): _get_eb().notify_phase(current_turn_phase)
+				return
 			if engine.battlefield_day_night == "Day" and engine.spells_cast_this_turn == 0:
 				engine.set_day_night("Night")
 			elif engine.battlefield_day_night == "Night" and engine.spells_cast_this_turn >= 2:
@@ -626,9 +633,19 @@ func _step_single_phase() -> void:
 			for po in to_phase_out:
 				po.set_meta("phased_out", true)
 				po.visible = false
+				if "attachments" in po:
+					for att_o in po.attachments:
+						if is_instance_valid(att_o):
+							att_o.set_meta("phased_out", true)
+							att_o.visible = false
 			for pi in to_phase_in:
 				pi.remove_meta("phased_out")
 				pi.visible = true
+				if "attachments" in pi:
+					for att_i in pi.attachments:
+						if is_instance_valid(att_i):
+							att_i.remove_meta("phased_out")
+							att_i.visible = true
 			engine.zone_manager.untap_all(active_player_id)
 			if engine.player_statuses.has(active_player_id):
 				(engine.player_statuses[active_player_id] as Array).erase("Protected")
@@ -660,7 +677,7 @@ func _has_upkeep_or_draw_trigger(phase: TurnPhase) -> bool:
 		var oracle: String = str(MagicRules.get_card_attribute(perm.card_data, "oracle_text", "")).to_lower()
 		if phase == TurnPhase.UPKEEP and ("beginning of your upkeep" in oracle or "beginning of each upkeep" in oracle):
 			return true
-		if phase == TurnPhase.DRAW_STEP and ("whenever you draw" in oracle or "beginning of your draw" in oracle):
+		if phase == TurnPhase.DRAW_STEP and ("whenever you draw" in oracle or "beginning of your draw" in oracle or "beginning of each player's draw" in oracle or "beginning of each opponent's draw" in oracle or "draw step" in oracle):
 			return true
 	return false
 

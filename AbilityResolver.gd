@@ -50,15 +50,30 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 
 	var all_perms: Array = engine.battlefield_lands + engine.battlefield_non_lands
 
-	# 1. "you control two or more other lands" / "you control two or fewer other lands"
-	if "other lands" in cond:
-		var other_land_count := 0
-		for p in engine.battlefield_lands:
-			if is_instance_valid(p) and p != source and engine.get_card_owner_id(p) == owner_id:
-				other_land_count += 1
-		if "two or more" in cond: return other_land_count >= 2
-		if "two or fewer" in cond: return other_land_count <= 2
-		if "three or more" in cond: return other_land_count >= 3
+	# 1. "you control [N] or more/fewer [other] [basic|nonbasic|nonland] <type>" (Prairie Stream, Fastlands, Gingerbread Cabin, etc.)
+	if (" or more " in cond or " or fewer " in cond) and not ("life" in cond) and not ("opponents" in cond):
+		var oth_rx := MagicRules.rx("([a-z0-9]+)\\s+or\\s+(more|fewer)\\s+(?:(other)\\s+)?(?:(basic|nonbasic|nonland)\\s+)?([a-z]+)")
+		var oth_m := oth_rx.search(cond)
+		if oth_m:
+			var req_oth := maxi(1, _extract_number("x " + oth_m.get_string(1), "x "))
+			var cmp_mode := oth_m.get_string(2)
+			var has_other := not oth_m.get_string(3).is_empty()
+			var qual := oth_m.get_string(4).strip_edges().to_lower()
+			var raw_sub := oth_m.get_string(5).strip_edges().to_lower()
+			if raw_sub.ends_with("s") and not raw_sub.ends_with("ss"):
+				raw_sub = raw_sub.substr(0, raw_sub.length() - 1)
+			var other_cnt := 0
+			for p in all_perms:
+				if not is_instance_valid(p) or not p.is_on_battlefield: continue
+				if has_other and p == source: continue
+				if engine.get_card_owner_id(p) != owner_id: continue
+				var p_tl := MagicRules.get_card_type_line(p.card_data).to_lower()
+				if qual == "basic" and not ("basic" in p_tl): continue
+				if qual == "nonbasic" and ("basic" in p_tl): continue
+				if qual == "nonland" and MagicRules.is_land(p.card_data): continue
+				if raw_sub == "permanent" or (raw_sub == "land" and MagicRules.is_land(p.card_data)) or (raw_sub == "creature" and MagicRules.is_creature(p.card_data, 0, p)) or (raw_sub in p_tl):
+					other_cnt += 1
+			return (other_cnt >= req_oth) if cmp_mode == "more" else (other_cnt <= req_oth)
 
 	# 2. "you have two or more opponents" (Battlebond / Crowdlands)
 	if "two or more opponents" in cond:
@@ -90,6 +105,10 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 	if "life" in cond and "you have " in cond:
 		var amt := _extract_number(cond, "you have ")
 		return int(engine.player_life.get(owner_id, 0)) >= amt
+
+	# 4b. "this artifact/creature/permanent is untapped" (Howling Mine, etc.)
+	if "is untapped" in cond and source != null and is_instance_valid(source):
+		return not bool(source.is_tapped)
 
 	# 5. Linked-exile card type checks ("it's a land card", "it's a nonland card", etc.)
 	if cond.begins_with("it's ") or cond.begins_with("it is "):
@@ -279,6 +298,18 @@ static func _run_clause_chain(clauses: Array[String], idx: int, source: Node3D, 
 	var next_step := func(did_ok: bool):
 		_run_clause_chain(clauses, idx + 1, source, target, engine, owner_id, did_ok)
 
+	if ("at the beginning of the next end step" in c_lower or "at the beginning of your next end step" in c_lower or "at the beginning of the end step" in c_lower) and engine and engine.has_method("register_delayed_end_step_trigger"):
+		var only_own := "your next end step" in c_lower
+		var cleaned_del := c
+		for del_tok in ["at the beginning of your next end step,", "at the beginning of your next end step", "at the beginning of the next end step,", "at the beginning of the next end step", "at the beginning of the end step,", "at the beginning of the end step"]:
+			var dp := cleaned_del.to_lower().find(del_tok)
+			if dp != -1:
+				cleaned_del = (cleaned_del.substr(0, dp) + cleaned_del.substr(dp + del_tok.length())).strip_edges()
+		var del_tgt: Variant = target if target != null else source
+		engine.register_delayed_end_step_trigger(cleaned_del, source, del_tgt, owner_id, only_own)
+		_run_clause_chain(clauses, idx + 1, source, target, engine, owner_id, true)
+		return
+
 	# Handle "<action> unless that player / its controller / they pays {cost}" (e.g. Rhystic Study, Mystic Remora, Esper Sentinel)
 	var tax_rx := MagicRules.rx("^(.*?)\\s+unless\\s+(?:that player|its controller|they)\\s+pays?\\s+((?:\\{[^\\}]+\\})+)")
 	var tax_m := tax_rx.search(c_lower)
@@ -367,6 +398,23 @@ static func _execute_clause_async(clause: String, source: Node3D, target: Varian
 		var r6: int = engine.roll_3d_die_for_player(owner_id, 6, str(source.card_data.get("name", "")) if source else "")
 		on_done.call(r6 >= 4)
 		return
+	var lvl_rx := MagicRules.rx("^level\\s+(\\d+)$")
+	var lvl_m := lvl_rx.search(c_l)
+	if lvl_m:
+		var new_lvl: int = lvl_m.get_string(1).to_int()
+		if source != null and is_instance_valid(source) and source.is_on_battlefield and "class_level" in source:
+			if int(source.class_level) == new_lvl - 1:
+				source.class_level = new_lvl
+				if source.has_method("refresh_visual_status"):
+					source.refresh_visual_status()
+				if engine:
+					ContinuousEffectsEngine.recalculate_layers(engine.battlefield_lands, engine.battlefield_non_lands, engine)
+					if engine.has_method("spawn_floating_3d_text"):
+						engine.spawn_floating_3d_text(source, "Level %d!" % new_lvl, Color(0.55, 0.88, 1.0))
+					if engine.has_method("check_and_queue_triggers"):
+						engine.check_and_queue_triggers("CLASS_LEVEL_UP", source, owner_id)
+		on_done.call(true)
+		return
 	if c_l == "proliferate" or c_l.begins_with("proliferate "):
 		_handle_proliferate(engine, owner_id, on_done)
 		return
@@ -454,6 +502,8 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 	var c := clause.to_lower().strip_edges()
 	if c.is_empty(): return
 
+	if "look at the top " in c and "library" in c:
+		_handle_look_top_cards(c, engine, owner_id); return
 	if ("on top of" in c or "on the bottom of" in c) and "library" in c:
 		_handle_put_on_library(c, source, target, engine, owner_id); return
 	if "search your library" in c or "searches their library" in c or "search their library" in c:
@@ -549,6 +599,20 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 			if engine and engine.has_method("check_and_queue_triggers"):
 				engine.check_and_queue_triggers("MONSTROUS", source, owner_id)
 		return
+	if "amass " in c:
+		_handle_amass(c, engine, owner_id); return
+	if "becomes " in c and ("until end of turn" in c or "in addition to" in c or "loses all other" in c or "colorless" in c or "white" in c or "blue" in c or "black" in c or "red" in c or "green" in c):
+		_handle_type_and_color_shift(c, source, target, engine, owner_id); return
+	if ("create " in c or "creates " in c) and "token" in c:
+		if "copy of" in c:
+			var copy_src: Node3D = (target as Node3D) if (target is Node3D and is_instance_valid(target)) else source
+			if copy_src != null and is_instance_valid(copy_src) and engine and engine.has_method("_spawn_new_token"):
+				var cd: Dictionary = copy_src.card_data.duplicate(true)
+				cd["type_line"] = "Token " + str(cd.get("type_line", "Creature"))
+				var amt_cp := _extract_number(c, "create ")
+				for _ci in range(amt_cp): engine._spawn_new_token(cd, 1, owner_id)
+			return
+		_handle_create_tokens(c, engine, owner_id, target); return
 	if " counter" in c and ("put " in c or "remove " in c or "get " in c or "gets " in c or "double " in c or "distribute " in c):
 		_handle_counters(c, source, target, engine, owner_id); return
 	if "loses indestructible" in c:
@@ -582,16 +646,6 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		return
 	if "counter target" in c or c.begins_with("counter "):
 		_handle_counter_spell(target, engine, c); return
-	if ("create " in c or "creates " in c) and "token" in c:
-		if "copy of" in c:
-			var copy_src: Node3D = (target as Node3D) if (target is Node3D and is_instance_valid(target)) else source
-			if copy_src != null and is_instance_valid(copy_src) and engine and engine.has_method("_spawn_new_token"):
-				var cd: Dictionary = copy_src.card_data.duplicate(true)
-				cd["type_line"] = "Token " + str(cd.get("type_line", "Creature"))
-				var amt_cp := _extract_number(c, "create ")
-				for _ci in range(amt_cp): engine._spawn_new_token(cd, 1, owner_id)
-			return
-		_handle_create_tokens(c, engine, owner_id, target); return
 	if ("draw " in c or "draws " in c) and ("card" in c or c.ends_with("draws")):
 		_handle_draw(c, engine, owner_id, target); return
 	if "manifest dread" in c:
@@ -610,7 +664,7 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		engine.refresh_playable_card_glows()
 		return
 	if "mill " in c or "mills " in c:
-		_handle_mill(c, target, engine, owner_id); return
+		_handle_mill(c, source, target, engine, owner_id); return
 	if "discard " in c:
 		_handle_discard(c, target, engine, owner_id); return
 	if "deals " in c and " damage" in c:
@@ -815,7 +869,8 @@ static func _handle_draw(c: String, engine: Node, owner_id: int, target: Variant
 	if not engine: return
 	var use_max_disc := ("greatest number of cards" in c and "discarded" in c)
 	var use_that_many_disc := ("that many" in c and "discarded" in c) or ("equal to the number of cards" in c and "discarded" in c and not use_max_disc)
-	var base_amount := 0 if (use_max_disc or use_that_many_disc) else _extract_number(c, "draw ")
+	var draw_kw := "draws " if ("draws " in c and not ("draw " in c)) else "draw "
+	var base_amount := 0 if (use_max_disc or use_that_many_disc) else _extract_number(c, draw_kw)
 	var affected := _resolve_affected_players(c, engine, owner_id, target)
 	if (use_max_disc or use_that_many_disc) and not ("each player" in c or "each opponent" in c or "target " in c) and engine.has_meta("last_discard_players"):
 		var ldp: Variant = engine.get_meta("last_discard_players")
@@ -944,7 +999,7 @@ static func _handle_manifest_dread(engine: Node, owner_id: int) -> void:
 	else:
 		var pick: Node3D = top_cards[0]
 		for tc in top_cards:
-			if MagicRules.is_creature(tc.card_data):
+			if MagicRules.is_creature(tc.card_data, 0, tc):
 				pick = tc; break
 		for tc in top_cards:
 			if tc == pick:
@@ -953,10 +1008,15 @@ static func _handle_manifest_dread(engine: Node, owner_id: int) -> void:
 				engine._on_card_to_graveyard(tc)
 		if engine.zone_manager: engine.zone_manager.update_zone_counters()
 
-static func _handle_mill(c: String, target: Variant, engine: Node, owner_id: int) -> void:
+static func _handle_mill(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
 	if not engine: return
 	var is_half_lib: bool = ("half" in c and "library" in c)
-	var base_amount := _extract_number(c, "mills " if "mills " in c else "mill ")
+	var base_amount := 0
+	if "where x is " in c or "equal to " in c:
+		var expr_sub := c.substr(c.find("where x is ") + 11) if "where x is " in c else c.substr(c.find("equal to ") + 9)
+		base_amount = RulesReplacementAndStatic.evaluate_expression(expr_sub, source, target, engine, owner_id)
+	if base_amount <= 0 and not ("where x is " in c or "equal to " in c):
+		base_amount = _extract_number(c, "mills " if "mills " in c else "mill ")
 	for pid in _resolve_affected_players(c, engine, owner_id, target):
 		var lib: Array = engine.library_stack if pid == engine.local_player_id else engine.player_libraries.get(pid, [])
 		var amount: int = base_amount
@@ -1331,6 +1391,89 @@ static func _handle_counters(c: String, source: Node3D, target: Variant, engine:
 					engine.set_meta("last_counter_added_total", new_n)
 					engine.check_and_queue_triggers("COUNTER_ADDED", n, owner_id)
 
+static func _handle_type_and_color_shift(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
+	var is_eot := "until end of turn" in c
+	var add_types := "in addition to" in c
+	var lose_others := "loses all other creature types" in c or (not add_types and not ("in addition" in c))
+	var mtg_cols := ["white", "blue", "black", "red", "green"]
+	var new_cols: Array[String] = []
+	for col_w in mtg_cols:
+		if col_w in c: new_cols.append(col_w)
+	var is_colorless := "colorless" in c
+	var known_subs := ["zombie", "orc", "goblin", "elk", "frog", "treefolk", "human", "soldier", "warrior", "wizard", "angel", "demon", "dragon", "vampire", "spirit", "beast", "bird", "cat", "dog", "rat", "wolf", "sliver", "elf", "merfolk", "artifact", "enchantment"]
+	var found_subs: Array[String] = []
+	for ks in known_subs:
+		if (" " + ks + " ") in (" " + c.replace(".", " ").replace(",", " ") + " "):
+			found_subs.append(ks.capitalize())
+	for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+		if is_colorless:
+			n.set_meta("temp_color_replace" if is_eot else "perm_color_replace", ["colorless"])
+		elif not new_cols.is_empty():
+			var mk := ("temp_added_colors" if add_types else "temp_color_replace") if is_eot else ("perm_added_colors" if add_types else "perm_color_replace")
+			n.set_meta(mk, new_cols)
+		if not found_subs.is_empty():
+			if lose_others:
+				n.set_meta("temp_type_replace" if is_eot else "perm_type_replace", " ".join(found_subs))
+			else:
+				var tm := "temp_added_types" if is_eot else "perm_added_types"
+				var cur_a: Array = n.get_meta(tm) if (n.has_meta(tm) and n.get_meta(tm) is Array) else []
+				for fs in found_subs:
+					if not (fs in cur_a): cur_a.append(fs)
+				n.set_meta(tm, cur_a)
+	if engine and engine.has_method("run_state_based_actions"):
+		engine.run_state_based_actions()
+
+static func _handle_amass(c: String, engine: Node, owner_id: int) -> void:
+	if not engine: return
+	var am_rx := MagicRules.rx("amass\\s+(?:([a-z]+)\\s+)?(\\d+|x)")
+	var m := am_rx.search(c)
+	if not m: return
+	var raw_sub := m.get_string(1).strip_edges().to_lower()
+	var sub_cap := "Zombie"
+	if not raw_sub.is_empty():
+		sub_cap = raw_sub.trim_suffix("s").capitalize()
+		if raw_sub == "zombies": sub_cap = "Zombie"
+		elif raw_sub == "elves": sub_cap = "Elf"
+	var amt := m.get_string(2).to_int() if m.get_string(2).is_valid_int() else 1
+	if amt <= 0: return
+	var army_node: Node3D = null
+	for p in engine.battlefield_non_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if engine.get_card_controller_id(p) != owner_id: continue
+		var tl_p := MagicRules.get_effective_type_line(p.card_data, 0, p).to_lower()
+		if "army" in tl_p or MagicRules.has_changeling(p.card_data, 0, p):
+			army_node = p
+			break
+	var spawned_fresh := false
+	if army_node == null and engine.has_method("_spawn_single_token_instance"):
+		var tok_dict := {
+			"name": "%s Army" % sub_cap,
+			"expected_token_name": "%s army" % sub_cap.to_lower(),
+			"type_line": "Token Creature — %s Army" % sub_cap,
+			"power": "0",
+			"toughness": "0",
+			"colors": ["B"],
+			"oracle_text": "",
+			"starting_plus_counters": amt,
+			"query": "t:%s t:army t:token -is:dfc" % sub_cap.to_lower()
+		}
+		army_node = engine._spawn_single_token_instance(tok_dict, owner_id)
+		spawned_fresh = true
+		EventBus.notify_etb(army_node, "Token")
+		engine.check_and_queue_triggers("ETB", army_node)
+		engine.zone_manager.update_battlefield_positions(true)
+	if army_node != null and is_instance_valid(army_node):
+		if not spawned_fresh:
+			var eff_amt := RulesReplacementAndStatic.apply_counter_replacements(army_node, "+1/+1", amt, engine)
+			if army_node.has_method("modify_counters") and eff_amt > 0:
+				army_node.modify_counters(eff_amt)
+		var cur_added: Array = army_node.get_meta("perm_added_types") if (army_node.has_meta("perm_added_types") and army_node.get_meta("perm_added_types") is Array) else []
+		if not (sub_cap in cur_added):
+			cur_added.append(sub_cap)
+			army_node.set_meta("perm_added_types", cur_added)
+		if army_node.has_method("refresh_visual_status"):
+			army_node.refresh_visual_status()
+
 static func _handle_create_tokens(c: String, engine: Node, owner_id: int = 1, target: Variant = null) -> void:
 	if not engine or not engine.has_method("_spawn_new_token"): return
 	var amount := _extract_number(c, "creates " if "creates " in c else "create ")
@@ -1423,11 +1566,25 @@ static func _handle_create_tokens(c: String, engine: Node, owner_id: int = 1, ta
 		if q_start != -1:
 			var q_end := c.find("\"", q_start + 1)
 			if q_end != -1:
-				tok_oracle_parts.append(c.substr(q_start + 1, q_end - q_start - 1).strip_edges())
+				var q_txt := c.substr(q_start + 1, q_end - q_start - 1).strip_edges()
+				if not q_txt.is_empty():
+					q_txt = q_txt.substr(0, 1).to_upper() + q_txt.substr(1)
+				tok_oracle_parts.append(q_txt)
 		var tok_oracle := "\n".join(tok_oracle_parts)
 		var extra_tl := (" ".join(extras_found).capitalize() + " ") if not extras_found.is_empty() else ""
+		var tok_display_name := "%s/%s %s" % [pow_str, tou_str, subtype_str]
+		var named_rx := MagicRules.rx("\\bnamed\\s+([a-z0-9'\\-\\s]+?)(?:\\s+with\\b|\\.|,|$)")
+		var named_m := named_rx.search(c)
+		if named_m:
+			var n_words: Array[String] = []
+			for nw in named_m.get_string(1).strip_edges().split(" ", false):
+				n_words.append(nw.capitalize())
+			if not n_words.is_empty():
+				tok_display_name = " ".join(n_words)
+		var exp_tok_name := " ".join(named_m.get_string(1).strip_edges().split(" ", false)).to_lower() if named_m else subtype_str.to_lower()
 		var token_dict := {
-			"name": "%s/%s %s" % [pow_str, tou_str, subtype_str],
+			"name": tok_display_name,
+			"expected_token_name": exp_tok_name,
 			"type_line": "Token %sCreature — %s" % [extra_tl, subtype_str],
 			"power": pow_str,
 			"toughness": tou_str,
@@ -1511,6 +1668,18 @@ static func _resolve_affected_permanents(c: String, source: Node3D, target: Vari
 				if skip_lands and MagicRules.is_land(p.card_data): continue
 				result.append(p)
 
+	if not matched_group:
+		var subj_c := ""
+		for sep_c in [" get ", " gets ", " gain ", " gains ", " have ", " has ", " lose ", " loses "]:
+			if sep_c in c:
+				subj_c = c.substr(0, c.find(sep_c)).strip_edges()
+				break
+		if not subj_c.is_empty() and not ("target " in subj_c) and not ("this " in subj_c) and not ("it " == subj_c):
+			for p in all_perms:
+				if is_instance_valid(p) and ContinuousEffectsEngine._matches_anthem_subject(subj_c, p, source, owner_id):
+					result.append(p)
+			if not result.is_empty():
+				matched_group = true
 	if matched_group:
 		if "without flying" in c:
 			var no_fly: Array[Node3D] = []
@@ -1564,6 +1733,9 @@ static func _resolve_affected_players(c: String, _engine: Node, owner_id: int, t
 			pids.append(owner_id)
 		for pid in [1, 2, 3, 4]:
 			if pid != owner_id and is_living.call(pid): pids.append(pid)
+		return pids
+	if "that player" in c and target is int and int(target) > 0:
+		if is_living.call(int(target)): pids.append(int(target))
 		return pids
 	if "target opponent" in c or "target player" in c:
 		var tgt_pid: int = int(target) if target is int else ((owner_id % 4) + 1)
@@ -1681,6 +1853,8 @@ static func _handle_temp_keywords(c: String, source: Node3D, target: Variant, en
 		for kw in granted:
 			if not (kw in existing): existing.append(kw)
 		n.set_meta("temp_granted_keywords", existing)
+	if engine and engine.has_method("run_state_based_actions"):
+		engine.run_state_based_actions()
 
 static func _handle_set_base_pt(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
 	ContinuousEffectsEngine._ensure_regex()
@@ -1696,18 +1870,34 @@ static func _handle_fight(source: Node3D, target: Variant, engine: Node) -> void
 	var tgt := target as Node3D
 	var src_pow: int = int(source.get("dynamic_power")) if source.get("dynamic_power") != null else 0
 	var tgt_pow: int = int(tgt.get("dynamic_power")) if tgt.get("dynamic_power") != null else 0
-	if src_pow > 0 and "marked_damage" in tgt:
-		tgt.marked_damage += src_pow
-		if source.has_method("has_keyword") and bool(source.has_keyword("deathtouch")):
-			tgt.has_deathtouch_damage = true
-		tgt.refresh_visual_status()
-		_emit_damage(engine, source, tgt, src_pow)
-	if tgt_pow > 0 and "marked_damage" in source:
-		source.marked_damage += tgt_pow
-		if tgt.has_method("has_keyword") and bool(tgt.has_keyword("deathtouch")):
-			source.has_deathtouch_damage = true
-		source.refresh_visual_status()
-		_emit_damage(engine, tgt, source, tgt_pow)
+	if src_pow > 0 and not MagicRules.has_protection_from(tgt, source):
+		var eff_s_dmg := RulesReplacementAndStatic.apply_damage_replacements(source, tgt, src_pow, false, engine)
+		if eff_s_dmg > 0:
+			var src_wither: bool = source.has_method("has_keyword") and (bool(source.has_keyword("infect")) or bool(source.has_keyword("wither")))
+			if src_wither and tgt.has_method("modify_counters"):
+				tgt.modify_counters(-eff_s_dmg)
+			elif "marked_damage" in tgt:
+				tgt.marked_damage += eff_s_dmg
+				if source.has_method("has_keyword") and bool(source.has_keyword("deathtouch")):
+					tgt.has_deathtouch_damage = true
+			if source.has_method("has_keyword") and bool(source.has_keyword("lifelink")):
+				engine.modify_life(engine.get_card_owner_id(source), eff_s_dmg)
+			tgt.refresh_visual_status()
+			_emit_damage(engine, source, tgt, eff_s_dmg)
+	if tgt_pow > 0 and not MagicRules.has_protection_from(source, tgt):
+		var eff_t_dmg := RulesReplacementAndStatic.apply_damage_replacements(tgt, source, tgt_pow, false, engine)
+		if eff_t_dmg > 0:
+			var tgt_wither: bool = tgt.has_method("has_keyword") and (bool(tgt.has_keyword("infect")) or bool(tgt.has_keyword("wither")))
+			if tgt_wither and source.has_method("modify_counters"):
+				source.modify_counters(-eff_t_dmg)
+			elif "marked_damage" in source:
+				source.marked_damage += eff_t_dmg
+				if tgt.has_method("has_keyword") and bool(tgt.has_keyword("deathtouch")):
+					source.has_deathtouch_damage = true
+			if tgt.has_method("has_keyword") and bool(tgt.has_keyword("lifelink")):
+				engine.modify_life(engine.get_card_owner_id(tgt), eff_t_dmg)
+			source.refresh_visual_status()
+			_emit_damage(engine, tgt, source, eff_t_dmg)
 
 static func _matches_sacrifice_filter(c: String, n: Node3D, source: Node3D) -> bool:
 	if c == "sacrifice it" or c == "sacrifice it." or "sacrifice this " in c or "sacrifice ~" in c:
@@ -1715,7 +1905,7 @@ static func _matches_sacrifice_filter(c: String, n: Node3D, source: Node3D) -> b
 	if "another" in c and n == source: return false
 	var tl := MagicRules.get_card_type_line(n.card_data).to_lower()
 	if "nonland" in c and MagicRules.is_land(n.card_data): return false
-	if "creature" in c and not ("noncreature" in c): return MagicRules.is_creature(n.card_data)
+	if "creature" in c and not ("noncreature" in c): return MagicRules.is_creature(n.card_data, 0, n)
 	if "artifact" in c: return "artifact" in tl
 	if "enchantment" in c: return "enchantment" in tl
 	if "planeswalker" in c: return "planeswalker" in tl
@@ -1742,7 +1932,7 @@ static func _handle_sacrifice(c: String, source: Node3D, target: Variant, engine
 			var opts: Array[String] = []
 			for cand in cands:
 				var lbl := str(cand.card_data.get("name", "Permanent"))
-				if MagicRules.is_creature(cand.card_data):
+				if MagicRules.is_creature(cand.card_data, 0, cand):
 					lbl += " (%d/%d)" % [int(cand.dynamic_power), int(cand.dynamic_toughness)]
 				opts.append(lbl)
 			if is_optional:
@@ -2104,7 +2294,7 @@ static func _handle_look_top_cards(c: String, engine: Node, owner_id: int) -> vo
 				pick_count = amount
 			elif "put " in alt_clause:
 				pick_count = maxi(1, _extract_number(alt_clause, "put "))
-	var dest_zone := "hand"
+	var dest_zone := "battlefield" if ("onto the battlefield" in c or "to the battlefield" in c) else "hand"
 	var rest_zone := "graveyard" if ("rest into your graveyard" in c or "rest into a graveyard" in c) else "bottom"
 	if owner_id == engine.local_player_id:
 		var top_cards: Array = []
@@ -2131,17 +2321,30 @@ static func _handle_look_top_cards(c: String, engine: Node, owner_id: int) -> vo
 	else:
 		var lib: Array = engine.player_libraries.get(owner_id, [])
 		var hand: Array = engine.player_hands.get(owner_id, [])
-		var picked := 0
+		var look_pool: Array = []
 		for i in range(amount):
 			if lib.is_empty(): break
-			var card_n: Node3D = lib.pop_back()
-			if picked < pick_count:
+			look_pool.append(lib.pop_back())
+		var picked := 0
+		for card_n in look_pool:
+			if not is_instance_valid(card_n): continue
+			var can_pick := picked < pick_count
+			if can_pick and dest_zone == "battlefield":
+				var c_tl := MagicRules.get_card_type_line(card_n.card_data).to_lower()
+				if "dragon" in c and not ("dragon" in c_tl): can_pick = false
+				if "creature" in c and not ("creature" in c_tl): can_pick = false
+			if can_pick:
 				picked += 1
-				hand.append(card_n)
-				if engine.zone_manager: engine.zone_manager.update_opponent_hand_positions(owner_id)
+				if dest_zone == "battlefield":
+					engine.put_library_card_onto_battlefield(card_n, owner_id, "tapped" in c)
+				else:
+					hand.append(card_n)
+					if engine.zone_manager: engine.zone_manager.update_opponent_hand_positions(owner_id)
 			else:
 				if rest_zone == "graveyard" and engine.zone_manager:
 					engine.zone_manager.move_to_graveyard(card_n)
+				elif engine.zone_manager:
+					engine.zone_manager.move_to_bottom_library(card_n)
 				else:
 					lib.push_front(card_n)
 
@@ -2164,18 +2367,21 @@ static func _extract_dynamic_amount(c: String, prefix: String, source: Node3D, _
 		if "cards in your hand" in c and engine:
 			return engine.hand_cards.size() if owner_id == engine.local_player_id else (engine.player_hands.get(owner_id, []) as Array).size()
 		if "the number of " in c and engine:
-			var cnt := 0
-			var only_yours := "you control" in c
-			for p in engine.battlefield_lands + engine.battlefield_non_lands:
-				if not is_instance_valid(p) or not p.is_on_battlefield: continue
-				if only_yours and engine.get_card_controller_id(p) != owner_id: continue
-				var tl := MagicRules.get_card_type_line(p.card_data).to_lower()
-				if "creatures" in c and MagicRules.is_creature(p.card_data, 0, p): cnt += 1
-				elif "artifacts" in c and "artifact" in tl: cnt += 1
-				elif "enchantments" in c and "enchantment" in tl: cnt += 1
-				elif "lands" in c and MagicRules.is_land(p.card_data): cnt += 1
-				elif "permanents" in c: cnt += 1
-			return cnt
+			var total_cnt := 0
+			for sub_e in c.split(" plus "):
+				var se := sub_e.strip_edges()
+				var only_yours := "you control" in se or ((not "opponents control" in se) and ("you control" in c))
+				for p in engine.battlefield_lands + engine.battlefield_non_lands:
+					if not is_instance_valid(p) or not p.is_on_battlefield: continue
+					if only_yours and engine.get_card_controller_id(p) != owner_id: continue
+					var tl := MagicRules.get_card_type_line(p.card_data).to_lower()
+					if "creatures" in se and MagicRules.is_creature(p.card_data, 0, p): total_cnt += 1
+					elif "planeswalkers" in se and MagicRules.is_planeswalker(p.card_data): total_cnt += 1
+					elif "artifacts" in se and "artifact" in tl: total_cnt += 1
+					elif "enchantments" in se and "enchantment" in tl: total_cnt += 1
+					elif "lands" in se and MagicRules.is_land(p.card_data): total_cnt += 1
+					elif "permanents" in se: total_cnt += 1
+			return total_cnt
 	return _extract_number(c, prefix)
 
 

@@ -69,6 +69,9 @@ static func has_text_condition(card_data: Dictionary, query: String) -> bool:
 
 static var _RX_CACHE: Dictionary = {}
 
+static func sanitize_meta_key(raw_key: String) -> String:
+	return rx("[^A-Za-z0-9_]").sub(raw_key, "_", true)
+
 static func rx(pattern: String) -> RegEx:
 	var cached: Variant = _RX_CACHE.get(pattern, null)
 	if cached is RegEx:
@@ -97,7 +100,115 @@ static func is_planeswalker(card_data: Dictionary, face_index: int = 0) -> bool:
 static func is_saga(card_data: Dictionary, face_index: int = 0) -> bool:
 	return "saga" in get_card_type_line(card_data, face_index).to_lower()
 
+static func has_changeling(card_data: Dictionary, face_index: int = 0, card_node: Node = null) -> bool:
+	if card_node != null and is_instance_valid(card_node) and "has_changeling" in card_node and bool(card_node.has_changeling):
+		return true
+	var ot := str(get_card_attribute(card_data, "oracle_text", "", face_index)).to_lower()
+	return "changeling" in ot or "is every creature type" in ot or "are every creature type" in ot
+
+static func get_effective_type_line(card_data: Dictionary, face_index: int = 0, card_node: Node = null) -> String:
+	var raw_tl := get_card_type_line(card_data, face_index)
+	if card_node == null or not is_instance_valid(card_node):
+		return raw_tl
+	var parts := raw_tl.split("—")
+	var main_types: Array[String] = []
+	for w in parts[0].strip_edges().split(" ", false):
+		main_types.append(w.strip_edges())
+	var sub_types: Array[String] = []
+	if parts.size() > 1:
+		for sw in parts[1].strip_edges().split(" ", false):
+			sub_types.append(sw.strip_edges())
+	var t_rep := str(card_node.get("type_replace")) if "type_replace" in card_node else ""
+	if t_rep.is_empty() and card_node.has_meta("temp_type_replace"):
+		t_rep = str(card_node.get_meta("temp_type_replace"))
+	if t_rep.is_empty() and card_node.has_meta("perm_type_replace"):
+		t_rep = str(card_node.get_meta("perm_type_replace"))
+	if not t_rep.is_empty():
+		sub_types.clear()
+		for rw in t_rep.split(" ", false):
+			sub_types.append(rw.strip_edges().capitalize())
+	var rem_list: Array[String] = []
+	if "type_removals" in card_node:
+		for r in card_node.type_removals: rem_list.append(str(r).to_lower())
+	for r_meta in ["perm_removed_types", "temp_removed_types"]:
+		if card_node.has_meta(r_meta) and card_node.get_meta(r_meta) is Array:
+			for rm in card_node.get_meta(r_meta): rem_list.append(str(rm).to_lower())
+	if not rem_list.is_empty():
+		var new_main: Array[String] = []
+		for mt in main_types:
+			if not (mt.to_lower() in rem_list): new_main.append(mt)
+		main_types = new_main
+		var new_sub: Array[String] = []
+		for st in sub_types:
+			if not (st.to_lower() in rem_list): new_sub.append(st)
+		sub_types = new_sub
+	var add_pool: Array[String] = []
+	if "type_overrides" in card_node:
+		for ov in card_node.type_overrides: add_pool.append(str(ov))
+	for a_meta in ["perm_added_types", "temp_added_types"]:
+		if card_node.has_meta(a_meta) and card_node.get_meta(a_meta) is Array:
+			for am in card_node.get_meta(a_meta): add_pool.append(str(am))
+	var core_types := ["artifact", "creature", "enchantment", "land", "planeswalker", "battle", "instant", "sorcery", "kindred", "legendary", "snow", "basic"]
+	for ad in add_pool:
+		var ad_c := ad.strip_edges().capitalize()
+		var ad_l := ad_c.to_lower()
+		if ad_l in rem_list: continue
+		if ad_l in core_types:
+			if not (ad_c in main_types): main_types.append(ad_c)
+		else:
+			if not (ad_c in sub_types): sub_types.append(ad_c)
+	var res := " ".join(main_types)
+	if not sub_types.is_empty():
+		res += " — " + " ".join(sub_types)
+	return res
+
+static func get_effective_color_words(card_data: Dictionary, face_index: int = 0, card_node: Node = null) -> Array[String]:
+	var ot := str(get_card_attribute(card_data, "oracle_text", "", face_index)).to_lower()
+	if "devoid" in ot:
+		return []
+	var color_names := {"W": "white", "U": "blue", "B": "black", "R": "red", "G": "green"}
+	var out: Array[String] = []
+	var replaced := false
+	if card_node != null and is_instance_valid(card_node):
+		for c_rep_meta in ["temp_color_replace", "perm_color_replace"]:
+			if card_node.has_meta(c_rep_meta) and card_node.get_meta(c_rep_meta) is Array:
+				replaced = true
+				out.clear()
+				for cw in card_node.get_meta(c_rep_meta):
+					var cwl := str(cw).to_lower()
+					if cwl != "colorless" and not (cwl in out): out.append(cwl)
+		if not replaced and "color_replace" in card_node and not card_node.color_replace.is_empty():
+			replaced = true
+			out.clear()
+			for cw in card_node.color_replace:
+				var cwl := str(cw).to_lower()
+				if cwl != "colorless" and not (cwl in out): out.append(cwl)
+	if not replaced:
+		var raw_cols: Variant = get_card_attribute(card_data, "colors", [], face_index)
+		if raw_cols is Array:
+			for c in (raw_cols as Array):
+				var cn := str(color_names.get(str(c).to_upper(), "")).to_lower()
+				if not cn.is_empty() and not (cn in out): out.append(cn)
+	if card_node != null and is_instance_valid(card_node):
+		if "color_overrides" in card_node:
+			for co in card_node.color_overrides:
+				var col := str(co).to_lower()
+				if col != "colorless" and not (col in out): out.append(col)
+		for a_cm in ["perm_added_colors", "temp_added_colors"]:
+			if card_node.has_meta(a_cm) and card_node.get_meta(a_cm) is Array:
+				for co in card_node.get_meta(a_cm):
+					var col := str(co).to_lower()
+					if col != "colorless" and not (col in out): out.append(col)
+		if "color_removals" in card_node:
+			for cr in card_node.color_removals:
+				out.erase(str(cr).to_lower())
+	return out
+
 static func is_creature(card_data: Dictionary, face_index: int = 0, card_node: Node = null) -> bool:
+	if card_node != null and is_instance_valid(card_node) and "type_removals" in card_node:
+		for rem_t in card_node.type_removals:
+			if str(rem_t).to_lower() == "creature":
+				return false
 	if "creature" in get_card_type_line(card_data, face_index).to_lower():
 		return true
 	if card_node != null and is_instance_valid(card_node) and "type_overrides" in card_node:
@@ -105,6 +216,41 @@ static func is_creature(card_data: Dictionary, face_index: int = 0, card_node: N
 			if str(ov).to_lower() == "creature":
 				return true
 	return false
+
+static func parse_devotion_colors(text_lower: String) -> Array[String]:
+	var cols: Array[String] = []
+	var dev_idx := text_lower.find("devotion to ")
+	var sub := text_lower.substr(dev_idx + 12) if dev_idx != -1 else text_lower
+	for stop_w in [" is ", " are ", ".", ",", "\n"]:
+		var sp := sub.find(stop_w)
+		if sp != -1: sub = sub.substr(0, sp)
+	var cmap := {"white": "W", "blue": "U", "black": "B", "red": "R", "green": "G"}
+	for cname in cmap.keys():
+		if cname in sub and not (cmap[cname] in cols):
+			cols.append(cmap[cname])
+	return cols
+
+static func get_devotion(player_id: int, color_codes: Array[String], engine: Node) -> int:
+	if not engine or color_codes.is_empty(): return 0
+	var total := 0
+	var sym_rx := rx("\\{([^\\}]+)\\}")
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not bool(p.get("is_on_battlefield")): continue
+		if p.has_meta("phased_out") and bool(p.get_meta("phased_out")): continue
+		if engine.get_card_controller_id(p) != player_id: continue
+		var mc := str(get_card_attribute(p.card_data, "mana_cost", ""))
+		if mc.is_empty(): continue
+		for m in sym_rx.search_all(mc):
+			var inner := m.get_string(1).to_upper()
+			var parts := inner.split("/")
+			var matched := false
+			for pt in parts:
+				if pt in color_codes:
+					matched = true
+					break
+			if matched:
+				total += 1
+	return total
 
 static func is_land(card_data: Dictionary, face_index: int = 0) -> bool:
 	return "land" in get_card_type_line(card_data, face_index).to_lower()
@@ -262,31 +408,41 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		return false
 
 	var face_idx: int = int(target_node.get("active_face_index")) if "active_face_index" in target_node else 0
-	var type_line := get_card_type_line(target_node.card_data, face_idx).to_lower()
-	if "type_overrides" in target_node:
-		for ov in target_node.type_overrides:
-			type_line += " " + str(ov).to_lower()
+	var type_line := get_effective_type_line(target_node.card_data, face_idx, target_node).to_lower()
+	var tgt_is_changeling := has_changeling(target_node.card_data, face_idx, target_node) and is_creature(target_node.card_data, face_idx, target_node)
+	var type_tokens: Array[String] = []
+	for tw in type_line.replace("—", " ").replace("-", " ").split(" ", false):
+		var ctw := tw.strip_edges()
+		if not ctw.is_empty(): type_tokens.append(ctw)
 
-	if "nonland permanent" in req and "land" in type_line:
+	if "nonland permanent" in req and ("land" in type_tokens):
 		return false
-	if "noncreature" in req and "creature" in type_line:
+	if "noncreature" in req and ("creature" in type_tokens):
 		return false
 	if "any target" in req:
-		return ("creature" in type_line) or ("planeswalker" in type_line)
-	if "creature" in req and not ("creature" in type_line):
-		return false
-	if "artifact" in req and not ("artifact" in type_line):
-		return false
-	if "enchantment" in req and not ("enchantment" in type_line):
-		return false
-	if "planeswalker" in req and not ("planeswalker" in type_line):
-		return false
-	if "land" in req and not ("nonland" in req) and not ("land" in type_line):
-		return false
+		return ("creature" in type_tokens) or ("planeswalker" in type_tokens)
+	var req_types_or: Array[String] = []
+	for t_chk in ["creature", "artifact", "enchantment", "planeswalker", "battle"]:
+		if t_chk in req and not ("non" + t_chk in req):
+			req_types_or.append(t_chk)
+	if "land" in req and not ("nonland" in req):
+		req_types_or.append("land")
+	if " or " in req and req_types_or.size() >= 2:
+		var any_t_ok := false
+		for ot in req_types_or:
+			if ot in type_tokens:
+				any_t_ok = true
+				break
+		if not any_t_ok:
+			return false
+	else:
+		for rt in req_types_or:
+			if not (rt in type_tokens):
+				return false
 	if "legendary" in req and not ("legendary" in type_line):
 		return false
 	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle", "mountain", "island", "plains", "swamp", "forest", "gate", "desert", "cave", "ally", "assassin", "dinosaur", "eldrazi", "faerie", "ninja", "samurai", "spider", "symbiote", "mutant", "artificer", "monk", "druid", "scout", "bird", "cat", "dog", "rat", "wolf", "treefolk", "giant", "dwarf", "gnome", "horror", "illusion", "insect", "ooze", "phoenix", "saproling", "snake", "sphinx", "squirrel", "wall", "wurm"]:
-		if sub_t in req and not ("non" + sub_t in req) and not (sub_t in type_line):
+		if sub_t in req and not ("non" + sub_t in req) and not (sub_t in type_line) and not tgt_is_changeling:
 			return false
 
 	if "mana value " in req:
@@ -341,15 +497,8 @@ static func has_protection_from(target_node: Node3D, source_card: Node3D) -> boo
 	var prot_list: Array = pa.get("protection_from", [])
 	if prot_list.is_empty(): return false
 
-	var src_tl := get_card_type_line(source_card.card_data).to_lower()
-	var src_has_devoid: bool = source_card.has_method("has_keyword") and bool(source_card.has_keyword("devoid"))
-	var src_colors: Array = [] if src_has_devoid else source_card.card_data.get("colors", [])
-	var color_names := {"W": "white", "U": "blue", "B": "black", "R": "red", "G": "green"}
-	var src_color_words: Array[String] = []
-	for c in src_colors:
-		if color_names.has(str(c)): src_color_words.append(color_names[str(c)])
-	if not src_has_devoid and "color_overrides" in source_card and not source_card.color_overrides.is_empty():
-		src_color_words = source_card.color_overrides.duplicate()
+	var src_tl := get_effective_type_line(source_card.card_data, 0, source_card).to_lower()
+	var src_color_words := get_effective_color_words(source_card.card_data, 0, source_card)
 
 	for prot in prot_list:
 		var p := str(prot).to_lower()
@@ -439,6 +588,14 @@ static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary,
 	if not is_instance_valid(card_node) or engine == null or engine.turn_manager == null:
 		return {"allowed": false, "reason": "Unavailable"}
 	var eff_l := str(ab.get("effect_raw", "")).to_lower()
+	if ab.has("required_class_level"):
+		var req_cl: int = int(ab.get("required_class_level", 1))
+		var cur_cl: int = int(card_node.get("class_level")) if ("class_level" in card_node) else 1
+		if bool(ab.get("is_class_level_up", false)):
+			if cur_cl != req_cl:
+				return {"allowed": false, "reason": ("Already Lv.%d+" % (req_cl + 1)) if cur_cl > req_cl else ("Need Lv.%d" % req_cl)}
+		elif cur_cl < req_cl:
+			return {"allowed": false, "reason": "Requires Lv.%d" % req_cl}
 	var tm: Node = engine.turn_manager
 	var is_sorc_ok: bool = tm.can_act_sorcery_speed(controller_id)
 	if (bool(ab.get("sorcery_speed", false)) or bool(ab.get("sorcery_only", false)) or "activate only as a sorcery" in eff_l or "any time you could cast a sorcery" in eff_l) and not is_sorc_ok:
@@ -463,11 +620,11 @@ static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary,
 		if "you control a commander" in eff_l and engine.has_method("has_controlled_commander") and not engine.has_controlled_commander(controller_id):
 			return {"allowed": false, "reason": "Need Commander"}
 	if "activate only once each turn" in eff_l or "activate only once per turn" in eff_l:
-		var t_key := "act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))]
+		var t_key := sanitize_meta_key("act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))])
 		if card_node.has_meta(t_key) and int(card_node.get_meta(t_key)) >= 1:
 			return {"allowed": false, "reason": "Once Per Turn"}
 	if "activate no more than twice each turn" in eff_l:
-		var t_key2 := "act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))]
+		var t_key2 := sanitize_meta_key("act_cnt_%d_%s" % [int(tm.turn_number), str(ab.get("cost_raw", ""))])
 		if card_node.has_meta(t_key2) and int(card_node.get_meta(t_key2)) >= 2:
 			return {"allowed": false, "reason": "Twice Per Turn"}
 	return {"allowed": true, "reason": ""}

@@ -47,7 +47,7 @@ static func _ensure_regex_initialized() -> void:
 
 	if TRIGGERED_REGEX == null:
 		TRIGGERED_REGEX = RegEx.new()
-		TRIGGERED_REGEX.compile("^(When|Whenever|At)\\s+([^,]+),\\s*(.+)$")
+		TRIGGERED_REGEX.compile("(?i)^(When|Whenever|At)\\s+([^,]+),\\s*(.+)$")
 
 	if EQUIP_REGEX == null:
 		EQUIP_REGEX = RegEx.new()
@@ -131,6 +131,8 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		"granted_attachment_abilities": [],
 		"saga_chapters": [],
 		"saga_max_chapter": 0,
+		"is_class": false,
+		"class_max_level": 1,
 		"ward_cost": "",
 		"kicker_cost": "",
 		"multikicker_cost": "",
@@ -203,6 +205,8 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		}
 
 	var in_modal_block := false
+	var current_class_level := 1
+	var class_lvl_rx := MagicRules.rx("^((?:\\{[^\\}]+\\}|[^:])+?):\\s*Level\\s+(\\d+)\\b")
 	var lines := clean_full.split("\n")
 	for line in lines:
 		var clean_line := line.strip_edges()
@@ -355,6 +359,27 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 				parsed_data["granted_loyalty_abilities"].append(loy_dict)
 			else:
 				parsed_data["loyalty_abilities"].append(loy_dict)
+			continue
+
+		# Class Level Headers ({COST}: Level N)
+		var class_m := class_lvl_rx.search(clean_line)
+		if class_m:
+			var lvl_cost := class_m.get_string(1).strip_edges()
+			var lvl_num := class_m.get_string(2).to_int()
+			parsed_data["is_class"] = true
+			parsed_data["class_max_level"] = maxi(int(parsed_data["class_max_level"]), lvl_num)
+			parsed_data["activated_abilities"].append({
+				"cost_raw": lvl_cost,
+				"effect_raw": "Level %d" % lvl_num,
+				"is_equip": false,
+				"is_class_level_up": true,
+				"target_level": lvl_num,
+				"required_class_level": lvl_num - 1,
+				"sorcery_only": true,
+				"is_optional": false,
+				"target_requirement": ""
+			})
+			current_class_level = lvl_num
 			continue
 
 		# Saga Chapters (I — ..., II, III — ...)
@@ -563,14 +588,16 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 
 
 
-		# 4. Activated Ability check ("Cost: Effect")
-		var act_match := ACTIVATED_REGEX.search(clean_line)
+		# 4. Activated Ability check ("Cost: Effect") — skip static grant lines like 'Creatures you control have "{T}: ..."'
+		var is_quoted_grant: bool = ('"' in clean_line) and (' have "' in line_lower or ' has "' in line_lower or clean_line.find('"') < clean_line.find(':'))
+		var act_match := null if is_quoted_grant else ACTIVATED_REGEX.search(clean_line)
 		if act_match:
 			var eff := act_match.get_string(2).strip_edges()
 			parsed_data["activated_abilities"].append({
 				"cost_raw": act_match.get_string(1).strip_edges(),
 				"effect_raw": eff,
 				"is_equip": false,
+				"required_class_level": current_class_level,
 				"sorcery_only": "activate only as a sorcery" in eff.to_lower(),
 				"is_optional": "you may " in eff.to_lower(),
 				"target_requirement": extract_target_requirement(eff)
@@ -585,6 +612,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 				"condition_type": trig_match.get_string(1).strip_edges(),
 				"trigger_event_raw": trig_match.get_string(2).strip_edges(),
 				"effect_raw": eff,
+				"required_class_level": current_class_level,
 				"is_optional": "you may " in eff.to_lower(),
 				"target_requirement": extract_target_requirement(eff)
 			})
@@ -597,6 +625,31 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		_PARSED_ORACLE_CACHE.clear()
 	_PARSED_ORACLE_CACHE[oracle_text] = parsed_data.duplicate(true)
 	return parsed_data
+
+static func get_active_oracle_text_for_permanent(card_node: Node3D) -> String:
+	if card_node == null or not is_instance_valid(card_node):
+		return ""
+	var raw_oracle := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", ""))
+	if raw_oracle.is_empty():
+		return ""
+	var pa: Dictionary = card_node.get("parsed_abilities") if ("parsed_abilities" in card_node and card_node.get("parsed_abilities") is Dictionary) else {}
+	if not bool(pa.get("is_class", false)):
+		return raw_oracle
+	var cur_lvl: int = int(card_node.get("class_level")) if ("class_level" in card_node) else 1
+	var class_lvl_rx := MagicRules.rx("^((?:\\{[^\\}]+\\}|[^:])+?):\\s*Level\\s+(\\d+)\\b")
+	var clean_full := REMINDER_REGEX.sub(raw_oracle, "", true).replace("“", '"').replace("”", '"')
+	var active_lines: Array[String] = []
+	var sec_lvl := 1
+	for line in clean_full.split("\n"):
+		var cl := line.strip_edges()
+		if cl.is_empty(): continue
+		var cm := class_lvl_rx.search(cl)
+		if cm:
+			sec_lvl = cm.get_string(2).to_int()
+			continue
+		if sec_lvl <= cur_lvl:
+			active_lines.append(cl)
+	return "\n".join(active_lines)
 
 static func extract_target_requirement(text: String) -> String:
 	_ensure_regex_initialized()
@@ -919,6 +972,7 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 			"mana_cost": mana_cost,
 			"life_cost": life_cost,
 			"sac_cost": sac_cost,
+			"cost_raw": cost_part,
 			"restriction": restriction,
 			"restriction_text": restriction_text,
 			"chosen_type": chosen_type

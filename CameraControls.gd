@@ -83,7 +83,17 @@ func _unhandled_input(event: InputEvent) -> void:
 		if parent_modal: return
 		if _touches.size() == 1:
 			if _touch_on_hand_card: return
-			translate(Vector3(-event.relative.x * touch_pan_speed, event.relative.y * touch_pan_speed, 0.0))
+			var fwd := -global_transform.basis.z
+			fwd.y = 0.0
+			if fwd.length_squared() < 0.0001:
+				fwd = Vector3(0.0, 0.0, -1.0).rotated(Vector3.UP, rotation.y)
+			fwd = fwd.normalized()
+			var right := global_transform.basis.x
+			right.y = 0.0
+			if right.length_squared() < 0.0001:
+				right = Vector3(1.0, 0.0, 0.0).rotated(Vector3.UP, rotation.y)
+			right = right.normalized()
+			global_position += right * (-d_ev.relative.x * touch_pan_speed) + fwd * (d_ev.relative.y * touch_pan_speed)
 			_clamp_to_room_bounds()
 			get_viewport().set_input_as_handled()
 		elif _touches.size() == 2:

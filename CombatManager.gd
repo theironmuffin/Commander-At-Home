@@ -216,6 +216,16 @@ func _execute_combat_damage_pass(blockers_by_attacker: Dictionary, first_strike_
 						_trigger_attack_lunge_vfx(attacker, target_pid)
 						_deal_combat_damage_to_player(attacker, target_pid, attacker.dynamic_power, dmg_totals)
 			else:
+				if blocker_damage_order.has(attacker):
+					var ord_arr: Array = blocker_damage_order[attacker]
+					alive_blockers.sort_custom(func(a: Node3D, b: Node3D) -> bool:
+						var ia := ord_arr.find(a)
+						var ib := ord_arr.find(b)
+						if ia != -1 and ib != -1: return ia < ib
+						if ia != -1: return true
+						if ib != -1: return false
+						return a.dynamic_toughness < b.dynamic_toughness
+					)
 				var remaining_dmg: int = attacker.dynamic_power
 				var atk_deathtouch: bool = attacker.has_method("has_keyword") and bool(attacker.has_keyword("deathtouch"))
 				var atk_trample: bool = attacker.has_method("has_keyword") and bool(attacker.has_keyword("trample"))
@@ -466,7 +476,12 @@ func assign_attacker_target(attacker: Node3D, target_val: Variant) -> bool:
 		return false
 	if target_val is int:
 		var pid := int(target_val)
-		if pid == engine.get_card_owner_id(attacker): return false
+		if pid == engine.get_card_owner_id(attacker) or engine.is_player_eliminated(pid): return false
+		var tax_redir := _get_attack_tax_for_defender(pid)
+		if tax_redir > 0 and not engine.can_pay_and_drain_cost("{%d}" % tax_redir, engine.get_card_owner_id(attacker)):
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Cannot attack P%d — requires paying {%d} tax" % [pid, tax_redir])
+			return false
 		attacker.set("attacking_target_player_id", pid)
 		if attacker.has_meta("attacking_target_planeswalker"): attacker.remove_meta("attacking_target_planeswalker")
 		if attacker.has_meta("attack_target_perm"): attacker.remove_meta("attack_target_perm")
@@ -504,10 +519,11 @@ func _apply_declare_attackers_triggers() -> void:
 			var p_ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
 			if (p.has_method("has_keyword") and bool(p.has_keyword("exalted"))) or "exalted" in p_ol:
 				exalted_cnt += 1
-		if exalted_cnt > 0:
-			attackers[0].temp_power_modifier += exalted_cnt
-			attackers[0].temp_toughness_modifier += exalted_cnt
-			attackers[0].refresh_visual_status()
+		if exalted_cnt > 0 and engine.has_method("_finalize_push_ability_to_stack"):
+			engine._finalize_push_ability_to_stack(attackers[0], {
+				"effect_raw": "target creature gets +%d/+%d until end of turn" % [exalted_cnt, exalted_cnt],
+				"target_requirement": "creature"
+			}, "Triggered (Exalted)", attackers[0])
 	var ann_rx := MagicRules.rx("annihilator\\s+(\\d+)")
 	var attacked_pids: Array[int] = []
 	for a_p in attackers:

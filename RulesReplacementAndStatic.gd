@@ -69,6 +69,9 @@ static func apply_counter_replacements(target_card: Node3D, counter_type: String
 	var count := base_count
 	var tgt_ctrl: int = engine.get_card_controller_id(target_card)
 	var is_plus_one: bool = (counter_type == "+1/+1" or counter_type.is_empty())
+	var additive_count := 0
+	var mult_factors: Array[int] = []
+	var halve_count := 0
 	for p in engine.battlefield_non_lands + engine.battlefield_lands:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
@@ -78,12 +81,18 @@ static func apply_counter_replacements(target_card: Node3D, counter_type: String
 			var scope_ok := (p_ctrl == tgt_ctrl) or ("permanents you control" in ol and p_ctrl == tgt_ctrl) or ("a permanent" in ol and not ("you control" in ol))
 			if not scope_ok: continue
 			if "+1/+1" in ol and not is_plus_one: continue
+			if "plus one" in ol or "that many plus one" in ol:
+				additive_count += 1
 			if "twice that many" in ol:
-				count *= 2
-			elif "plus one" in ol or "that many plus one" in ol:
-				count += 1
+				mult_factors.append(2)
 		elif "half that many" in ol and "counter" in ol and "opponent" in ol and p_ctrl != tgt_ctrl:
-			count = int(floor(float(count) / 2.0))
+			halve_count += 1
+	# CR 616.1: Affected controller orders additive (+1) before multiplicative (*2)
+	count += additive_count
+	for mf in mult_factors:
+		count *= mf
+	for _h in range(halve_count):
+		count = int(floor(float(count) / 2.0))
 	return count
 
 static func apply_damage_replacements(source: Variant, target: Variant, base_dmg: int, is_combat: bool, engine: Node) -> int:
@@ -222,6 +231,14 @@ static func evaluate_expression(expr: String, source: Variant, target: Variant, 
 			return maxi(0, int(lki_t["power"]))
 		if source is Node3D and is_instance_valid(source) and "dynamic_power" in source:
 			return maxi(0, int(source.dynamic_power))
+	if "its toughness" in c or "source's toughness" in c or "this creature's toughness" in c or "'s toughness" in c:
+		if source is Node3D and is_instance_valid(source) and "dynamic_toughness" in source:
+			return maxi(0, int(source.dynamic_toughness))
+		var lki_tou := get_lki(target, engine)
+		if not lki_tou.is_empty() and lki_tou.has("toughness"):
+			return maxi(0, int(lki_tou["toughness"]))
+	if "devotion to " in c and engine:
+		return MagicRules.get_devotion(owner_id, MagicRules.parse_devotion_colors(c), engine)
 	if "its mana value" in c or "mana value" in c:
 		var lki_m := get_lki(target, engine)
 		if not lki_m.is_empty():
@@ -243,16 +260,23 @@ static func evaluate_expression(expr: String, source: Variant, target: Variant, 
 	if "counters on" in c and source is Node3D and is_instance_valid(source) and "counter_amount" in source:
 		return maxi(0, int(source.counter_amount))
 	if "the number of " in c:
-		var cnt := 0
-		var only_yours := "you control" in c
-		for p in engine.battlefield_lands + engine.battlefield_non_lands:
-			if not is_instance_valid(p) or not p.is_on_battlefield: continue
-			if only_yours and engine.get_card_controller_id(p) != owner_id: continue
-			var tl := MagicRules.get_card_type_line(p.card_data).to_lower()
-			if "creatures" in c and MagicRules.is_creature(p.card_data, 0, p): cnt += 1
-			elif "artifacts" in c and "artifact" in tl: cnt += 1
-			elif "enchantments" in c and "enchantment" in tl: cnt += 1
-			elif "lands" in c and MagicRules.is_land(p.card_data): cnt += 1
-			elif "permanents" in c: cnt += 1
-		return cnt
+		var total_cnt := 0
+		var sub_exprs := c.split(" plus ")
+		for sub_e in sub_exprs:
+			var se := sub_e.strip_edges()
+			var only_yours := "you control" in se or ((not "opponents control" in se) and ("you control" in c))
+			var only_opps := "opponents control" in se
+			for p in engine.battlefield_lands + engine.battlefield_non_lands:
+				if not is_instance_valid(p) or not p.is_on_battlefield: continue
+				var p_ctrl: int = engine.get_card_controller_id(p)
+				if only_yours and p_ctrl != owner_id: continue
+				if only_opps and p_ctrl == owner_id: continue
+				var tl := MagicRules.get_card_type_line(p.card_data).to_lower()
+				if "creatures" in se and MagicRules.is_creature(p.card_data, 0, p): total_cnt += 1
+				elif "planeswalkers" in se and MagicRules.is_planeswalker(p.card_data): total_cnt += 1
+				elif "artifacts" in se and "artifact" in tl: total_cnt += 1
+				elif "enchantments" in se and "enchantment" in tl: total_cnt += 1
+				elif "lands" in se and MagicRules.is_land(p.card_data): total_cnt += 1
+				elif "permanents" in se: total_cnt += 1
+		return total_cnt
 	return 0

@@ -27,6 +27,8 @@ var current_room_code: String = ""
 var relay_url: String = DEFAULT_RELAY_URL
 var _local_relay_seat: int = 1
 var _ws_was_open: bool = false
+var local_display_name: String = ""
+var _client_uuid: String = ""
 
 func setup(main_engine: Node) -> void:
 	engine = main_engine
@@ -49,15 +51,35 @@ func _load_relay_settings() -> void:
 		if f:
 			var j := JSON.new()
 			if j.parse(f.get_as_text()) == OK and j.get_data() is Dictionary:
-				var u := str((j.get_data() as Dictionary).get("relay_url", "")).strip_edges()
+				var d: Dictionary = j.get_data()
+				var u := str(d.get("relay_url", "")).strip_edges()
 				if not u.is_empty():
 					relay_url = u
+				local_display_name = str(d.get("display_name", "")).strip_edges()
+				_client_uuid = str(d.get("client_uuid", "")).strip_edges()
+	if _client_uuid.is_empty():
+		_client_uuid = "%08x%08x" % [randi(), randi()]
+		_save_relay_settings()
+
+func _save_relay_settings() -> void:
+	var f := FileAccess.open(RELAY_SETTINGS_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify({"relay_url": relay_url, "display_name": local_display_name, "client_uuid": _client_uuid}))
 
 func set_relay_url(url_str: String) -> void:
 	relay_url = url_str.strip_edges().trim_suffix("/")
-	var f := FileAccess.open(RELAY_SETTINGS_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"relay_url": relay_url}))
+	_save_relay_settings()
+
+func set_local_display_name(new_name: String) -> void:
+	local_display_name = new_name.strip_edges()
+	_save_relay_settings()
+	if is_network_active():
+		var my_seat := get_local_seat_id()
+		var shown := local_display_name if not local_display_name.is_empty() else ("Host (Player 1)" if my_seat == 1 else "Player %d" % my_seat)
+		seat_names[my_seat] = shown
+		if is_relay_mode:
+			_ws_send({"type": "set_name", "seat_id": my_seat, "name": shown, "include_self": false})
+		lobby_updated.emit()
 
 func get_relay_url() -> String:
 	return relay_url
@@ -109,7 +131,8 @@ func _connect_ws_room(code: String, base_u: String, as_host: bool) -> Error:
 	ws_peer.inbound_buffer_size = 4 * 1024 * 1024
 	ws_peer.outbound_buffer_size = 4 * 1024 * 1024
 	var role_q := "host" if as_host else "join"
-	var full_url := "%s/room/%s?role=%s" % [base_u, code, role_q]
+	var cid := _client_uuid if not _client_uuid.is_empty() else "anon"
+	var full_url := "%s/room/%s?role=%s&client_id=%s" % [base_u, code, role_q, cid.uri_encode()]
 	var err := ws_peer.connect_to_url(full_url)
 	if err != OK:
 		ws_peer = null
@@ -164,10 +187,12 @@ func _handle_ws_message(msg: Dictionary) -> void:
 			is_hosting = bool(msg.get("is_host", false))
 			if engine:
 				engine.local_player_id = _local_relay_seat
+			var my_lbl := local_display_name if not local_display_name.is_empty() else ("Host (Player 1)" if is_hosting else "Player %d" % _local_relay_seat)
+			_ws_send({"type": "set_name", "seat_id": _local_relay_seat, "name": my_lbl, "include_self": false})
 			if is_hosting:
 				peer_to_seat = {1: 1}
 				seat_to_peer = {1: 1}
-				seat_names = {1: "Host (Player 1)"}
+				seat_names = {1: my_lbl}
 				seat_decks.clear()
 				connection_status_changed.emit("Room %s Ready (Seat 1)" % current_room_code, true)
 				lobby_updated.emit()
@@ -243,6 +268,24 @@ func _handle_ws_message(msg: Dictionary) -> void:
 			seed(rng_seed)
 			seat_decks = decks_dict.duplicate(true)
 			match_start_received.emit(rng_seed, starting_pid, seat_decks)
+		"set_name":
+			var sn_seat := int(msg.get("seat_id", msg.get("sender_seat", 1)))
+			var sn_txt := str(msg.get("name", "")).strip_edges()
+			if not sn_txt.is_empty():
+				seat_names[sn_seat] = sn_txt
+				if is_hosting:
+					_ws_send({"type": "sync_lobby", "p2s": peer_to_seat, "s2p": seat_to_peer, "s_names": seat_names, "include_self": false})
+				lobby_updated.emit()
+		"peer_rejoined":
+			var rj_seat := int(msg.get("seat", -1))
+			if rj_seat >= 1 and rj_seat <= 4:
+				peer_to_seat[rj_seat] = rj_seat
+				seat_to_peer[rj_seat] = rj_seat
+				if is_hosting:
+					_ws_send({"type": "sync_lobby", "p2s": peer_to_seat, "s2p": seat_to_peer, "s_names": seat_names, "include_self": false})
+				if engine and engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+					engine.hud_manager.show_toast("Seat %d reconnected!" % rj_seat, Color(0.55, 0.92, 0.65, 1.0))
+				lobby_updated.emit()
 		"game_action":
 			var sender_s := int(msg.get("sender_seat", 1))
 			var act_t := str(msg.get("action_type", ""))
@@ -516,3 +559,16 @@ func dispatch_game_action(action_type: String, payload: Dictionary = {}) -> void
 @rpc("any_peer", "call_remote", "reliable")
 func _rpc_game_action(sender_seat: int, action_type: String, payload: Dictionary) -> void:
 	game_action_received.emit(sender_seat, action_type, payload)
+
+static func compute_state_checksum(eng: Node) -> int:
+	if not eng: return 0
+	var h: int = 17
+	if eng.get("turn_manager"):
+		h = h * 31 + int(eng.turn_manager.turn_number)
+		h = h * 31 + int(eng.turn_manager.current_turn_phase)
+		h = h * 31 + int(eng.turn_manager.active_player_id)
+	for pid in [1, 2, 3, 4]:
+		h = h * 31 + int(eng.player_life.get(pid, 0))
+	h = h * 31 + eng.battlefield_lands.size() + eng.battlefield_non_lands.size() * 7
+	h = h * 31 + eng.active_stack.size() * 13 + eng.exile_stack.size() * 19
+	return abs(h)

@@ -16,7 +16,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] ComprehensiveRules.lookup('704.5q') resolves
   [PASS] ComprehensiveRules.lookup('608.2b') resolves
   [PASS] ComprehensiveRules.lookup('514.2') resolves
-  -> Suite 1: 10 passed, 0 failed
+  -> Suite 1: 10 passed, 0 failed (2 ms)
 
 [2/10] Generic OracleParser & CR 702 Keyword/Cost Matrix...
   [PASS] Planeswalker Unicode minus loyalty abilities normalized & parsed
@@ -50,7 +50,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] multiply_mana_cost scales cost
   [PASS] Overload replaces target with each
   [PASS] Cleave strips bracketed text
-  -> Suite 2: 31 passed, 0 failed
+  -> Suite 2: 31 passed, 0 failed (20 ms)
 
 [3/10] Generic Mana Solver, Cost Reduction & Playability Matrix...
   [PASS] Auto-tap preview prioritizes {C} over {U} for generic cost without mutating lands
@@ -60,7 +60,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Library filter matches CMC<=1 artifact
   [PASS] Library filter rejects CMC 2 artifact
   [PASS] EOT mana bonus grants +1 {U} when tapping matching land
-  -> Suite 3: 7 passed, 0 failed
+  -> Suite 3: 7 passed, 0 failed (8 ms)
 
 [4/10] Generic Targeting, Protection (DEBT) & Fizzle Matrix...
   [PASS] Protection from red blocks red targeting
@@ -70,7 +70,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Comma-separated spell target filter accepts Instant and rejects Artifact
   [PASS] Protection prevented non-combat damage from matching color
   [PASS] Ability fizzled cleanly when target became illegal (CR 608.2b)
-  -> Suite 4: 7 passed, 0 failed
+  -> Suite 4: 7 passed, 0 failed (28 ms)
 
 [5/10] Generic Triggers, Counters, Replacements & State Trackers...
   [PASS] Draw trigger added +1/+1 counter
@@ -85,7 +85,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] CR 704.5q annihilated +1/+1 and -1/-1 counters
   [PASS] Monarch, Initiative, and Night state tracked
   [PASS] 'If you do' discard-to-draw drew replacement card
-  -> Suite 5: 12 passed, 0 failed
+  -> Suite 5: 12 passed, 0 failed (67 ms)
 
 [6/10] Generic Combat Rules, Keywords, Attachments & SBAs (CR 704.5)...
   [PASS] Deathtouch + Trample + Lifelink resolved lethal 1 to 0/8 blocker, 3 trample, and +4 life
@@ -98,30 +98,29 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] 10 Infect damage eliminated P3 via Poison SBA (CR 704.5c)
   [PASS] Milling empty library did not eliminate P2
   [PASS] Drawing from empty library eliminated player via CR 704.5b
-  -> Suite 6: 10 passed, 0 failed
+  -> Suite 6: 10 passed, 0 failed (60 ms)
 
 [7/10] Generic Zones, Serialization, Deck Validation & 3D World Audit...
   [PASS] GameSerializer preserved attachments, energy counters, and Monarch
   [PASS] GameSerializer preserved StackObject items on active_stack
-  [PASS] GameSerializer double-restore does not leak orphan nodes (delta=-497)
+  [PASS] GameSerializer double-restore does not leak orphan nodes (delta=-663)
   [PASS] DeckLoader flags CR 903.4 Color Identity violation
   [PASS] All 14 table surfaces generated valid PBR materials
-  -> Suite 7: 5 passed, 0 failed
+  -> Suite 7: 5 passed, 0 failed (2414 ms)
 
 [8/10] Running 12-Turn Multi-Mechanic 4-AI Commander Soak...
-  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1231 steps)
-  -> Suite 8: 1 passed, 0 failed
+  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1234 steps)
+  -> Suite 8: 1 passed, 0 failed (6036 ms)
 
 [9/10] Emulating 3 Full Games Using Random Cached Decks (10 turns each)...
-  Found 84 cached deck(s) in deck library.
-  Game 1/3: P1=Saskia's Keyword Soup | P2=The Wise Mothman | P3=Squirrels and Snacks 2.5 | P4=Aveline's Undergrowth Assassins
-  [PASS] Cached-deck Game 1 completed 10 turns cleanly (Turn 11 in 1110 steps)
-  Game 2/3: P1=Kit Wilson Would Hate This Deck | P2=Who Needs the Foot? | P3=Here's a Clue | P4=It's Not Stealing If It's Already Dead
-  [PASS] Cached-deck Game 2 completed 10 turns cleanly (Turn 11 in 1292 steps)
-  Game 3/3: P1=The Kraken Awaits | P2=The Great Goblin | P3=Proper Pauper Pingin' and Slingin' | P4=Welcome to Zacama's Park
-    [STALL DIAG] Turn=9 Phase=3 ActiveP=2 PrioP=2 Stack=0 Top=Empty
-  [FAIL] Cached-deck Game 3 completed 10 turns cleanly (Turn 9 in 1600 steps)
-  -> Suite 9: 2 passed, 1 failed
+  Found 85 cached deck(s) in deck library.
+  Game 1/3: P1=Kit Wilson Would Hate This Deck | P2=Feather's Fancy Fighting Forte | P3=Squirrels and Snacks 2.5 | P4=Aveline's Undergrowth Assassins
+  [PASS] Cached-deck Game 1 completed 10 turns cleanly (Turn 11 in 1123 steps)
+  Game 2/3: P1=It's a Miracle If This Is Competitive | P2=Gev and the bulk box | P3=Proper Pauper Pingin' and Slingin' | P4=Who Needs the Foot?
+  [PASS] Cached-deck Game 2 completed 10 turns cleanly (Turn 11 in 1236 steps)
+  Game 3/3: P1=Thorin + Blink = Treasures | P2=Sauron the Dark Lord | P3=Gev and the bulk box | P4=Squirrels and Snacks 2.5
+  [PASS] Cached-deck Game 3 completed 10 turns cleanly (Turn 11 in 1654 steps)
+  -> Suite 9: 3 passed, 0 failed (117283 ms)
 
 [10/10] Newly Added Features & Recent Changes Delta...
   [PASS] Client accepts Host PASS_PRIORITY for AI Seat 3 -> Seat 4
@@ -130,9 +129,9 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Yielding human seat suppresses blocking interaction on opponent turn
   [PASS] invalidate_auto_pass advances sequence token cleanly
   [PASS] First noncreature spell each turn triggers once and ignores 2nd spell
-  [FAIL] Wheel effect discarded all hands and drew max discarded count (4)
+  [PASS] Wheel effect discarded all hands and drew max discarded count (4)
   [PASS] Transformation Aura removes abilities and sets base P/T to 3/3
-  [FAIL] Transformation Aura sets Elk type and green color
+  [PASS] Transformation Aura sets Elk type and green color
   [PASS] OracleParser extracts 'land you control' target for Earthbend
   [PASS] Earthbend 4 animates land as 0/0 Creature with haste and four +1/+1 counters
   [PASS] Earthbent land returns to battlefield tapped as a noncreature land when it dies
@@ -149,19 +148,29 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Unearth accepts CMC<=3 creature card and rejects CMC 6
   [PASS] Leaving battlefield clears is_attacking and attacking_target_player_id
   [PASS] Replacement Pipeline doubles token creation (2 -> 4)
-  [FAIL] Replacement Pipeline stacks Hardened Scales + Doubling Season on +1/+1 counters
+  [PASS] Replacement Pipeline stacks Hardened Scales + Doubling Season on +1/+1 counters
   [PASS] Static Prohibition Bus blocks opponent casting from command zone under Drannith Magistrate
   [PASS] Static Prohibition Bus blocks 2nd draw per turn under Narset
   [PASS] Static Prohibition Bus suppresses creature ETB triggers under Torpor Orb
   [PASS] CR 704.5v sends 0-defense Battle to graveyard
-  -> Suite 10: 27 passed, 3 failed
+  -> Suite 10: 30 passed, 0 failed (199 ms)
+
+[Suite 11] Recent Mechanics Regression
+  [PASS] Gingerbread Cabin condition false with 2 other Forests
+  [PASS] Gingerbread Cabin condition true with 3 other Forests
+  [PASS] Forest fixtures valid
+  [PASS] Scrawling Crawler drains drawing opponent (P2), not controller (P1)
+  [PASS] Saga stays on battlefield while Chapter III is on the stack
+  [PASS] CR 704.5s sacrifices Saga via SBA once lore >= max chapter and stack has no pending Saga ability
+  [PASS] Class parses as is_class and starts at Level 1
+  [PASS] Resolving Level 2 advances Class to class_level == 2
+  [PASS] Sacrifice a Spirit selects only Spirit token and never Kykar itself
+  [FAIL] Ajani -2 creates Ajani's Pridemate token instead of putting a +1/+1 counter on Ajani
+  -> Suite 11: 9 passed, 1 failed (70 ms)
 
 ====================================================================
-  FINAL SUMMARY: 112 PASSED, 4 FAILED
+  FINAL SUMMARY: 125 PASSED, 1 FAILED (126.19s)
   FAILURES:
-    - Cached-deck Game 3 completed 10 turns cleanly (Turn 9 in 1600 steps)
-    - Wheel effect discarded all hands and drew max discarded count (4)
-    - Transformation Aura sets Elk type and green color
-    - Replacement Pipeline stacks Hardened Scales + Doubling Season on +1/+1 counters
+    - Ajani -2 creates Ajani's Pridemate token instead of putting a +1/+1 counter on Ajani
 ====================================================================
 

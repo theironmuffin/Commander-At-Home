@@ -210,7 +210,7 @@ func should_ai_act_on_priority(pid: int) -> bool:
 	var tm: TurnManager = engine.turn_manager
 	if not engine.active_stack.is_empty():
 		return _can_ai_respond_to_stack(pid)
-	if tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS and tm.active_player_id != pid:
+	if tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS:
 		return _can_ai_cast_combat_instant(pid)
 	if tm.current_turn_phase == TurnManager.TurnPhase.END and tm.get_next_player_id(tm.active_player_id) == pid:
 		if int(_eot_acted_turn_by_pid.get(pid, -1)) != tm.turn_number:
@@ -561,6 +561,11 @@ func _run_ai_main_phase(pid: int) -> bool:
 	return false
 
 func _resolve_ai_cast_cost(card: Node3D, pid: int, is_cmd: bool = false) -> String:
+	var alt_opts := ContinuousEffectsEngine.get_alternative_cast_options(card.card_data, pid, engine.battlefield_lands, engine.battlefield_non_lands, not is_cmd)
+	for ao in alt_opts:
+		if str(ao.get("cost", "")) == "{0}":
+			var inc_a := ContinuousEffectsEngine.get_cost_increase(card.card_data, pid, engine.battlefield_lands, engine.battlefield_non_lands) + (int(engine.commander_cast_counts.get(card, 0)) * 2 if is_cmd else 0)
+			return "{0}" if inc_a <= 0 else ("{%d}" % inc_a)
 	var raw_cost: String = engine.get_taxed_mana_cost(card) if is_cmd else str(card.card_data.get("mana_cost", ""))
 	if raw_cost.strip_edges().is_empty():
 		return "__UNPAYABLE__"
@@ -604,10 +609,12 @@ func _score_ai_cast_weighted(card: Node3D, pid: int, ctx: Dictionary, is_precomb
 		var ratio := cmc / maxf(1.0, float(untapped_mana))
 		score += ratio * 16.0
 
-	# Ramp priority: huge early, falls off late when hand is low
+	# Ramp priority: huge early, mana rocks sequenced first pre-combat to unlock extra mana
 	if _is_ramp_spell(tl, ol):
 		var ramp_base := 38.0 if turn_num <= 3 else (24.0 if turn_num <= 5 else 6.0)
 		if cmc <= 2.0: ramp_base += 10.0
+		if is_precombat and "artifact" in tl and float(untapped_mana) >= cmc + 1.0:
+			ramp_base += 14.0
 		score += ramp_base * _get_weight("early_ramp")
 
 	# Card draw / engines: scales up when hand is small
@@ -717,7 +724,7 @@ func _equip_ai_equipment(pid: int) -> void:
 		if not is_instance_valid(c) or not c.is_on_battlefield: continue
 		if engine.get_card_owner_id(c) != pid: continue
 		var tl := MagicRules.get_card_type_line(c.card_data).to_lower()
-		if MagicRules.is_creature(c.card_data):
+		if MagicRules.is_creature(c.card_data, 0, c):
 			my_creatures.append(c)
 		elif "equipment" in tl and c.get("attached_to") == null:
 			unattached_equip.append(c)
@@ -868,8 +875,18 @@ func _run_ai_attackers(pid: int) -> void:
 			if can_be_eaten_free: continue
 			if will_trade_down and difficulty >= Difficulty.TUNED and not is_ll: continue
 
+		var atk_pid: int = target_pid
+		var goad_src: int = int(card.get("goaded_by_player_id")) if "goaded_by_player_id" in card else 0
+		if goad_src > 0 and atk_pid == goad_src:
+			for cand_g in [1, 2, 3, 4]:
+				if cand_g != pid and cand_g != goad_src and not engine.is_player_eliminated(cand_g):
+					atk_pid = cand_g; break
+		if engine.combat_manager and engine.combat_manager.has_method("_get_attack_tax_for_defender"):
+			var ai_tax: int = engine.combat_manager._get_attack_tax_for_defender(atk_pid)
+			if ai_tax > 0 and not engine.can_pay_and_drain_cost("{%d}" % ai_tax, pid):
+				continue
 		card.set("is_attacking", true)
-		card.set("attacking_target_player_id", target_pid)
+		card.set("attacking_target_player_id", atk_pid)
 		if card.has_method("set_combat_status"):
 			card.set_combat_status("ATK -> %s" % engine.get_player_display_name(target_pid))
 		if not has_vigilance and not card.is_tapped:
@@ -901,7 +918,7 @@ func assign_ai_blockers() -> void:
 		for card in engine.battlefield_non_lands:
 			if not is_instance_valid(card) or not card.is_on_battlefield: continue
 			if engine.get_card_owner_id(card) != pid: continue
-			if not MagicRules.is_creature(card.card_data) or card.is_tapped or bool(card.get("is_blocking")): continue
+			if not MagicRules.is_creature(card.card_data, 0, card) or card.is_tapped or bool(card.get("is_blocking")): continue
 			defenders.append(card)
 
 		var my_life: int = int(engine.player_life.get(pid, 40))
@@ -986,7 +1003,7 @@ func _pick_target_opponent(my_pid: int) -> int:
 		for perm in engine.battlefield_non_lands:
 			if not is_instance_valid(perm) or not perm.is_on_battlefield: continue
 			if engine.get_card_owner_id(perm) != pid: continue
-			if MagicRules.is_creature(perm.card_data):
+			if MagicRules.is_creature(perm.card_data, 0, perm):
 				threat += maxi(0, int(perm.dynamic_power)) * 3
 			var ol := str(MagicRules.get_card_attribute(perm.card_data, "oracle_text", "")).to_lower()
 			if "draw " in ol or MagicRules.is_planeswalker(perm.card_data):
@@ -1043,13 +1060,16 @@ func _activate_ai_planeswalkers_and_abilities(pid: int) -> void:
 			var cost_raw := str(ab.get("cost_raw", ""))
 			var eff_raw := str(ab.get("effect_raw", ""))
 			var eff_l := eff_raw.to_lower()
+			var restr_ai := MagicRules.can_activate_ability_restrictions(card, ab, pid, engine)
+			if not bool(restr_ai.get("allowed", true)): continue
 			if "add " in eff_l or "sacrifice" in cost_raw.to_lower(): continue
 			if "exiled with" in eff_l or "exiled with" in cost_raw.to_lower():
 				var linked: Array = card.get_meta("linked_exiled_cards") if card.has_meta("linked_exiled_cards") else []
 				if linked.is_empty(): continue
-			if not ("draw " in eff_l or "create " in eff_l or "scry " in eff_l): continue
+			var is_class_lvl := bool(ab.get("is_class_level_up", false))
+			if not is_class_lvl and not ("draw " in eff_l or "create " in eff_l or "scry " in eff_l): continue
 			var needs_tap := "{T}" in cost_raw.to_upper()
-			if needs_tap and (card.is_tapped or (MagicRules.is_creature(card.card_data) and card.has_summoning_sickness)): continue
+			if needs_tap and (card.is_tapped or (MagicRules.is_creature(card.card_data, 0, card) and card.has_summoning_sickness)): continue
 			var m_cost := ""
 			for m in engine.MANA_COST_REGEX.search_all(cost_raw):
 				var sym: String = str(m.get_string(1)).to_upper()
@@ -1122,7 +1142,7 @@ func pick_ai_target(ai_pid: int, effect_lower: String, source_card: Node3D = nul
 			for c in pool:
 				if not is_instance_valid(c): continue
 				if not MagicRules.is_legal_target(c, req, ai_pid, source_card): continue
-				var cmc_val: float = float(c.card_data.get("cmc", 0.0)) + (6.0 if MagicRules.is_creature(c.card_data) else 0.0)
+				var cmc_val: float = float(c.card_data.get("cmc", 0.0)) + (6.0 if MagicRules.is_creature(c.card_data, 0, c) else 0.0)
 				if cmc_val > best_cmc:
 					best_cmc = cmc_val
 					best_gy = c
@@ -1146,7 +1166,7 @@ func pick_ai_target(ai_pid: int, effect_lower: String, source_card: Node3D = nul
 		var best_own: Node3D = null
 		var best_p := -1
 		for c in engine.battlefield_non_lands:
-			if is_instance_valid(c) and c.is_on_battlefield and MagicRules.is_creature(c.card_data) and engine.get_card_owner_id(c) == ai_pid:
+			if is_instance_valid(c) and c.is_on_battlefield and MagicRules.is_creature(c.card_data, 0, c) and engine.get_card_owner_id(c) == ai_pid:
 				if not req.is_empty() and not MagicRules.is_legal_target(c, req, ai_pid, source_card): continue
 				var sc_own: int = int(c.dynamic_power) + (15 if "enters" in str(MagicRules.get_card_attribute(c.card_data, "oracle_text", "")).to_lower() else 0) + (8 if (c.has_meta("is_commander") and bool(c.get_meta("is_commander"))) else 0)
 				if sc_own > best_p:
