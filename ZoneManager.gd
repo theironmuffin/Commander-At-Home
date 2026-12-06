@@ -14,7 +14,6 @@ func update_zone_counters() -> void:
 	if engine.library_count_label: MagicRules.sync_label3d_shadow(engine.library_count_label, str(engine.library_stack.size()))
 	if engine.graveyard_count_label: MagicRules.sync_label3d_shadow(engine.graveyard_count_label, str(engine.graveyard_stack.size()))
 	if engine.exile_count_label: MagicRules.sync_label3d_shadow(engine.exile_count_label, str(engine.exile_stack.size()))
-	if engine.stack_count_label: MagicRules.sync_label3d_shadow(engine.stack_count_label, str(engine.active_stack.size()) if not engine.active_stack.is_empty() else "")
 	for pid in engine.player_zone_labels.keys():
 		if pid == engine.local_player_id: continue
 		var lbls: Dictionary = engine.player_zone_labels[pid]

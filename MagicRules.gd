@@ -327,7 +327,8 @@ static func count_legal_targets(requirement: String, caster_id: int, engine: Nod
 	if "spell" in req_l:
 		for s in engine.active_stack:
 			if is_legal_target(s, requirement, caster_id, source_card): cnt += 1
-		return cnt
+		if not (is_perm_word and " or " in req_l):
+			return cnt
 	for p in engine.battlefield_non_lands + engine.battlefield_lands:
 		if is_legal_target(p, requirement, caster_id, source_card): cnt += 1
 	return cnt
@@ -367,7 +368,8 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 				if mv_m_g.get_string(2) == "less" and cmc_v_g > mv_lim_g: return false
 				if mv_m_g.get_string(2) == "greater" and cmc_v_g < mv_lim_g: return false
 		return true
-	if "spell" in req_check:
+	var allows_bf_perm: bool = (" or " in req_check) and ("creature" in req_check or "permanent" in req_check or "artifact" in req_check or "enchantment" in req_check or "planeswalker" in req_check or "land" in req_check)
+	if "spell" in req_check and (not allows_bf_perm or not bool(target_node.get("is_on_battlefield"))):
 		if bool(target_node.get("is_on_battlefield")) or source_card == target_node:
 			return false
 		var f_idx: int = int(target_node.get("active_face_index")) if "active_face_index" in target_node else 0
@@ -405,6 +407,8 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 			return false
 
 	var req := requirement.to_lower().strip_edges()
+	if allows_bf_perm:
+		req = req.replace("spell or ", "").replace(" or spell", "").strip_edges()
 	if req.is_empty():
 		return true
 

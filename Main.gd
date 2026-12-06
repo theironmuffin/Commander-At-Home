@@ -163,6 +163,72 @@ var exile_stack: Array[Node3D] = []
 var battlefield_lands: Array[Node3D] = []
 var battlefield_non_lands: Array[Node3D] = []
 var command_zone_cards: Array[Node3D] = []
+var active_stack: Array = []
+var central_stack_anchor: Node3D
+var exile_anchor: Node3D
+var library_anchor: Node3D
+var graveyard_anchor: Node3D
+var command_zone_anchor: Node3D
+var stack_count_label: Label3D
+var library_count_label: Label3D
+var graveyard_count_label: Label3D
+var commander_count_label: Label3D
+var exile_count_label: Label3D
+var player_stations: Dictionary = {}
+var player_libraries: Dictionary = {}
+var player_graveyards: Dictionary = {}
+var player_exile: Dictionary = {}
+var player_hands: Dictionary = {}
+var player_command_zones: Dictionary = {}
+var player_battlefield_lands: Dictionary = {}
+var player_battlefield_non_lands: Dictionary = {}
+var player_hand_containers: Dictionary = {}
+var player_cameras: Dictionary = {}
+var player_zone_labels: Dictionary = {}
+var command_info_stations: Dictionary = {}
+var _sba_queued: bool = false
+var _cached_mana_sources_pid: int = -1
+var _cached_mana_sources: Array = []
+const TABLE_SETTINGS_PATH := "user://table_settings.json"
+const TABLE_SURFACES := ["classic_felt", "dark_slate", "wood", "starfield", "crimson_velvet", "emerald_marble", "obsidian_grid", "parchment", "marble", "frosted_glass", "grassy_field", "sand", "dirt", "ocean"]
+var current_playmat_theme: String = "classic_felt"
+var organic_card_jitter: bool = true
+var _active_table_mat: StandardMaterial3D = null
+var _surface_anim_t: float = 0.0
+var suppress_combat_damage_popups: bool = false
+var _had_arcs_last_frame: bool = false
+var players_damaged_this_turn: Dictionary = {}
+var eot_mana_bonuses: Array[Dictionary] = []
+var match_stats: Dictionary = {1: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 2: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 3: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 4: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}}
+const BUILTIN_SLEEVE_PRESETS := [
+	{"id": "obsidian", "name": "Obsidian Gold", "c1": Color(0.06, 0.06, 0.09), "c2": Color(0.16, 0.14, 0.22), "acc": Color(0.88, 0.72, 0.28), "style": "rings"},
+	{"id": "azure", "name": "Azure Arcane", "c1": Color(0.05, 0.10, 0.24), "c2": Color(0.12, 0.26, 0.52), "acc": Color(0.40, 0.78, 1.00), "style": "compass"},
+	{"id": "crimson", "name": "Crimson Blood", "c1": Color(0.22, 0.04, 0.06), "c2": Color(0.45, 0.09, 0.12), "acc": Color(0.95, 0.42, 0.30), "style": "slash"},
+	{"id": "emerald", "name": "Emerald Grove", "c1": Color(0.04, 0.16, 0.09), "c2": Color(0.10, 0.34, 0.19), "acc": Color(0.50, 0.92, 0.60), "style": "hex"},
+	{"id": "amethyst", "name": "Amethyst Void", "c1": Color(0.14, 0.05, 0.24), "c2": Color(0.30, 0.12, 0.48), "acc": Color(0.84, 0.52, 1.00), "style": "crescent"},
+	{"id": "ivory", "name": "Ivory Sun", "c1": Color(0.76, 0.70, 0.58), "c2": Color(0.92, 0.88, 0.78), "acc": Color(0.82, 0.62, 0.18), "style": "sun"},
+	{"id": "diamond", "name": "Astral Diamond", "c1": Color(0.08, 0.12, 0.18), "c2": Color(0.18, 0.26, 0.38), "acc": Color(0.70, 0.88, 1.00), "style": "diamond"},
+]
+const BUILTIN_PLAYMAT_PRESETS := [
+	{"id": "nebula", "name": "Cosmic Nebula", "c1": Color(0.05, 0.04, 0.14), "c2": Color(0.18, 0.10, 0.34), "acc": Color(0.75, 0.65, 1.00), "style": "stars"},
+	{"id": "forest", "name": "Ancient Canopy", "c1": Color(0.04, 0.12, 0.07), "c2": Color(0.10, 0.28, 0.16), "acc": Color(0.45, 0.82, 0.52), "style": "mist"},
+	{"id": "inferno", "name": "Volcanic Forge", "c1": Color(0.16, 0.04, 0.04), "c2": Color(0.36, 0.10, 0.06), "acc": Color(0.98, 0.55, 0.20), "style": "arena"},
+	{"id": "tundra", "name": "Frostbound", "c1": Color(0.06, 0.14, 0.24), "c2": Color(0.16, 0.32, 0.48), "acc": Color(0.72, 0.92, 1.00), "style": "mist"},
+	{"id": "sanctum", "name": "Gilded Sanctum", "c1": Color(0.10, 0.09, 0.12), "c2": Color(0.22, 0.18, 0.16), "acc": Color(0.88, 0.72, 0.30), "style": "grid"},
+]
+class StackObject extends RefCounted:
+	var name: String = ""
+	var effect_text: String = ""
+	var source_card: Node3D = null
+	var controller_id: int = 1
+	var target_ref = null
+	var target_requirement: String = ""
+	var intervening_if_condition: String = "" 
+
+var mana_system := ManaSystem.new()
+var targeting_arcs := TargetingArcManager.new()
+var controller_input := ControllerInputHandler.new()
+var table_visuals := TableVisualsManager.new()
 var commander_cast_counts: Dictionary = {}
 var commander_mana_bonus_pool: Dictionary = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
 var last_mana_colors_spent: Array[String] = []
@@ -177,56 +243,12 @@ var combat_damage_subtypes_by_player: Dictionary = {}
 var combat_damage_assassin_or_cmdr: Dictionary = {}
 
 func get_commander_color_identity(pid: int) -> Array[String]:
-	var ci_set := {}
-	var all_c: Array = command_zone_cards + battlefield_non_lands + battlefield_lands + graveyard_stack + exile_stack + hand_cards + library_stack
-	if pid != local_player_id:
-		all_c = (player_command_zones.get(pid, []) if "player_command_zones" in self else []) + battlefield_non_lands + battlefield_lands + player_graveyards.get(pid, []) + player_exile.get(pid, []) + player_hands.get(pid, []) + player_libraries.get(pid, [])
-	for c in all_c:
-		if not is_instance_valid(c): continue
-		if c.has_meta("is_commander") and bool(c.get_meta("is_commander")) and get_card_owner_id(c) == pid:
-			for ci in c.card_data.get("color_identity", []):
-				ci_set[str(ci).to_upper()] = true
-	var out: Array[String] = []
-	for col_k in ["W", "U", "B", "R", "G"]:
-		if ci_set.has(col_k): out.append(col_k)
-	return out
-var active_stack: Array = []
-
-var central_stack_anchor: Node3D
-var exile_anchor: Node3D
-var library_anchor: Node3D
-var graveyard_anchor: Node3D
-var command_zone_anchor: Node3D
-
-var stack_count_label: Label3D
-var library_count_label: Label3D
-var graveyard_count_label: Label3D
-var commander_count_label: Label3D
-var exile_count_label: Label3D
-
-var player_stations: Dictionary = {}
-var player_libraries: Dictionary = {}
-var player_graveyards: Dictionary = {}
-var player_exile: Dictionary = {}
-var player_hands: Dictionary = {}
-var player_command_zones: Dictionary = {}
-var player_battlefield_lands: Dictionary = {}
-var player_battlefield_non_lands: Dictionary = {}
-var player_hand_containers: Dictionary = {}
-var player_cameras: Dictionary = {}
-var player_zone_labels: Dictionary = {}
-var command_info_stations: Dictionary = {}
-
-class StackObject extends RefCounted:
-	var name: String = ""
-	var effect_text: String = ""
-	var source_card: Node3D = null
-	var controller_id: int = 1
-	var target_ref = null
-	var target_requirement: String = ""
-	var intervening_if_condition: String = "" 
-
+	return mana_system.get_commander_color_identity(pid)
 func _ready() -> void:
+	mana_system.setup(self)
+	targeting_arcs.setup(self)
+	controller_input.setup(self)
+	table_visuals.setup(self)
 	_initialize_regex_cache()
 
 	event_ledger = GameEventLedger.new(); add_child(event_ledger)
@@ -467,334 +489,33 @@ var _playmat_base_mesh: ArrayMesh = null
 var _playmat_top_shader: Shader = null
 
 func _get_rounded_playmat_base_mesh() -> ArrayMesh:
-	if _playmat_base_mesh != null:
-		return _playmat_base_mesh
-	var hw := 3.1
-	var hd := 1.725
-	var r := 0.22
-	var hy := 0.009
-	var segs := 8
-	var pts: Array[Vector2] = []
-	var corners := [
-		[Vector2(hw - r, -hd + r), -PI * 0.5, 0.0],
-		[Vector2(hw - r, hd - r), 0.0, PI * 0.5],
-		[Vector2(-hw + r, hd - r), PI * 0.5, PI],
-		[Vector2(-hw + r, -hd + r), PI, PI * 1.5]
-	]
-	for c_info in corners:
-		var cen: Vector2 = c_info[0]
-		var a0: float = float(c_info[1])
-		var a1: float = float(c_info[2])
-		for s in range(segs + 1):
-			var ang := lerpf(a0, a1, float(s) / float(segs))
-			pts.append(cen + Vector2(cos(ang) * r, sin(ang) * r))
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var n := pts.size()
-	for i in range(n):
-		var p0: Vector2 = pts[i]
-		var p1: Vector2 = pts[(i + 1) % n]
-		# Top cap triangle
-		st.set_normal(Vector3.UP)
-		st.add_vertex(Vector3(0.0, hy, 0.0))
-		st.set_normal(Vector3.UP)
-		st.add_vertex(Vector3(p0.x, hy, p0.y))
-		st.set_normal(Vector3.UP)
-		st.add_vertex(Vector3(p1.x, hy, p1.y))
-		# Side quad
-		var d := (p1 - p0).normalized()
-		var sn := Vector3(d.y, 0.0, -d.x)
-		var t0 := Vector3(p0.x, hy, p0.y)
-		var t1 := Vector3(p1.x, hy, p1.y)
-		var b0 := Vector3(p0.x, -hy, p0.y)
-		var b1 := Vector3(p1.x, -hy, p1.y)
-		st.set_normal(sn); st.add_vertex(t0)
-		st.set_normal(sn); st.add_vertex(b0)
-		st.set_normal(sn); st.add_vertex(t1)
-		st.set_normal(sn); st.add_vertex(t1)
-		st.set_normal(sn); st.add_vertex(b0)
-		st.set_normal(sn); st.add_vertex(b1)
-	_playmat_base_mesh = st.commit()
-	return _playmat_base_mesh
-
+	return table_visuals._get_rounded_playmat_base_mesh()
 func _create_playmat_art_material(tex: Texture2D) -> ShaderMaterial:
-	if _playmat_top_shader == null:
-		_playmat_top_shader = Shader.new()
-		_playmat_top_shader.code = """
-shader_type spatial;
-render_mode cull_back;
-uniform sampler2D playmat_tex : source_color, filter_linear_mipmap;
-uniform float aspect = 2.43137;
-uniform float corner_radius = 0.08627;
-
-float sd_round_box(vec2 p, vec2 b, float r) {
-	vec2 q = abs(p) - b + vec2(r);
-	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-void fragment() {
-	vec2 p = (UV - vec2(0.5)) * vec2(aspect, 1.0);
-	float d = sd_round_box(p, vec2(aspect * 0.5, 0.5), corner_radius);
-	if (d > 0.0) {
-		discard;
-	}
-	vec3 col = texture(playmat_tex, UV).rgb;
-	// Outer neoprene edge binding
-	if (d > -0.012) {
-		col = mix(col, vec3(0.06, 0.07, 0.09), 0.78);
-	}
-	// Stitched thread seam just inside the binding
-	if (d <= -0.012 && d >= -0.023) {
-		float perim = (abs(p.x) + abs(p.y)) * 42.0;
-		float dash = fract(perim);
-		if (dash < 0.62) {
-			col = mix(col, vec3(0.28, 0.26, 0.23), 0.50);
-		} else {
-			col *= 0.45;
-		}
-	}
-	ALBEDO = col;
-	ROUGHNESS = 0.78;
-}
-"""
-	var smat := ShaderMaterial.new()
-	smat.shader = _playmat_top_shader
-	smat.set_shader_parameter("playmat_tex", tex)
-	return smat
-
+	return table_visuals._create_playmat_art_material(tex)
 func _get_default_player_playmat_texture() -> Texture2D:
-	if _default_player_playmat_tex != null:
-		return _default_player_playmat_tex
-	var w := 512
-	var h := 256
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var rng := RandomNumberGenerator.new(); rng.seed = 108
-	for y in range(h):
-		for x in range(w):
-			var nx := absf((float(x) / float(w)) * 2.0 - 1.0)
-			var ny := absf((float(y) / float(h)) * 2.0 - 1.0)
-			var edge := maxf(nx, ny)
-			var grain := rng.randf_range(-0.015, 0.015)
-			var base_r := 0.09 - edge * 0.03 + grain
-			var base_g := 0.11 - edge * 0.03 + grain
-			var base_b := 0.15 - edge * 0.03 + grain
-			# Stitched gold double border
-			var is_outer := (x >= 8 and x <= w - 9 and y >= 8 and y <= h - 9) and (x < 11 or x > w - 12 or y < 11 or y > h - 12)
-			var is_inner := (x >= 16 and x <= w - 17 and y >= 16 and y <= h - 17) and (x < 18 or x > w - 19 or y < 18 or y > h - 19)
-			if is_outer or is_inner:
-				if ((x + y) % 6) < 4:
-					img.set_pixel(x, y, Color(0.32, 0.29, 0.22, 1.0))
-				else:
-					img.set_pixel(x, y, Color(base_r, base_g, base_b, 1.0))
-			else:
-				# Subtle center ring emblem
-				var dx := float(x) - float(w) * 0.5
-				var dy := float(y) - float(h) * 0.5
-				var rad := sqrt(dx * dx + dy * dy)
-				if absf(rad - 54.0) < 1.6 or absf(rad - 42.0) < 1.1:
-					img.set_pixel(x, y, Color(0.28, 0.25, 0.20, 1.0))
-				else:
-					img.set_pixel(x, y, Color(clampf(base_r, 0.0, 1.0), clampf(base_g, 0.0, 1.0), clampf(base_b, 0.0, 1.0), 1.0))
-	_default_player_playmat_tex = ImageTexture.create_from_image(img)
-	return _default_player_playmat_tex
-
-
-const BUILTIN_SLEEVE_PRESETS := [
-	{"id": "obsidian_gold", "name": "Obsidian & Gold", "c1": Color(0.08, 0.08, 0.11), "c2": Color(0.18, 0.14, 0.08), "acc": Color(0.92, 0.76, 0.32), "style": "compass"},
-	{"id": "arcane_sapphire", "name": "Arcane Sapphire", "c1": Color(0.06, 0.12, 0.28), "c2": Color(0.12, 0.30, 0.62), "acc": Color(0.55, 0.86, 1.0), "style": "rings"},
-	{"id": "crimson_ember", "name": "Crimson Ember", "c1": Color(0.14, 0.05, 0.06), "c2": Color(0.45, 0.10, 0.08), "acc": Color(1.0, 0.45, 0.18), "style": "slash"},
-	{"id": "verdant_canopy", "name": "Verdant Canopy", "c1": Color(0.06, 0.16, 0.09), "c2": Color(0.14, 0.36, 0.18), "acc": Color(0.74, 0.90, 0.42), "style": "rings"},
-	{"id": "ivory_onyx", "name": "Ivory & Onyx", "c1": Color(0.10, 0.10, 0.12), "c2": Color(0.86, 0.84, 0.78), "acc": Color(0.85, 0.70, 0.30), "style": "diamond"},
-	{"id": "twilight_mist", "name": "Twilight Mist", "c1": Color(0.07, 0.08, 0.18), "c2": Color(0.10, 0.24, 0.34), "acc": Color(0.45, 0.78, 0.88), "style": "crescent"},
-	{"id": "aether_storm", "name": "Aether Storm", "c1": Color(0.08, 0.12, 0.24), "c2": Color(0.28, 0.16, 0.42), "acc": Color(0.95, 0.62, 0.26), "style": "compass"},
-	{"id": "shadowed_moss", "name": "Shadowed Moss", "c1": Color(0.07, 0.12, 0.09), "c2": Color(0.18, 0.10, 0.22), "acc": Color(0.52, 0.88, 0.45), "style": "hex"},
-	{"id": "solar_legion", "name": "Solar Legion", "c1": Color(0.24, 0.10, 0.06), "c2": Color(0.58, 0.28, 0.10), "acc": Color(1.0, 0.88, 0.42), "style": "sun"},
-	{"id": "biolum_reef", "name": "Bioluminescent Reef", "c1": Color(0.04, 0.16, 0.20), "c2": Color(0.08, 0.34, 0.38), "acc": Color(0.32, 0.96, 0.84), "style": "rings"},
-	{"id": "astral_void", "name": "Astral Void", "c1": Color(0.06, 0.04, 0.12), "c2": Color(0.22, 0.08, 0.34), "acc": Color(0.86, 0.45, 1.0), "style": "hex"},
-	{"id": "cathedral_glass", "name": "Cathedral Glass", "c1": Color(0.14, 0.10, 0.22), "c2": Color(0.12, 0.28, 0.38), "acc": Color(0.98, 0.78, 0.35), "style": "diamond"}
-]
-
-const BUILTIN_PLAYMAT_PRESETS := [
-	{"id": "midnight_velvet", "name": "Midnight Velvet", "c1": Color(0.07, 0.10, 0.18), "c2": Color(0.13, 0.20, 0.34), "acc": Color(0.85, 0.72, 0.36), "style": "border"},
-	{"id": "crimson_arena", "name": "Crimson Arena", "c1": Color(0.18, 0.06, 0.07), "c2": Color(0.36, 0.10, 0.10), "acc": Color(0.94, 0.56, 0.26), "style": "arena"},
-	{"id": "emerald_glade", "name": "Emerald Glade", "c1": Color(0.06, 0.16, 0.10), "c2": Color(0.14, 0.32, 0.18), "acc": Color(0.68, 0.90, 0.45), "style": "mist"},
-	{"id": "astral_nebula", "name": "Astral Nebula", "c1": Color(0.06, 0.05, 0.15), "c2": Color(0.24, 0.12, 0.40), "acc": Color(0.74, 0.54, 1.0), "style": "stars"},
-	{"id": "desert_ruins", "name": "Desert Ruins", "c1": Color(0.26, 0.19, 0.12), "c2": Color(0.44, 0.32, 0.18), "acc": Color(0.92, 0.78, 0.42), "style": "border"},
-	{"id": "obsidian_forge", "name": "Obsidian Forge", "c1": Color(0.08, 0.08, 0.10), "c2": Color(0.22, 0.10, 0.08), "acc": Color(1.0, 0.42, 0.14), "style": "arena"},
-	{"id": "glacial_horizon", "name": "Glacial Horizon", "c1": Color(0.10, 0.18, 0.24), "c2": Color(0.24, 0.40, 0.48), "acc": Color(0.75, 0.95, 1.0), "style": "mist"},
-	{"id": "royal_plum", "name": "Twilight Court", "c1": Color(0.14, 0.07, 0.18), "c2": Color(0.28, 0.14, 0.34), "acc": Color(0.84, 0.76, 0.96), "style": "border"},
-	{"id": "ancient_scroll", "name": "Ancient Parchment", "c1": Color(0.32, 0.26, 0.18), "c2": Color(0.46, 0.38, 0.26), "acc": Color(0.24, 0.16, 0.10), "style": "arena"},
-	{"id": "ocean_abyss", "name": "Oceanic Abyss", "c1": Color(0.04, 0.13, 0.22), "c2": Color(0.08, 0.28, 0.38), "acc": Color(0.38, 0.88, 0.96), "style": "mist"},
-	{"id": "dusk_blossom", "name": "Dusk Blossom", "c1": Color(0.16, 0.11, 0.18), "c2": Color(0.32, 0.18, 0.28), "acc": Color(0.98, 0.68, 0.78), "style": "stars"},
-	{"id": "cyber_grid", "name": "Cyber Grid", "c1": Color(0.06, 0.08, 0.11), "c2": Color(0.09, 0.16, 0.20), "acc": Color(0.24, 0.92, 0.82), "style": "grid"}
-]
-
+	return table_visuals._get_default_player_playmat_texture()
 func _generate_cosmetic_image(kind: String, preset: Dictionary) -> Image:
-	var w := 256 if kind == "sleeve" else 512
-	var h := 356 if kind == "sleeve" else 288
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var c1: Color = preset["c1"]
-	var c2: Color = preset["c2"]
-	var acc: Color = preset["acc"]
-	var style: String = str(preset.get("style", "border"))
-	var cx := float(w) * 0.5
-	var cy := float(h) * 0.5
-	for y in range(h):
-		var ny := float(y) / float(h)
-		for x in range(w):
-			var nx := float(x) / float(w)
-			var dx := (float(x) - cx) / maxf(1.0, cx)
-			var dy := (float(y) - cy) / maxf(1.0, cy)
-			var r := sqrt(dx * dx + dy * dy)
-			var base := c1.lerp(c2, clampf(1.0 - r * 0.82, 0.0, 1.0))
-			var col := base
-			var edge_x := minf(nx, 1.0 - nx)
-			var edge_y := minf(ny, 1.0 - ny)
-			var border_d := minf(edge_x, edge_y)
-			if border_d < 0.025:
-				col = base.darkened(0.45)
-			elif absf(border_d - 0.042) < 0.005 or absf(border_d - 0.060) < 0.003:
-				col = col.lerp(acc, 0.82)
-			if kind == "sleeve":
-				if style == "rings" and (absf(r - 0.42) < 0.022 or absf(r - 0.62) < 0.015):
-					col = col.lerp(acc, 0.85)
-				elif style == "diamond" and absf(absf(dx) + absf(dy) - 0.58) < 0.03:
-					col = col.lerp(acc, 0.85)
-				elif style == "compass" and (absf(dx) < 0.025 or absf(dy) < 0.025) and r < 0.62:
-					col = col.lerp(acc, 0.78)
-				elif style == "slash" and absf((nx - ny) * 0.9) < 0.045:
-					col = col.lerp(acc, 0.80)
-				elif style == "sun" and absf(sin(atan2(dy, dx) * 8.0)) > 0.92 and r > 0.20 and r < 0.72:
-					col = col.lerp(acc, 0.72)
-				elif style == "crescent" and r < 0.45 and sqrt((dx - 0.14) * (dx - 0.14) + dy * dy) > 0.36:
-					col = col.lerp(acc, 0.82)
-				elif style == "hex" and (int(floor((nx + ny) * 10.0)) % 2 == 0) and absf(r - 0.48) < 0.12:
-					col = col.lerp(acc, 0.45)
-				if r < 0.12:
-					col = col.lerp(acc, 0.55 * (1.0 - r / 0.12))
-			else:
-				if style == "arena" and absf(r - 0.52) < 0.018:
-					col = col.lerp(acc, 0.65)
-				elif style == "grid" and (x % 32 < 2 or y % 32 < 2):
-					col = col.lerp(acc, 0.35)
-				elif style == "stars" and ((x * 73 + y * 151) % 397 == 0):
-					col = acc
-				elif style == "mist":
-					var wave := 0.5 + 0.5 * sin(nx * 9.0 + sin(ny * 7.0) * 1.4)
-					col = col.lerp(acc, 0.14 * wave)
-			img.set_pixel(x, y, col)
-	return img
-
+	return table_visuals._generate_cosmetic_image(kind, preset)
 func ensure_builtin_cosmetic_file(kind: String, preset: Dictionary) -> String:
-	DirAccess.make_dir_recursive_absolute("user://builtin_cosmetics")
-	var out_path := "user://builtin_cosmetics/%s_%s.png" % [kind, str(preset.get("id", "default"))]
-	if not FileAccess.file_exists(out_path):
-		var img := _generate_cosmetic_image(kind, preset)
-		img.save_png(out_path)
-	return out_path
-
+	return table_visuals.ensure_builtin_cosmetic_file(kind, preset)
 func get_builtin_cosmetics_list(kind: String) -> Array[Dictionary]:
-	var src := BUILTIN_SLEEVE_PRESETS if kind == "sleeve" else BUILTIN_PLAYMAT_PRESETS
-	var out: Array[Dictionary] = []
-	for p in src:
-		out.append({"id": str(p["id"]), "name": str(p["name"]), "path": ensure_builtin_cosmetic_file(kind, p)})
-	return out
-
+	return table_visuals.get_builtin_cosmetics_list(kind)
 func assign_random_ai_cosmetics(ai_pids: Array) -> void:
-	var slvs := get_builtin_cosmetics_list("sleeve")
-	var mats := get_builtin_cosmetics_list("playmat")
-	slvs.shuffle()
-	mats.shuffle()
-	for i in range(ai_pids.size()):
-		var pid := int(ai_pids[i])
-		if not slvs.is_empty():
-			set_player_sleeve(pid, str(slvs[i % slvs.size()]["path"]), false)
-		if not mats.is_empty():
-			set_player_playmat(pid, str(mats[i % mats.size()]["path"]), false)
-
+	table_visuals.assign_random_ai_cosmetics(ai_pids)
 func _load_player_playmats() -> void:
-	if not FileAccess.file_exists(PLAYER_PLAYMATS_SAVE_PATH): return
-	var f := FileAccess.open(PLAYER_PLAYMATS_SAVE_PATH, FileAccess.READ)
-	if not f: return
-	var json := JSON.new()
-	if json.parse(f.get_as_text()) == OK and json.get_data() is Dictionary:
-		var d: Dictionary = json.get_data()
-		for k in d.keys():
-			var pid := int(k)
-			var p := str(d[k])
-			if not p.is_empty() and FileAccess.file_exists(p):
-				set_player_playmat(pid, p, false)
-
+	table_visuals._load_player_playmats()
 func _save_player_playmats() -> void:
-	var f := FileAccess.open(PLAYER_PLAYMATS_SAVE_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(player_playmats))
-
+	table_visuals._save_player_playmats()
 func set_player_playmat(pid: int, file_path: String, save_to_disk: bool = true) -> void:
-	var tex: Texture2D = null
-	if file_path.is_empty() or not FileAccess.file_exists(file_path):
-		player_playmats[pid] = ""
-		tex = _get_default_player_playmat_texture()
-	else:
-		var img := Image.load_from_file(file_path)
-		if img and not img.is_empty():
-			if img.get_width() > 1024 or img.get_height() > 1024:
-				img.resize(mini(img.get_width(), 1024), mini(img.get_height(), 1024), Image.INTERPOLATE_LANCZOS)
-			tex = ImageTexture.create_from_image(img)
-			player_playmats[pid] = file_path
-		else:
-			player_playmats[pid] = ""
-			tex = _get_default_player_playmat_texture()
-	if player_playmat_meshes.has(pid) and is_instance_valid(player_playmat_meshes[pid]):
-		var mi: MeshInstance3D = player_playmat_meshes[pid]
-		var top_art: MeshInstance3D = mi.get_node_or_null("TopArt")
-		var target_mi: MeshInstance3D = top_art if top_art != null else mi
-		target_mi.set_surface_override_material(0, _create_playmat_art_material(tex))
-	if save_to_disk:
-		_save_player_playmats()
-
+	table_visuals.set_player_playmat(pid, file_path, save_to_disk)
 func _load_player_sleeves() -> void:
-	if not FileAccess.file_exists(SLEEVES_SAVE_PATH): return
-	var f := FileAccess.open(SLEEVES_SAVE_PATH, FileAccess.READ)
-	if not f: return
-	var json := JSON.new()
-	if json.parse(f.get_as_text()) == OK and json.get_data() is Dictionary:
-		var d: Dictionary = json.get_data()
-		for k in d.keys():
-			var pid := int(k)
-			var p := str(d[k])
-			if not p.is_empty() and FileAccess.file_exists(p):
-				set_player_sleeve(pid, p, false)
-
+	table_visuals._load_player_sleeves()
 func _save_player_sleeves() -> void:
-	var f := FileAccess.open(SLEEVES_SAVE_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify(player_sleeves))
-
+	table_visuals._save_player_sleeves()
 func get_player_sleeve_texture(pid: int) -> Texture2D:
-	return player_sleeve_textures.get(pid, null)
-
+	return table_visuals.get_player_sleeve_texture(pid)
 func set_player_sleeve(pid: int, file_path: String, save_to_disk: bool = true) -> Texture2D:
-	var tex: Texture2D = null
-	if file_path.is_empty() or not FileAccess.file_exists(file_path):
-		player_sleeves[pid] = ""
-		player_sleeve_textures.erase(pid)
-	else:
-		var img := Image.load_from_file(file_path)
-		if img and not img.is_empty():
-			# Cap very large images while keeping stretchable UV aspect
-			if img.get_width() > 1024 or img.get_height() > 1024:
-				img.resize(mini(img.get_width(), 1024), mini(img.get_height(), 1024), Image.INTERPOLATE_LANCZOS)
-			tex = ImageTexture.create_from_image(img)
-			player_sleeves[pid] = file_path
-			player_sleeve_textures[pid] = tex
-		else:
-			player_sleeves[pid] = ""
-			player_sleeve_textures.erase(pid)
-	if save_to_disk:
-		_save_player_sleeves()
-	return tex
-
+	return table_visuals.set_player_sleeve(pid, file_path, save_to_disk)
 func describe_target_for_log(tgt: Variant) -> String:
 	if tgt == null: return ""
 	if tgt is Array:
@@ -839,19 +560,7 @@ func get_card_controller_id(card_node: Node3D) -> int:
 
 
 func _setup_targeting_arcs() -> void:
-	targeting_arcs_mesh = ImmediateMesh.new()
-	targeting_arcs_instance = MeshInstance3D.new()
-	targeting_arcs_instance.name = "TargetingArcs3D"
-	targeting_arcs_instance.mesh = targeting_arcs_mesh
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.no_depth_test = true
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	targeting_arcs_instance.material_override = mat
-	add_child(targeting_arcs_instance)
-
+	targeting_arcs._setup_targeting_arcs()
 func _process(delta: float) -> void:
 	_update_controller_cursor(delta)
 	_update_targeting_arcs()
@@ -866,160 +575,11 @@ func _process(delta: float) -> void:
 			_active_table_mat.emission_energy_multiplier = 0.18 + 0.10 * sin(_surface_anim_t * 2.1)
 
 func update_targeting_arcs() -> void:
-	_update_targeting_arcs()
-
+	targeting_arcs.update_targeting_arcs()
 func _update_targeting_arcs() -> void:
-	if not targeting_arcs_mesh: return
-	var is_live_tgt: bool = hud_manager != null and hud_manager.active_target_callback.is_valid() and is_instance_valid(hud_manager.active_target_source) and is_instance_valid(hovered_card)
-	var is_att_hover: bool = is_instance_valid(hovered_card) and ("attached_to" in hovered_card) and is_instance_valid(hovered_card.attached_to)
-	var any_active: bool = (not active_stack.is_empty()) or is_live_tgt or is_att_hover
-	if not any_active:
-		for c in battlefield_non_lands:
-			if is_instance_valid(c) and (bool(c.get("is_attacking")) or bool(c.get("is_blocking"))):
-				any_active = true; break
-	if not any_active:
-		if _had_arcs_last_frame:
-			targeting_arcs_mesh.clear_surfaces()
-			_had_arcs_last_frame = false
-		return
-	_had_arcs_last_frame = true
-	targeting_arcs_mesh.clear_surfaces()
-
-	var arcs: Array = []
-
-	# 1. Stack Spells & Abilities -> Targets
-	for item in active_stack:
-		var src_node: Node3D = null
-		var tgt_val: Variant = null
-		var eff_txt := ""
-		if item is Node3D and is_instance_valid(item):
-			src_node = item
-			if item.has_meta("chosen_target"): tgt_val = item.get_meta("chosen_target")
-			eff_txt = str(MagicRules.get_card_attribute(item.card_data, "oracle_text", "")).to_lower()
-		else:
-			src_node = item.source_card if is_instance_valid(item.source_card) else null
-			tgt_val = item.target_ref
-			eff_txt = str(item.effect_text).to_lower()
-
-		if src_node and is_instance_valid(src_node) and tgt_val != null:
-			var tgt_list: Array = tgt_val if tgt_val is Array else [tgt_val]
-			for single_t in tgt_list:
-				var end_pos: Variant = _resolve_target_world_pos(single_t)
-				if end_pos is Vector3:
-					var arc_col := Color(0.30, 0.88, 1.0, 0.95)
-					if "damage" in eff_txt or "destroy" in eff_txt or "exile" in eff_txt or "sacrifice" in eff_txt or "counter target" in eff_txt or "-1/-1" in eff_txt or "loses " in eff_txt or "mill" in eff_txt:
-						arc_col = Color(0.98, 0.22, 0.22, 0.95)
-					elif "attach" in eff_txt or "equip" in eff_txt or "gain" in eff_txt or "+1/+1" in eff_txt or "untap" in eff_txt or "hexproof" in eff_txt or "indestructible" in eff_txt or "draw" in eff_txt:
-						arc_col = Color(0.24, 0.92, 0.42, 0.95)
-					var is_inspected: bool = (hud_manager != null and "inspected_stack_item" in hud_manager and hud_manager.inspected_stack_item == item)
-					if is_inspected:
-						arc_col = Color(1.0, 0.92, 0.30, 1.0)
-					arcs.append({"start": src_node.global_position, "end": end_pos, "color": arc_col, "height": 1.15 if is_inspected else 0.9})
-
-	if is_live_tgt and hovered_card != hud_manager.active_target_source:
-		arcs.append({"start": hud_manager.active_target_source.global_position, "end": hovered_card.global_position, "color": Color(1.0, 0.88, 0.25, 0.98), "height": 1.05})
-	if is_att_hover:
-		arcs.append({"start": hovered_card.global_position, "end": hovered_card.attached_to.global_position, "color": Color(0.25, 0.92, 0.55, 0.92), "height": 0.65})
-
-	# 2. Attacking & Blocking Creatures -> Combat Targets
-	for card in battlefield_non_lands:
-		if not is_instance_valid(card) or not card.is_on_battlefield: continue
-		if bool(card.get("is_attacking")):
-			var pw_tgt: Variant = card.get_meta("attacking_target_planeswalker") if card.has_meta("attacking_target_planeswalker") else (card.get_meta("attack_target_perm") if card.has_meta("attack_target_perm") else null)
-			var end_pos: Variant = null
-			if pw_tgt is Node3D and is_instance_valid(pw_tgt) and bool(pw_tgt.get("is_on_battlefield")):
-				end_pos = _resolve_target_world_pos(pw_tgt)
-			else:
-				var pid: int = int(card.get("attacking_target_player_id"))
-				end_pos = _resolve_target_world_pos(pid)
-			if end_pos is Vector3:
-				arcs.append({"start": card.global_position, "end": end_pos, "color": Color(1.0, 0.52, 0.10, 0.95), "height": 0.75}) # Orange: attacking
-		if bool(card.get("is_blocking")) and card.get("blocking_target_creature") != null:
-			var atk: Node3D = card.get("blocking_target_creature")
-			if is_instance_valid(atk):
-				arcs.append({"start": card.global_position, "end": atk.global_position, "color": Color(1.0, 0.88, 0.18, 0.95), "height": 0.55}) # Yellow: blocking
-
-	if arcs.is_empty(): return
-
-	targeting_arcs_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
-	const SEGMENTS := 28
-	const RING_SIDES := 10
-	const START_RADIUS := 0.068
-	const END_RADIUS := 0.010
-	var pulse_phase: float = float(Time.get_ticks_msec()) * 0.0045
-	for arc in arcs:
-		var p0: Vector3 = arc["start"] + Vector3(0.0, 0.06, 0.0)
-		var p1: Vector3 = arc["end"] + Vector3(0.0, 0.06, 0.0)
-		var col: Color = arc["color"]
-		var h: float = arc["height"]
-		var core_rings: Array[Array] = []
-		var halo_rings: Array[Array] = []
-		var core_cols: Array[Color] = []
-		var halo_cols: Array[Color] = []
-		for s in range(SEGMENTS + 1):
-			var t := float(s) / float(SEGMENTS)
-			var pos := p0.lerp(p1, t) + Vector3(0.0, sin(t * PI) * h, 0.0)
-			var t_n := minf(1.0, t + 0.02)
-			var t_p := maxf(0.0, t - 0.02)
-			var pos_n := p0.lerp(p1, t_n) + Vector3(0.0, sin(t_n * PI) * h, 0.0)
-			var pos_p := p0.lerp(p1, t_p) + Vector3(0.0, sin(t_p * PI) * h, 0.0)
-			var fwd := (pos_n - pos_p)
-			if fwd.length_squared() < 0.00001: fwd = Vector3.FORWARD
-			fwd = fwd.normalized()
-			var right := fwd.cross(Vector3.UP)
-			if right.length_squared() < 0.001: right = fwd.cross(Vector3.RIGHT)
-			right = right.normalized()
-			var up_perp := right.cross(fwd).normalized()
-			var wave := 0.5 + 0.5 * sin(t * TAU * 2.0 - pulse_phase)
-			var edge_fade := smoothstep(0.0, 0.10, t) * smoothstep(1.0, 0.90, t)
-			var base_rad := lerpf(START_RADIUS, END_RADIUS, t) * (1.0 + 0.18 * wave)
-			var c_core := col.lightened(0.35 * wave)
-			c_core.a = clampf(col.a * (0.68 + 0.28 * wave) * (0.35 + 0.65 * edge_fade), 0.05, 0.95)
-			var c_halo := col.lightened(0.18 * wave)
-			c_halo.a = clampf(col.a * (0.14 + 0.14 * wave) * edge_fade, 0.0, 0.30)
-			core_cols.append(c_core)
-			halo_cols.append(c_halo)
-			var c_pts: Array[Vector3] = []
-			var h_pts: Array[Vector3] = []
-			for k in range(RING_SIDES):
-				var ang := float(k) * TAU / float(RING_SIDES)
-				var dir_v := right * cos(ang) + up_perp * sin(ang)
-				c_pts.append(pos + dir_v * (base_rad * 0.62))
-				h_pts.append(pos + dir_v * (base_rad * 1.55))
-			core_rings.append(c_pts)
-			halo_rings.append(h_pts)
-		# Draw soft translucent outer halo first, then bright inner core with smooth per-vertex color interpolation
-		for layer_i in range(2):
-			var rings_arr: Array[Array] = halo_rings if layer_i == 0 else core_rings
-			var cols_arr: Array[Color] = halo_cols if layer_i == 0 else core_cols
-			for s in range(SEGMENTS):
-				var r0: Array = rings_arr[s]
-				var r1: Array = rings_arr[s + 1]
-				var c0: Color = cols_arr[s]
-				var c1: Color = cols_arr[s + 1]
-				for k in range(RING_SIDES):
-					var kn := (k + 1) % RING_SIDES
-					targeting_arcs_mesh.surface_set_color(c0); targeting_arcs_mesh.surface_add_vertex(r0[k])
-					targeting_arcs_mesh.surface_set_color(c0); targeting_arcs_mesh.surface_add_vertex(r0[kn])
-					targeting_arcs_mesh.surface_set_color(c1); targeting_arcs_mesh.surface_add_vertex(r1[k])
-					targeting_arcs_mesh.surface_set_color(c0); targeting_arcs_mesh.surface_add_vertex(r0[kn])
-					targeting_arcs_mesh.surface_set_color(c1); targeting_arcs_mesh.surface_add_vertex(r1[kn])
-					targeting_arcs_mesh.surface_set_color(c1); targeting_arcs_mesh.surface_add_vertex(r1[k])
-	targeting_arcs_mesh.surface_end()
-
+	targeting_arcs._update_targeting_arcs()
 func _resolve_target_world_pos(target_val: Variant) -> Variant:
-	if target_val is Node3D and is_instance_valid(target_val):
-		return target_val.global_position
-	elif target_val is int:
-		var pid: int = int(target_val)
-		if command_info_stations.has(pid):
-			var cis_root: Node3D = command_info_stations[pid].get("root", null)
-			if is_instance_valid(cis_root): return cis_root.global_position
-		if player_stations.has(pid):
-			var st: Node3D = player_stations[pid].get("non_lands_anchor", player_stations[pid].get("station", null))
-			if is_instance_valid(st): return st.global_position
-	return null
-
+	return targeting_arcs._resolve_target_world_pos(target_val)
 func counter_stack_item(index: int) -> void:
 	if index < 0 or index >= active_stack.size(): return
 	var item = active_stack[index]
@@ -1035,43 +595,9 @@ func counter_stack_item(index: int) -> void:
 	run_state_based_actions()
 
 func _setup_zone_anchors() -> void:
-	library_anchor = _create_anchor("LibraryAnchor", Vector3(library_x, library_y, library_z))
-	graveyard_anchor = _create_anchor("GraveyardAnchor", Vector3(graveyard_x, graveyard_y, graveyard_z))
-	command_zone_anchor = _create_anchor("CommandZoneAnchor", Vector3(command_zone_x, command_zone_y, command_zone_z))
-	exile_anchor = _create_anchor("ExileAnchor", Vector3(exile_x, exile_y, exile_z))
-
-	library_count_label = _create_3d_label("LibraryCountLabel", library_anchor, Color(1, 0.9, 0.6, 1))
-	graveyard_count_label = _create_3d_label("GraveyardCountLabel", graveyard_anchor, Color(1, 1, 1, 1))
-	commander_count_label = _create_3d_label("CommanderTaxCountLabel", command_zone_anchor, Color(1, 0.85, 0.4, 1))
-	exile_count_label = _create_3d_label("ExileCountLabel", exile_anchor, Color(0.7, 0.7, 0.8, 1))
-	_create_zone_click_area(graveyard_anchor, local_player_id, "graveyard")
-	_create_zone_click_area(exile_anchor, local_player_id, "exile")
-	stack_count_label = _create_3d_label("StackCountLabel", central_stack_anchor, Color(0.9, 0.4, 0.4, 1), Vector3(-1.0, 0.4, 0.0))
-
-
+	table_visuals._setup_zone_anchors()
 func _create_zone_click_area(anchor: Node3D, pid: int, zone_kind: String) -> void:
-	var area := Area3D.new()
-	area.name = "%s_ClickArea_%d" % [zone_kind.capitalize(), pid]
-	area.input_ray_pickable = true
-	area.set_meta("zone_pid", pid)
-	area.set_meta("zone_kind", zone_kind)
-	var col := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(0.75, 0.35, 1.0)
-	col.shape = box
-	col.position = Vector3(0, 0.15, 0)
-	area.add_child(col)
-	anchor.add_child(area)
-	area.input_event.connect(func(_cam, event, _pos, _norm, _shape):
-		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-			if zone_kind == "graveyard":
-				var cards: Array = graveyard_stack if pid == local_player_id else player_graveyards.get(pid, [])
-				hud_manager.open_zone_viewer("%s's Graveyard" % get_player_display_name(pid), cards, pid)
-			else:
-				var cards: Array = exile_stack if pid == local_player_id else player_exile.get(pid, [])
-				hud_manager.open_zone_viewer("%s's Exile" % get_player_display_name(pid), cards, pid)
-	)
-
+	table_visuals._create_zone_click_area(anchor, pid, zone_kind)
 func cast_from_graveyard(card_node: Node3D, mode: String, alt_cost: String, exile_other_count: int) -> void:
 	if not turn_manager.holds_priority(local_player_id): return
 	var gy_face_idx: int = 1 if (mode == "aftermath" and MagicRules.has_multiple_faces(card_node.card_data)) else 0
@@ -1154,644 +680,34 @@ func cast_from_graveyard(card_node: Node3D, mode: String, alt_cost: String, exil
 		finalize_gy.call(null)
 
 func _create_anchor(node_name: String, pos: Vector3) -> Node3D:
-	var anchor := Node3D.new()
-	anchor.name = node_name
-	anchor.position = pos
-	add_child(anchor)
-	return anchor
-
+	return table_visuals._create_anchor(node_name, pos)
 func _create_anchor_child(node_name: String, pos: Vector3, parent: Node) -> Node3D:
-	var anchor := Node3D.new()
-	anchor.name = node_name
-	anchor.position = pos
-	parent.add_child(anchor)
-	return anchor
-
-static var _zone_bezier_mat: ShaderMaterial = null
-
+	return table_visuals._create_anchor_child(node_name, pos, parent)
 func _get_zone_bezier_mat() -> ShaderMaterial:
-	if _zone_bezier_mat != null:
-		return _zone_bezier_mat
-	var sh := Shader.new()
-	sh.code = """shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
-void vertex() {
-	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0], INV_VIEW_MATRIX[1], INV_VIEW_MATRIX[2], MODEL_MATRIX[3]);
-	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz), 0.0, 0.0, 0.0), vec4(0.0, length(MODEL_MATRIX[1].xyz), 0.0, 0.0), vec4(0.0, 0.0, length(MODEL_MATRIX[2].xyz), 0.0), vec4(0.0, 0.0, 0.0, 1.0));
-}
-void fragment() {
-	float d = clamp(abs(UV.x - 0.5) * 2.0, 0.0, 1.0);
-	float bez = 1.0 - (d * d * (3.0 - 2.0 * d));
-	float v_f = smoothstep(0.0, 0.22, UV.y) * smoothstep(1.0, 0.78, UV.y);
-	ALBEDO = vec3(0.04, 0.07, 0.14);
-	ALPHA = pow(bez, 1.25) * v_f * 0.90;
-}"""
-	_zone_bezier_mat = ShaderMaterial.new()
-	_zone_bezier_mat.shader = sh
-	_zone_bezier_mat.render_priority = -1
-	return _zone_bezier_mat
-
+	return table_visuals._get_zone_bezier_mat()
 func _create_3d_label(label_name: String, parent_node: Node3D, modulate_color: Color, offset := Vector3(0.0, 0.4, 0.0)) -> Label3D:
-	var lbl := Label3D.new()
-	if BELEREN_FONT: lbl.font = BELEREN_FONT
-	lbl.name = label_name
-	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.font_size = 48
-	lbl.pixel_size = 0.003
-	lbl.modulate = modulate_color
-	lbl.position = offset
-	parent_node.add_child(lbl)
-	MagicRules.apply_label3d_shadow(lbl, Vector3(0.014, -0.016, -0.002), 0.80)
-	var bd := MeshInstance3D.new()
-	bd.name = "BezierBackdrop"
-	var qm := QuadMesh.new()
-	qm.size = Vector2(0.32, 0.13)
-	bd.mesh = qm
-	bd.material_override = _get_zone_bezier_mat()
-	bd.position = Vector3(0.0, 0.0, -0.006)
-	bd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	lbl.add_child(bd)
-	return lbl
-
+	return table_visuals._create_3d_label(label_name, parent_node, modulate_color, offset)
 func _setup_command_info_stations() -> void:
-	var station_cfgs := [
-		{"id": 1, "pos": Vector3(0.0, 0.025, 1.05), "rot_y": 0.0},
-		{"id": 2, "pos": Vector3(-1.15, 0.025, 0.0), "rot_y": -PI / 2.0},
-		{"id": 3, "pos": Vector3(0.0, 0.025, -1.05), "rot_y": PI},
-		{"id": 4, "pos": Vector3(1.15, 0.025, 0.0), "rot_y": PI / 2.0}
-	]
-	for sc in station_cfgs:
-		var pid: int = sc["id"]
-		var root := Node3D.new()
-		root.name = "CommandInfoStation_%d" % pid
-		root.position = sc["pos"]
-		root.rotation.y = sc["rot_y"]
-		add_child(root)
-
-		# Gold trim frame matching UI_BORDER
-		var border_mesh := MeshInstance3D.new()
-		var b_box := BoxMesh.new()
-		b_box.size = Vector3(1.26, 0.014, 0.56)
-		border_mesh.mesh = b_box
-		var b_mat := StandardMaterial3D.new()
-		b_mat.albedo_color = UI_BORDER
-		b_mat.metallic = 0.35
-		b_mat.roughness = 0.4
-		border_mesh.material_override = b_mat
-		root.add_child(border_mesh)
-
-		# Dark slate inner plate matching UI_BACKGROUND
-		var bg_mesh := MeshInstance3D.new()
-		var bg_box := BoxMesh.new()
-		bg_box.size = Vector3(1.20, 0.018, 0.50)
-		bg_mesh.mesh = bg_box
-		var bg_mat := StandardMaterial3D.new()
-		bg_mat.albedo_color = Color(UI_BACKGROUND.r, UI_BACKGROUND.g, UI_BACKGROUND.b, 1.0)
-		bg_mat.roughness = 0.7
-		bg_mesh.material_override = bg_mat
-		root.add_child(bg_mesh)
-
-		var hover_area := Area3D.new()
-		hover_area.name = "StationHoverArea_%d" % pid
-		hover_area.input_ray_pickable = true
-		hover_area.set_meta("station_pid", pid)
-		var h_col := CollisionShape3D.new()
-		var h_box := BoxShape3D.new()
-		h_box.size = Vector3(1.30, 0.16, 0.60)
-		h_col.shape = h_box
-		hover_area.add_child(h_col)
-		root.add_child(hover_area)
-		var pid_cap := pid
-		hover_area.mouse_entered.connect(func():
-			if hud_manager and hud_manager.has_method("show_player_station_preview"):
-				hud_manager.show_player_station_preview(pid_cap)
-		)
-		hover_area.mouse_exited.connect(func():
-			if hud_manager and hud_manager.has_method("hide_player_station_preview"):
-				hud_manager.hide_player_station_preview()
-		)
-		hover_area.input_event.connect(func(_cam, event, _pos, _norm, _shape):
-			var is_tap: bool = (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and event.device != -1) or (event is InputEventScreenTouch and event.pressed)
-			if not is_tap: return
-			if hud_manager and hud_manager.active_target_callback.is_valid():
-				if not is_player_eliminated(pid_cap):
-					hud_manager.select_target(pid_cap)
-				return
-			if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
-				if combat_manager and combat_manager.pending_attacker != null and pid_cap != local_player_id:
-					if combat_manager.assign_attacker_target(combat_manager.pending_attacker, pid_cap):
-						if hud_manager: hud_manager.show_toast("Attacking %s" % get_player_display_name(pid_cap), Color(0.95, 0.78, 0.35, 1.0))
-						sync_network_state()
-		)
-
-		var name_lbl := Label3D.new()
-		if BELEREN_FONT: name_lbl.font = BELEREN_FONT
-		MagicRules.sync_label3d_shadow(name_lbl, get_player_display_name(pid))
-		name_lbl.position = Vector3(0.0, 0.015, -0.15)
-		name_lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		name_lbl.font_size = 28
-		name_lbl.outline_size = 0
-		name_lbl.pixel_size = 0.0022
-		name_lbl.modulate = Color(0.45, 0.95, 0.45, 1.0) if pid == local_player_id else Color(0.95, 0.85, 0.55, 1.0)
-		root.add_child(name_lbl)
-		MagicRules.apply_label3d_shadow(name_lbl, Vector3(0.009, -0.011, -0.002), 0.80)
-
-		var life_lbl := Label3D.new()
-		if BELEREN_FONT: life_lbl.font = BELEREN_FONT
-		life_lbl.text = str(player_life.get(pid, 40))
-		life_lbl.position = Vector3(0.0, 0.015, 0.01)
-		life_lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		life_lbl.font_size = 56
-		life_lbl.outline_size = 0
-		life_lbl.pixel_size = 0.0028
-		life_lbl.modulate = Color(1.0, 1.0, 1.0, 1.0)
-		root.add_child(life_lbl)
-		MagicRules.apply_label3d_shadow(life_lbl, Vector3(0.012, -0.015, -0.002), 0.85)
-
-		var cmd_lbl := Label3D.new()
-		if BELEREN_FONT: cmd_lbl.font = BELEREN_FONT
-		cmd_lbl.text = ""
-		cmd_lbl.position = Vector3(0.0, 0.015, 0.13)
-		cmd_lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		cmd_lbl.font_size = 20
-		cmd_lbl.outline_size = 0
-		cmd_lbl.pixel_size = 0.0020
-		cmd_lbl.modulate = Color(1.0, 0.55, 0.45, 1.0)
-		root.add_child(cmd_lbl)
-		MagicRules.apply_label3d_shadow(cmd_lbl, Vector3(0.008, -0.010, -0.002), 0.80)
-
-		var st_lbl := Label3D.new()
-		if BELEREN_FONT: st_lbl.font = BELEREN_FONT
-		st_lbl.text = ""
-		st_lbl.position = Vector3(0.0, 0.015, 0.21)
-		st_lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
-		st_lbl.font_size = 16
-		st_lbl.outline_size = 0
-		st_lbl.pixel_size = 0.0019
-		st_lbl.modulate = Color(0.55, 0.90, 1.0, 1.0)
-		root.add_child(st_lbl)
-		MagicRules.apply_label3d_shadow(st_lbl, Vector3(0.007, -0.009, -0.002), 0.80)
-		command_info_stations[pid] = {"root": root, "name": name_lbl, "life": life_lbl, "cmd": cmd_lbl, "status": st_lbl, "border_mat": b_mat}
-
-const TABLE_SETTINGS_PATH := "user://table_settings.json"
-const TABLE_SURFACES := ["classic_felt", "dark_slate", "wood", "starfield", "crimson_velvet", "emerald_marble", "obsidian_grid", "parchment", "marble", "frosted_glass", "grassy_field", "sand", "dirt", "ocean"]
-var current_playmat_theme: String = "classic_felt"
-var organic_card_jitter: bool = true
-var _active_table_mat: StandardMaterial3D = null
-var _surface_anim_t: float = 0.0
-var suppress_combat_damage_popups: bool = false
-var _had_arcs_last_frame: bool = false
-var players_damaged_this_turn: Dictionary = {}
-var eot_mana_bonuses: Array[Dictionary] = []
-var match_stats: Dictionary = {1: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 2: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 3: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 4: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}}
-
+	table_visuals._setup_command_info_stations()
 func record_match_stat(pid: int, key: String, delta: int = 1) -> void:
 	if not match_stats.has(pid):
 		match_stats[pid] = {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}
 	match_stats[pid][key] = int(match_stats[pid].get(key, 0)) + delta
 
 func _load_table_settings() -> void:
-	if FileAccess.file_exists(TABLE_SETTINGS_PATH):
-		var f := FileAccess.open(TABLE_SETTINGS_PATH, FileAccess.READ)
-		if f:
-			var j := JSON.new()
-			if j.parse(f.get_as_text()) == OK and j.get_data() is Dictionary:
-				var d: Dictionary = j.get_data()
-				var loaded_t := str(d.get("playmat_theme", "classic_felt"))
-				current_playmat_theme = loaded_t if loaded_t in TABLE_SURFACES else "classic_felt"
-				organic_card_jitter = bool(d.get("organic_card_jitter", true))
-
+	table_visuals._load_table_settings()
 func _save_table_settings() -> void:
-	var f := FileAccess.open(TABLE_SETTINGS_PATH, FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"playmat_theme": current_playmat_theme, "organic_card_jitter": organic_card_jitter}))
-
+	table_visuals._save_table_settings()
 func apply_playmat_theme(theme_id: String, _unused: String = "") -> void:
-	current_playmat_theme = theme_id if theme_id in TABLE_SURFACES else "classic_felt"
-	_save_table_settings()
-	var table_mesh: MeshInstance3D = get_node_or_null("tableSurface")
-	if not table_mesh: return
-	var mat := StandardMaterial3D.new()
-	match current_playmat_theme:
-		"dark_slate":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH; fnl.frequency = 0.018; fnl.fractal_octaves = 5
-			var f2 := FastNoiseLite.new(); f2.seed = 91; f2.frequency = 0.09
-			for y in range(512):
-				for x in range(512):
-					var n := clampf((fnl.get_noise_2d(x * 0.8, y * 1.4) + 0.5) * 0.72 + (f2.get_noise_2d(x, y) + 0.5) * 0.28, 0.0, 1.0)
-					var cleft := smoothstep(0.47, 0.51, absf(fnl.get_noise_2d(x * 0.3 + 40, y * 0.6))) * 0.06
-					img.set_pixel(x, y, Color(lerpf(0.11, 0.22, n) - cleft, lerpf(0.13, 0.25, n) - cleft, lerpf(0.17, 0.30, n) - cleft))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.72
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"wood":
-			var wimg := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var wnl := FastNoiseLite.new(); wnl.frequency = 0.012; wnl.fractal_octaves = 4
-			for wy in range(512):
-				var plank_idx := int(float(wy) / 128.0)
-				var seam := (wy % 128) < 2
-				var plank_shift := float((plank_idx * 73) % 100)
-				for wx in range(512):
-					if seam:
-						wimg.set_pixel(wx, wy, Color(0.11, 0.06, 0.03)); continue
-					var n_val := wnl.get_noise_2d(float(wx) * 0.18 + plank_shift, float(wy) * 2.2)
-					var ring := sin((float(wy) * 0.22 + n_val * 14.0)) * 0.5 + 0.5
-					var grain := clampf(ring * 0.65 + (n_val + 0.5) * 0.35, 0.0, 1.0)
-					wimg.set_pixel(wx, wy, Color(lerpf(0.24, 0.48, grain), lerpf(0.13, 0.27, grain), lerpf(0.06, 0.13, grain)))
-			mat.albedo_texture = ImageTexture.create_from_image(wimg)
-			mat.roughness = 0.46
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"starfield":
-			var simg := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var neb := FastNoiseLite.new(); neb.frequency = 0.008; neb.fractal_octaves = 4
-			for y in range(512):
-				for x in range(512):
-					var n1 := clampf(neb.get_noise_2d(x, y) + 0.4, 0.0, 1.0)
-					var n2 := clampf(neb.get_noise_2d(x + 210, y - 140) + 0.3, 0.0, 1.0)
-					simg.set_pixel(x, y, Color(0.03 + n2 * 0.10, 0.04 + n1 * 0.06, 0.10 + n1 * 0.16 + n2 * 0.08))
-			var rng := RandomNumberGenerator.new(); rng.seed = 42
-			for _s in range(420):
-				var sx := rng.randi_range(2, 509); var sy := rng.randi_range(2, 509)
-				var br := rng.randf_range(0.50, 1.0)
-				var star_col := Color(br * 0.88, br * 0.93, br)
-				simg.set_pixel(sx, sy, star_col)
-				if br > 0.86:
-					for ox in [-1, 1]:
-						simg.set_pixel(sx + ox, sy, star_col * 0.55)
-						simg.set_pixel(sx, sy + ox, star_col * 0.55)
-			mat.albedo_texture = ImageTexture.create_from_image(simg)
-			mat.roughness = 0.35
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"crimson_velvet":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.frequency = 0.015; fnl.fractal_octaves = 4
-			var weave := FastNoiseLite.new(); weave.seed = 17; weave.frequency = 0.35
-			for y in range(512):
-				for x in range(512):
-					var crush := clampf(fnl.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var nap := (weave.get_noise_2d(x, y) + 0.5) * 0.14
-					var v := clampf(crush * 0.82 + nap, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.18, 0.46, v), lerpf(0.03, 0.09, v), lerpf(0.05, 0.13, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.86
-			mat.uv1_scale = Vector3(4, 4, 1)
-		"emerald_marble":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH; fnl.frequency = 0.014; fnl.fractal_octaves = 5
-			for y in range(512):
-				for x in range(512):
-					var base_n := clampf(fnl.get_noise_2d(x * 0.7, y * 0.7) + 0.5, 0.0, 1.0)
-					var turb := fnl.get_noise_2d(x * 1.3 + 120, y * 1.3 - 80) * 10.0
-					var vein := pow(clampf(1.0 - absf(sin((float(x) * 0.02 + float(y) * 0.015) + turb)), 0.0, 1.0), 10.0)
-					var col := Color(lerpf(0.04, 0.14, base_n), lerpf(0.18, 0.36, base_n), lerpf(0.12, 0.25, base_n))
-					col = col.lerp(Color(0.72, 0.88, 0.78), vein * 0.75)
-					img.set_pixel(x, y, col)
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.18
-			mat.clearcoat = 0.72
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"obsidian_grid":
-			var gimg := Image.create(256, 256, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.frequency = 0.03
-			for y in range(256):
-				for x in range(256):
-					var is_line := (x % 64) < 2 or (y % 64) < 2
-					if is_line:
-						gimg.set_pixel(x, y, Color(0.14, 0.38, 0.48))
-					else:
-						var v := clampf((fnl.get_noise_2d(x, y) + 0.5) * 0.05, 0.0, 0.06)
-						gimg.set_pixel(x, y, Color(0.03 + v, 0.04 + v, 0.07 + v))
-			mat.albedo_texture = ImageTexture.create_from_image(gimg)
-			mat.roughness = 0.16
-			mat.clearcoat = 0.75
-			mat.uv1_scale = Vector3(6, 6, 1)
-		"parchment":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.frequency = 0.02; fnl.fractal_octaves = 5
-			var fib := FastNoiseLite.new(); fib.seed = 33; fib.frequency = 0.22
-			for y in range(512):
-				for x in range(512):
-					var n := clampf(fnl.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var f := (fib.get_noise_2d(x * 1.8, y * 0.6) + 0.5) * 0.12
-					var v := clampf(n * 0.85 + f, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.62, 0.82, v), lerpf(0.50, 0.71, v), lerpf(0.33, 0.52, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.84
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"marble":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH; fnl.frequency = 0.012; fnl.fractal_octaves = 5
-			for y in range(512):
-				for x in range(512):
-					var base_n := clampf(fnl.get_noise_2d(x * 0.5, y * 0.5) + 0.5, 0.0, 1.0)
-					var turb := fnl.get_noise_2d(x * 1.4, y * 1.4) * 11.0
-					var vein := pow(clampf(1.0 - absf(sin((float(x) * 0.018 + float(y) * 0.022) + turb)), 0.0, 1.0), 12.0)
-					var col := Color(lerpf(0.82, 0.94, base_n), lerpf(0.82, 0.94, base_n), lerpf(0.84, 0.96, base_n))
-					col = col.lerp(Color(0.32, 0.34, 0.38), vein * 0.82)
-					img.set_pixel(x, y, col)
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.14
-			mat.clearcoat = 0.80
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"frosted_glass":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var fnl := FastNoiseLite.new(); fnl.frequency = 0.012; fnl.fractal_octaves = 3
-			var frost := FastNoiseLite.new(); frost.seed = 77; frost.frequency = 0.45
-			for y in range(512):
-				for x in range(512):
-					var wave := clampf(fnl.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var grain := (frost.get_noise_2d(x, y) + 0.5) * 0.18
-					var v := clampf(wave * 0.72 + grain, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.66, 0.82, v), lerpf(0.78, 0.90, v), lerpf(0.86, 0.96, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.28
-			mat.clearcoat = 0.55
-			mat.uv1_scale = Vector3(3, 3, 1)
-		"grassy_field":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var patch := FastNoiseLite.new(); patch.frequency = 0.014; patch.fractal_octaves = 4
-			var blade := FastNoiseLite.new(); blade.seed = 55; blade.frequency = 0.35
-			for y in range(512):
-				for x in range(512):
-					var p := clampf(patch.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var b := clampf(blade.get_noise_2d(x * 2.2, y * 0.7) + 0.5, 0.0, 1.0)
-					var v := clampf(p * 0.45 + b * 0.55, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.11, 0.27, v), lerpf(0.24, 0.49, v), lerpf(0.07, 0.16, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.90
-			mat.uv1_scale = Vector3(4, 4, 1)
-		"sand":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var dune := FastNoiseLite.new(); dune.frequency = 0.015; dune.fractal_octaves = 3
-			var grit := FastNoiseLite.new(); grit.seed = 19; grit.frequency = 0.55
-			for y in range(512):
-				for x in range(512):
-					var rip := sin(float(y) * 0.12 + dune.get_noise_2d(x, y) * 6.0) * 0.5 + 0.5
-					var sp := (grit.get_noise_2d(x, y) + 0.5) * 0.22
-					var v := clampf(rip * 0.70 + sp, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.68, 0.87, v), lerpf(0.57, 0.76, v), lerpf(0.39, 0.55, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.88
-			mat.uv1_scale = Vector3(4, 4, 1)
-		"dirt":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var soil := FastNoiseLite.new(); soil.frequency = 0.025; soil.fractal_octaves = 5
-			var peb := FastNoiseLite.new(); peb.seed = 64; peb.frequency = 0.25
-			for y in range(512):
-				for x in range(512):
-					var s := clampf(soil.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var p := clampf(peb.get_noise_2d(x, y) + 0.5, 0.0, 1.0)
-					var v := clampf(s * 0.65 + p * 0.35, 0.0, 1.0)
-					img.set_pixel(x, y, Color(lerpf(0.20, 0.39, v), lerpf(0.14, 0.27, v), lerpf(0.09, 0.17, v)))
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.94
-			mat.uv1_scale = Vector3(4, 4, 1)
-		"ocean":
-			var img := Image.create(512, 512, false, Image.FORMAT_RGB8)
-			var wv := FastNoiseLite.new(); wv.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH; wv.frequency = 0.02; wv.fractal_octaves = 4
-			var caus := FastNoiseLite.new(); caus.seed = 88; caus.frequency = 0.045; caus.fractal_type = FastNoiseLite.FRACTAL_RIDGED
-			for y in range(512):
-				for x in range(512):
-					var swell := clampf(wv.get_noise_2d(x * 0.8, y * 1.4) + 0.5, 0.0, 1.0)
-					var crest := pow(clampf(1.0 - absf(caus.get_noise_2d(x, y)), 0.0, 1.0), 4.0)
-					var col := Color(lerpf(0.03, 0.08, swell), lerpf(0.18, 0.40, swell), lerpf(0.36, 0.62, swell))
-					col = col.lerp(Color(0.70, 0.90, 0.98), crest * 0.45)
-					img.set_pixel(x, y, col)
-			mat.albedo_texture = ImageTexture.create_from_image(img)
-			mat.roughness = 0.15
-			mat.clearcoat = 0.78
-			mat.uv1_scale = Vector3(4, 4, 1)
-		_:
-			mat.albedo_texture = load("res://tableSurface.jpg")
-			mat.roughness = 0.65
-	if mat.albedo_texture != null:
-		var base_img := mat.albedo_texture.get_image()
-		if base_img and not base_img.is_empty():
-			var n_img := base_img.duplicate()
-			if n_img.is_compressed(): n_img.decompress()
-			n_img.bump_map_to_normal_map(1.8)
-			mat.normal_enabled = true
-			mat.normal_texture = ImageTexture.create_from_image(n_img)
-			mat.normal_scale = 0.50 if current_playmat_theme in ["ocean", "sand", "dirt", "wood"] else 0.28
-	_active_table_mat = mat
-	table_mesh.set_surface_override_material(0, mat)
-	_ensure_table_edge_trim(table_mesh)
-
+	table_visuals.apply_playmat_theme(theme_id, _unused)
 func spawn_impact_vfx(world_pos: Vector3, col: Color, scale_mult: float = 1.0) -> void:
-	var ring := MeshInstance3D.new()
-	var torus := TorusMesh.new()
-	torus.inner_radius = 0.22 * scale_mult
-	torus.outer_radius = 0.30 * scale_mult
-	ring.mesh = torus
-	var rmat := StandardMaterial3D.new()
-	rmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	rmat.albedo_color = Color(col.r, col.g, col.b, 0.9)
-	ring.material_override = rmat
-	add_child(ring)
-	ring.global_position = world_pos + Vector3(0.0, 0.08, 0.0)
-	ring.scale = Vector3(0.35, 1.0, 0.35)
-	var rtw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	rtw.tween_property(ring, "scale", Vector3(2.4 * scale_mult, 0.5, 2.4 * scale_mult), 0.42)
-	rtw.tween_property(rmat, "albedo_color:a", 0.0, 0.42)
-	rtw.chain().tween_callback(func():
-		if is_instance_valid(ring): ring.queue_free()
-	)
-	var spark_mesh := BoxMesh.new()
-	spark_mesh.size = Vector3(0.06, 0.06, 0.06) * scale_mult
-	for i in range(10):
-		var sp := MeshInstance3D.new()
-		sp.mesh = spark_mesh
-		var smat := StandardMaterial3D.new()
-		smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		smat.albedo_color = col
-		sp.material_override = smat
-		add_child(sp)
-		sp.global_position = world_pos + Vector3(0.0, 0.12, 0.0)
-		var ang := float(i) * (TAU / 10.0) + randf_range(-0.2, 0.2)
-		var dist := randf_range(0.55, 1.15) * scale_mult
-		var dest := sp.global_position + Vector3(cos(ang) * dist, randf_range(0.25, 0.65), sin(ang) * dist)
-		var stw := create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		stw.tween_property(sp, "global_position", dest, 0.40)
-		stw.tween_property(sp, "scale", Vector3(0.1, 0.1, 0.1), 0.40)
-		stw.tween_property(smat, "albedo_color:a", 0.0, 0.40)
-		stw.chain().tween_callback(func():
-			if is_instance_valid(sp): sp.queue_free()
-		)
-
+	table_visuals.spawn_impact_vfx(world_pos, col, scale_mult)
 func spawn_floating_3d_text(target: Variant, text_str: String, col: Color) -> void:
-	var world_pos := Vector3.ZERO
-	if target is Node3D and is_instance_valid(target):
-		world_pos = (target as Node3D).global_position + Vector3(0.0, 0.45, 0.0)
-	elif target is int and command_info_stations.has(int(target)):
-		var root_n: Node3D = command_info_stations[int(target)].get("root", null)
-		if is_instance_valid(root_n):
-			world_pos = root_n.global_position + Vector3(0.0, 0.35, 0.0)
-		else: return
-	else:
-		return
-	var lbl := Label3D.new()
-	if BELEREN_FONT: lbl.font = BELEREN_FONT
-	lbl.text = text_str
-	lbl.font_size = 54
-	lbl.outline_size = 0
-	lbl.pixel_size = 0.0045
-	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lbl.no_depth_test = true
-	lbl.modulate = col
-	add_child(lbl)
-	var flt_sh := MagicRules.apply_label3d_shadow(lbl, Vector3(0.016, -0.018, -0.002), 0.82)
-	lbl.global_position = world_pos
-	var tw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.tween_property(lbl, "global_position", world_pos + Vector3(0.0, 0.72, 0.0), 1.05)
-	tw.tween_property(lbl, "modulate:a", 0.0, 1.05).set_delay(0.25)
-	if flt_sh:
-		tw.tween_property(flt_sh, "modulate:a", 0.0, 1.05).set_delay(0.25)
-	tw.chain().tween_callback(func():
-		if is_instance_valid(lbl): lbl.queue_free()
-	)
-
+	table_visuals.spawn_floating_3d_text(target, text_str, col)
 func refresh_command_info_stations() -> void:
-	var act_pid: int = turn_manager.active_player_id if turn_manager else 1
-	for pid in command_info_stations.keys():
-		var st: Dictionary = command_info_stations[pid]
-		var name_lbl: Label3D = st["name"]
-		var life_lbl: Label3D = st["life"]
-		var cmd_lbl: Label3D = st["cmd"]
-		if is_instance_valid(name_lbl):
-			MagicRules.sync_label3d_shadow(name_lbl, get_player_display_name(pid))
-		var cur_life: int = int(player_life.get(pid, 40))
-		if is_instance_valid(life_lbl):
-			MagicRules.sync_label3d_shadow(life_lbl, "DEAD" if cur_life <= 0 else str(cur_life))
-			if cur_life <= 0:
-				life_lbl.modulate = Color(0.95, 0.3, 0.3, 1.0)
-			else:
-				life_lbl.modulate = Color(1.0, 1.0, 1.0, 1.0)
-		if is_instance_valid(cmd_lbl):
-			var cmd_map: Dictionary = commander_damage.get(pid, {})
-			var parts: Array[String] = []
-			for cmd_card in cmd_map.keys():
-				var amt := int(cmd_map[cmd_card])
-				if amt > 0 and is_instance_valid(cmd_card):
-					parts.append("%s %d" % [str(cmd_card.card_data.get("name", "Cmd")).split(" ")[0], amt])
-			MagicRules.sync_label3d_shadow(cmd_lbl, ("Cmd: " + " · ".join(parts)) if not parts.is_empty() else "")
-		var st_lbl: Label3D = st.get("status", null)
-		if st_lbl and is_instance_valid(st_lbl):
-			var s_parts: Array[String] = []
-			if monarch_player_id == pid: s_parts.append("Monarch")
-			if initiative_player_id == pid: s_parts.append("Initiative")
-			for ps in player_statuses.get(pid, []):
-				s_parts.append(str(ps))
-			var p_cnts: Dictionary = player_counters.get(pid, {})
-			for ck in p_cnts.keys():
-				var cv: int = int(p_cnts[ck])
-				if cv > 0: s_parts.append("%s: %d" % [str(ck).capitalize(), cv])
-			var d_info: Dictionary = player_dungeons.get(pid, {})
-			if not d_info.is_empty():
-				s_parts.append("%s (Rm %d)" % [str(d_info.get("name", "Dungeon")).left(12), int(d_info.get("room", 1))])
-			MagicRules.sync_label3d_shadow(st_lbl, " · ".join(s_parts))
-		var b_mat: StandardMaterial3D = st.get("border_mat", null)
-		if b_mat:
-			if cur_life <= 0:
-				b_mat.albedo_color = Color(0.28, 0.16, 0.16, 1.0)
-				b_mat.emission_enabled = false
-			elif int(pid) == act_pid:
-				var glow_col := Color(0.35, 0.95, 0.55)
-				b_mat.albedo_color = glow_col
-				b_mat.emission_enabled = true
-				b_mat.emission = glow_col
-				b_mat.emission_energy_multiplier = 0.85
-			else:
-				b_mat.albedo_color = UI_BORDER
-				b_mat.emission_enabled = false
-
+	table_visuals.refresh_command_info_stations()
 func setup_tabletop_layout() -> void:
-	central_stack_anchor = _create_anchor("CentralStack", Vector3(0.0, 0.55, 0.0))
-	_setup_command_info_stations()
-	var configs := [
-		{"id": 1, "station_pos": Vector3(0.0, 0.0, 5.95), "rotation_y": 0.0, "lib": Vector3(-3.85, 0.01, -1.65), "gy": Vector3(-3.85, 0.01, 0.15), "cmd": Vector3(-2.75, 0.01, -3.15), "hand_pos": Vector3(0.0, -1.0, 1.3)},
-		{"id": 2, "station_pos": Vector3(5.95, 0.0, 0.0), "rotation_y": -PI / 2.0, "lib": Vector3(-3.85, 0.01, 10.25), "gy": Vector3(-3.85, 0.01, 12.05), "cmd": Vector3(-2.75, 0.01, 8.75), "hand_pos": Vector3(8.05, -1.0, 0.0)},
-		{"id": 3, "station_pos": Vector3(0.0, 0.0, -5.95), "rotation_y": PI, "lib": Vector3(-3.85, 0.01, -1.65), "gy": Vector3(-3.85, 0.01, 0.15), "cmd": Vector3(-2.75, 0.01, -3.15), "hand_pos": Vector3(0.0, -1.0, -7.25)},
-		{"id": 4, "station_pos": Vector3(-5.95, 0.0, 0.0), "rotation_y": PI / 2.0, "lib": Vector3(-3.85, 0.01, 10.25), "gy": Vector3(-3.85, 0.01, 12.05), "cmd": Vector3(-2.75, 0.01, 8.75), "hand_pos": Vector3(-8.05, -1.0, 0.0)}
-	]
-	for cfg in configs:
-		var pid: int = cfg["id"]
-		var station := Node3D.new()
-		station.name = "Player_%d_Station" % pid
-		station.position = cfg["station_pos"]
-		station.rotation.y = cfg["rotation_y"]
-		add_child(station)
-
-		var lib_anchor := _create_anchor_child("LibraryAnchor", cfg["lib"], station)
-		var gy_anchor := _create_anchor_child("GraveyardAnchor", cfg["gy"], station)
-		var cmd_anchor := _create_anchor_child("CommandZoneAnchor", cfg["cmd"], station)
-		var exile_anc := _create_anchor_child("ExileAnchor", cfg["gy"] + Vector3(-1.1, 0.0, 0.0), station)
-		var mid_z: float = (cfg["lib"].z + cfg["gy"].z) * 0.5
-		var lands_anc := _create_anchor_child("BattlefieldLandsAnchor", Vector3(0.0, 0.028, cfg["gy"].z + 0.20), station)
-		var support_anc := _create_anchor_child("BattlefieldSupportAnchor", Vector3(0.0, 0.028, mid_z), station)
-		var non_lands_anc := _create_anchor_child("BattlefieldNonLandsAnchor", Vector3(0.0, 0.028, cfg["lib"].z - 0.20), station)
-
-		var pm_mesh := MeshInstance3D.new()
-		pm_mesh.name = "Player_%d_Playmat" % pid
-		pm_mesh.mesh = _get_rounded_playmat_base_mesh()
-		var edge_mat := StandardMaterial3D.new()
-		edge_mat.albedo_color = Color(0.06, 0.07, 0.09, 1.0)
-		edge_mat.roughness = 0.88
-		pm_mesh.set_surface_override_material(0, edge_mat)
-
-		var top_art := MeshInstance3D.new()
-		top_art.name = "TopArt"
-		var pm_plane := PlaneMesh.new()
-		pm_plane.size = Vector2(6.2, 3.45)
-		top_art.mesh = pm_plane
-		top_art.position = Vector3(0.0, 0.0094, 0.0)
-		top_art.set_surface_override_material(0, _create_playmat_art_material(_get_default_player_playmat_texture()))
-		pm_mesh.add_child(top_art)
-		if pid == local_player_id:
-			add_child(pm_mesh)
-			pm_mesh.position = Vector3(0.0, 0.009, 5.20)
-		else:
-			station.add_child(pm_mesh)
-			pm_mesh.position = Vector3(0.0, 0.009, (cfg["gy"].z + cfg["lib"].z) * 0.5)
-		player_playmat_meshes[pid] = pm_mesh
-
-		var hand_cont: Node3D = null
-		if pid == local_player_id:
-			hand_cont = _create_anchor_child("HandContainer", cfg["hand_pos"], station)
-		else:
-			# Instantiate placeholder Camera3D + HandContainer for opponent stations
-			var opp_cam := Camera3D.new()
-			opp_cam.name = "Player_%d_Camera" % pid
-			opp_cam.current = false
-			opp_cam.position = Vector3(0.0, 2.6, cfg["gy"].z + 2.2)
-			opp_cam.rotation = Vector3(deg_to_rad(-51.0), 0.0, 0.0)
-			station.add_child(opp_cam)
-			player_cameras[pid] = opp_cam
-			hand_cont = _create_anchor_child("HandContainer", Vector3(0.0, -0.9, -1.5), opp_cam)
-
-		var lib_lbl: Label3D = null
-		var gy_lbl: Label3D = null
-		var ex_lbl: Label3D = null
-		if pid != local_player_id:
-			lib_lbl = _create_3d_label("LibraryCountLabel", lib_anchor, Color(1, 0.9, 0.6, 1))
-			gy_lbl = _create_3d_label("GraveyardCountLabel", gy_anchor, Color(1, 1, 1, 1))
-			ex_lbl = _create_3d_label("ExileCountLabel", exile_anc, Color(0.7, 0.7, 0.8, 1))
-			_create_zone_click_area(gy_anchor, pid, "graveyard")
-			_create_zone_click_area(exile_anc, pid, "exile")
-
-		player_stations[pid] = {
-			"station": station, "library": lib_anchor, "graveyard": gy_anchor,
-			"command_zone": cmd_anchor, "exile": exile_anc,
-			"lands_anchor": lands_anc, "support_anchor": support_anc, "non_lands_anchor": non_lands_anc,
-			"hand_container": hand_cont, "config": cfg
-		}
-		player_zone_labels[pid] = {"library": lib_lbl, "graveyard": gy_lbl, "exile": ex_lbl}
-		player_libraries[pid] = []; player_graveyards[pid] = []; player_exile[pid] = []; player_hands[pid] = []
-		player_command_zones[pid] = []; player_battlefield_lands[pid] = []; player_battlefield_non_lands[pid] = []
-		player_hand_containers[pid] = hand_cont
-
+	table_visuals.setup_tabletop_layout()
 func connect_card_signals(card_node: Node3D) -> void:
 	if card_node.has_signal("card_played") and not card_node.card_played.is_connected(_on_card_played):
 		card_node.card_played.connect(_on_card_played)
@@ -1902,50 +818,13 @@ func modify_life(player_id: int, amount: int, from_network: bool = false) -> voi
 	run_state_based_actions()
 
 func empty_mana_pool() -> void:
-	for bk in commander_mana_bonus_pool.keys():
-		commander_mana_bonus_pool[bk] = 0
-	var keep_all_as_c := false
-	var keep_cols: Array[String] = []
-	for p in battlefield_non_lands + battlefield_lands:
-		if not is_instance_valid(p) or not p.is_on_battlefield: continue
-		if get_card_controller_id(p) != local_player_id: continue
-		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
-		if "don't lose unspent mana" in ol or "doesn't empty" in ol or "unspent mana doesn't empty" in ol:
-			if "becomes colorless" in ol or "as steps and phases end, that mana becomes colorless" in ol:
-				keep_all_as_c = true
-			for ck in ["white", "blue", "black", "red", "green"]:
-				if (ck + " mana doesn't empty") in ol or ("don't lose unspent " + ck) in ol:
-					var cmap := {"white": "W", "blue": "U", "black": "B", "red": "R", "green": "G"}
-					keep_cols.append(cmap[ck])
-			if keep_cols.is_empty() and not keep_all_as_c:
-				keep_all_as_c = true
-	if keep_all_as_c:
-		var total_u := 0
-		for color in ["W", "U", "B", "R", "G"]:
-			total_u += int(mana_pool.get(color, 0))
-			mana_pool[color] = 0
-		mana_pool["C"] = int(mana_pool.get("C", 0)) + total_u
-	else:
-		for color in mana_pool.keys():
-			if not (color in keep_cols):
-				mana_pool[color] = 0
-	restricted_mana.clear()
-	event_ledger.log_event(GameEventLedger.EventType.MANA_EMPTIED, {})
-	EventBus.notify_mana(mana_pool)
-
+	mana_system.empty_mana_pool()
 func parse_equip_cost(oracle_text: String) -> String:
 	var result := EQUIP_COST_REGEX.search(oracle_text)
 	return result.get_string(1) if result else ""
 
 func get_taxed_mana_cost(card_node: Node3D) -> String:
-	var base_cost: String = card_node.card_data.get("mana_cost", card_node.card_data.get("manaCost", ""))
-	var casts: int = int(commander_cast_counts.get(card_node, 0))
-	return base_cost if casts == 0 else base_cost + "{2}".repeat(casts)
-
-# --- STATE-BASED ACTIONS & TRIGGERS ---
-
-var _sba_queued: bool = false
-
+	return mana_system.get_taxed_mana_cost(card_node)
 func queue_state_based_actions() -> void:
 	if _sba_queued: return
 	_sba_queued = true
@@ -3618,31 +2497,9 @@ func _unhandled_input(event: InputEvent) -> void:
 var _mana_preview_cards: Array[Node3D] = []
 
 func _clear_mana_preview() -> void:
-	for c in _mana_preview_cards:
-		if is_instance_valid(c) and c.has_method("set_highlight"):
-			c.set_highlight(false)
-	_mana_preview_cards.clear()
-
+	mana_system._clear_mana_preview()
 func _update_mana_preview_for_card(card: Node3D) -> void:
-	_clear_mana_preview()
-	if not is_instance_valid(card) or not turn_manager: return
-	if turn_manager.priority_player_id != local_player_id: return
-	var is_castable_zone: bool = (card in hand_cards) or (card in command_zone_cards) or (card in graveyard_stack) or (card in exile_stack)
-	if not is_castable_zone: return
-	if MagicRules.is_land(card.card_data): return
-	var raw_cost: String = str(MagicRules.get_card_attribute(card.card_data, "mana_cost", ""))
-	if raw_cost.is_empty(): return
-	var is_cmd: bool = (card in command_zone_cards)
-	var base_cost: String = get_taxed_mana_cost(card) if is_cmd else raw_cost
-	var red := ContinuousEffectsEngine.get_cost_reduction(card.card_data, local_player_id, battlefield_lands, battlefield_non_lands)
-	var final_cost: String = ContinuousEffectsEngine.apply_cost_reduction(base_cost, red)
-	var s_ctx := {"type_line": MagicRules.get_card_type_line(card.card_data), "is_commander": is_cmd, "is_activated": false, "is_multicolored": card.card_data.get("colors", []).size() > 1}
-	var to_tap := preview_auto_tap_sources(final_cost, local_player_id, s_ctx)
-	for src_c in to_tap:
-		if is_instance_valid(src_c) and src_c.has_method("set_highlight"):
-			src_c.set_highlight(true)
-			_mana_preview_cards.append(src_c)
-
+	mana_system._update_mana_preview_for_card(card)
 func _on_card_hovered(card: Node3D) -> void:
 	if is_modal_ui_open(): return
 	hovered_card = card
@@ -3780,16 +2637,26 @@ func _on_card_clicked_on_battlefield(card_node: Node3D, button_index: int = MOUS
 		has_extra_act = true
 	if not has_extra_act and MagicRules.is_planeswalker(card_node.card_data):
 		has_extra_act = true
-	if not mana_abilities.is_empty() and not card_node.is_tapped and not has_extra_act:
-		if mana_abilities.size() == 1:
-			var ab: Dictionary = mana_abilities[0]
+	var has_haste: bool = card_node.has_method("has_keyword") and bool(card_node.has_keyword("haste"))
+	var is_sick_creature: bool = MagicRules.is_creature(card_node.card_data, card_node.active_face_index, card_node) and bool(card_node.has_summoning_sickness) and not has_haste
+	var usable_mana_abilities: Array[Dictionary] = []
+	for mab in mana_abilities:
+		if is_sick_creature and bool(mab.get("requires_tap", true)):
+			continue
+		usable_mana_abilities.append(mab)
+	if not usable_mana_abilities.is_empty() and not card_node.is_tapped and not has_extra_act:
+		if usable_mana_abilities.size() == 1:
+			var ab: Dictionary = usable_mana_abilities[0]
 			var cols: Array = ab.get("colors", [])
 			var combo: Array = ab.get("fixed_combo", [])
 			var is_simple: bool = (cols.size() == 1 or not combo.is_empty()) and int(ab.get("life_cost", 0)) == 0 and str(ab.get("mana_cost", "")).is_empty() and not bool(ab.get("sac_cost", false)) and str(ab.get("restriction", "")).is_empty()
 			if is_simple:
 				add_mana_from_ability(card_node, ab, str(cols[0]) if not cols.is_empty() else "")
 				return
-		hud_manager.show_mana_ability_popup(card_node, mana_abilities)
+		hud_manager.show_mana_ability_popup(card_node, usable_mana_abilities)
+	elif not mana_abilities.is_empty() and usable_mana_abilities.is_empty() and not has_extra_act:
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("Summoning sickness: cannot tap creature for mana.", Color(0.95, 0.72, 0.35, 1.0))
 	else:
 		hud_manager.open_activated_abilities_menu(card_node)
 
@@ -3986,160 +2853,11 @@ func _on_card_played(card_node: Node3D) -> void:
 
 
 func _does_mana_match_context(restriction: String, chosen_type: String, spell_context: Dictionary) -> bool:
-	if restriction.is_empty(): return true
-	var tl := str(spell_context.get("type_line", "")).to_lower()
-	var is_act := bool(spell_context.get("is_activated", false))
-	match restriction:
-		"activated": return is_act
-		"creature": return (not is_act) and ("creature" in tl)
-		"artifact": return (not is_act) and ("artifact" in tl)
-		"enchantment": return (not is_act) and ("enchantment" in tl)
-		"planeswalker": return (not is_act) and ("planeswalker" in tl)
-		"instant_or_sorcery": return (not is_act) and ("instant" in tl or "sorcery" in tl)
-		"commander": return (not is_act) and bool(spell_context.get("is_commander", false))
-		"legendary": return (not is_act) and ("legendary" in tl)
-		"multicolored": return (not is_act) and bool(spell_context.get("is_multicolored", false))
-		"non_nonartifact": return is_act or ("artifact" in tl)
-		"non_creature": return is_act or not ("creature" in tl)
-		"chosen_type":
-			if is_act or not ("creature" in tl): return false
-			if chosen_type.is_empty(): return true
-			return chosen_type.to_lower() in tl
-	return true
-
+	return mana_system._does_mana_match_context(restriction, chosen_type, spell_context)
 func get_bonus_mana_for_tap(card_node: Node3D, base_cols: Array, tapper_id: int) -> Array[String]:
-	var extra: Array[String] = []
-	if not is_instance_valid(card_node) or base_cols.is_empty():
-		return extra
-	var tl := MagicRules.get_card_type_line(card_node.card_data).to_lower()
-	var is_land_card := MagicRules.is_land(card_node.card_data)
-	var base_c := str(base_cols[0])
-
-	for b in eot_mana_bonuses:
-		if not bool(b.get("all_players", true)) and int(b.get("owner_id", 0)) != tapper_id:
-			continue
-		var flt := str(b.get("filter", "land")).to_lower()
-		var flt_ok := (flt == "land" and is_land_card) or (flt in tl)
-		if flt_ok:
-			var ac := str(b.get("add_color", ""))
-			extra.append(base_c if ac.is_empty() else ac)
-
-	var mult := 1
-	var sym_rx := MagicRules.rx("adds?(?:\\s+an\\s+additional)?\\s+\\{([WUBRGC])\\}")
-	for perm in battlefield_lands + battlefield_non_lands:
-		if not is_instance_valid(perm) or not perm.is_on_battlefield: continue
-		var p_ctrl := get_card_controller_id(perm)
-		var ol := str(MagicRules.get_card_attribute(perm.card_data, "oracle_text", "")).to_lower()
-		if "tap a permanent for mana" in ol or "tap a land for mana" in ol:
-			if p_ctrl == tapper_id and ("permanent" in ol or is_land_card):
-				if "three times" in ol: mult *= 3
-				elif "twice as much" in ol: mult *= 2
-		for line in ol.split("\n"):
-			if not ("for mana" in line): continue
-			var is_all_p := ("whenever a player taps" in line) or ("whenever any player taps" in line)
-			var is_you := ("whenever you tap" in line) and (p_ctrl == tapper_id)
-			if not is_all_p and not is_you: continue
-			var type_ok := false
-			if "basic land" in line: type_ok = is_land_card and ("basic" in tl)
-			elif "nonbasic land" in line: type_ok = is_land_card and not ("basic" in tl)
-			elif "an island" in line or "a island" in line: type_ok = "island" in tl
-			elif "a swamp" in line: type_ok = "swamp" in tl
-			elif "a mountain" in line: type_ok = "mountain" in tl
-			elif "a forest" in line: type_ok = "forest" in tl
-			elif "a plains" in line: type_ok = "plains" in tl
-			elif "a land" in line: type_ok = is_land_card
-			elif "a creature" in line: type_ok = MagicRules.is_creature(card_node.card_data, 0, card_node)
-			if not type_ok: continue
-			var sm := sym_rx.search(line.to_upper())
-			if sm:
-				extra.append(sm.get_string(1).to_upper())
-			elif "any type" in line or "that much mana" in line or "chosen color" in line or "additional mana" in line:
-				extra.append(base_c)
-	if mult > 1:
-		for _mi in range(mult - 1):
-			for bc in base_cols:
-				extra.append(str(bc))
-	return extra
-
+	return mana_system.get_bonus_mana_for_tap(card_node, base_cols, tapper_id)
 func add_mana_from_ability(card_node: Node3D, ab: Dictionary, chosen_color: String = "") -> void:
-	if not is_instance_valid(card_node): return
-	var tap_cost: bool = bool(ab.get("tap_cost", true))
-	if tap_cost and card_node.is_tapped: return
-	var mana_cost: String = str(ab.get("mana_cost", ""))
-	var life_cost: int = int(ab.get("life_cost", 0))
-	var sac_cost: bool = bool(ab.get("sac_cost", false))
-	var owner_id: int = get_card_owner_id(card_node)
-	if life_cost > 0 and int(player_life.get(owner_id, 0)) <= life_cost:
-		return
-	if not mana_cost.is_empty():
-		var pay_ctx_m: Dictionary = {"is_activated": true}
-		if tap_cost: pay_ctx_m["exclude_source"] = card_node
-		if not can_pay_and_drain_cost(mana_cost, owner_id, pay_ctx_m):
-			if owner_id == local_player_id and hud_manager and hud_manager.has_method("show_toast"):
-				hud_manager.show_toast("Not enough mana to pay %s!" % mana_cost, Color(1.0, 0.45, 0.30, 1.0))
-			return
-	if tap_cost and not card_node.is_tapped:
-		card_node.toggle_tap()
-		event_ledger.log_event(GameEventLedger.EventType.CARD_TAPPED, {"card_name": card_node.card_data.get("name", "")})
-	if life_cost > 0:
-		modify_life(owner_id, -life_cost)
-
-	var fixed_combo: Array = ab.get("fixed_combo", [])
-	var cols: Array = ab.get("colors", [])
-	var amt: int = int(ab.get("amount", 1))
-	var restriction: String = str(ab.get("restriction", ""))
-	var chosen_type: String = str(ab.get("chosen_type", ""))
-	var spawned_cols: Array = []
-
-	if not fixed_combo.is_empty():
-		for fc in fixed_combo:
-			var c_s := str(fc)
-			if restriction.is_empty():
-				mana_pool[c_s] += 1
-			else:
-				restricted_mana.append({"color": c_s, "restriction": restriction, "chosen_type": chosen_type})
-			spawned_cols.append(c_s)
-	else:
-		var c_pick := chosen_color if not chosen_color.is_empty() else (str(cols[0]) if not cols.is_empty() else "C")
-		var track_cmd_bonus: bool = bool(ab.get("commander_etb_counters", false)) and owner_id == local_player_id
-		for _i in range(amt):
-			if restriction.is_empty():
-				mana_pool[c_pick] += 1
-				if track_cmd_bonus:
-					commander_mana_bonus_pool[c_pick] = int(commander_mana_bonus_pool.get(c_pick, 0)) + 1
-			else:
-				restricted_mana.append({"color": c_pick, "restriction": restriction, "chosen_type": chosen_type})
-			spawned_cols.append(c_pick)
-
-	if not spawned_cols.is_empty():
-		var bonus_cols := get_bonus_mana_for_tap(card_node, spawned_cols, owner_id)
-		for bc in bonus_cols:
-			if restriction.is_empty():
-				mana_pool[bc] = int(mana_pool.get(bc, 0)) + 1
-			else:
-				restricted_mana.append({"color": bc, "restriction": restriction, "chosen_type": chosen_type})
-			spawned_cols.append(bc)
-		spawn_mana_produced_animation(card_node, spawned_cols)
-	if is_instance_valid(card_node):
-		var m_ol := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "")).to_lower()
-		for m_line in m_ol.split("\n"):
-			if "when you next cast" in m_line and "copy that spell" in m_line:
-				if not delayed_spell_copy_triggers.has(owner_id):
-					delayed_spell_copy_triggers[owner_id] = []
-				delayed_spell_copy_triggers[owner_id].append({
-					"require_x": "{x}" in m_line,
-					"require_instant_sorcery": ("instant or sorcery" in m_line),
-					"source": str(card_node.card_data.get("name", "Mana Ability"))
-				})
-	if sac_cost and is_instance_valid(card_node):
-		var sac_cr := str(ab.get("cost_raw", "")).to_lower()
-		var self_fn := str(card_node.card_data.get("name", "")).to_lower().split(" // ")[0].strip_edges()
-		var self_sn := self_fn.split(",")[0].strip_edges() if "," in self_fn else self_fn
-		var is_self_sac_m := sac_cr.is_empty() or ("sacrifice ~" in sac_cr) or ("sacrifice this" in sac_cr) or (not self_fn.is_empty() and ("sacrifice " + self_fn) in sac_cr) or (self_sn.length() >= 3 and ("sacrifice " + self_sn) in sac_cr)
-		if is_self_sac_m:
-			zone_manager.move_to_graveyard(card_node)
-	EventBus.notify_mana(mana_pool)
-
+	mana_system.add_mana_from_ability(card_node, ab, chosen_color)
 func _collect_deck_creature_types(pid: int) -> Array[String]:
 	var counts := {}
 	var pools: Array = []
@@ -4186,14 +2904,28 @@ func _apply_etb_choice_replacements(card_node: Node3D, face_index: int = 0) -> v
 		elif not types.is_empty():
 			card_node.set_meta("chosen_creature_type", types[0])
 	if "enters" in oracle_lower and "choose a color" in oracle_lower:
+		var col_defs := [
+			{"code": "W", "name": "white", "label": "White (W)"},
+			{"code": "U", "name": "blue", "label": "Blue (U)"},
+			{"code": "B", "name": "black", "label": "Black (B)"},
+			{"code": "R", "name": "red", "label": "Red (R)"},
+			{"code": "G", "name": "green", "label": "Green (G)"},
+		]
+		var valid_labels: Array[String] = []
+		var valid_codes: Array[String] = []
+		for cd in col_defs:
+			if ("other than " + str(cd["name"])) in oracle_lower:
+				continue
+			valid_labels.append(str(cd["label"]))
+			valid_codes.append(str(cd["code"]))
 		if owner_id == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
-			hud_manager.open_choice_popup("CHOOSE A COLOR (%s)" % str(card_node.card_data.get("name", "Card")).to_upper(), ["White (W)", "Blue (U)", "Black (B)", "Red (R)", "Green (G)"], func(idx: int):
-				var cols := ["W", "U", "B", "R", "G"]
-				if is_instance_valid(card_node) and idx >= 0 and idx < cols.size():
-					card_node.set_meta("chosen_color", cols[idx])
+			hud_manager.open_choice_popup("CHOOSE A COLOR (%s)" % str(card_node.card_data.get("name", "Card")).to_upper(), valid_labels, func(idx: int):
+				if is_instance_valid(card_node) and idx >= 0 and idx < valid_codes.size():
+					card_node.set_meta("chosen_color", valid_codes[idx])
+					refresh_playable_card_glows()
 			)
-		else:
-			card_node.set_meta("chosen_color", "W")
+		elif not valid_codes.is_empty():
+			card_node.set_meta("chosen_color", valid_codes[0])
 
 func _should_enter_tapped_from_statics(card_node: Node3D, face_index: int = 0) -> bool:
 	if not is_instance_valid(card_node): return false
@@ -5089,408 +3821,19 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 # --- MANA PAYMENT & TOKENS ---
 
 func get_max_available_x(mana_cost_str: String, payer_id: int = local_player_id) -> int:
-	var x_count := maxi(1, OracleParser.count_x_in_mana_cost(mana_cost_str))
-	var non_x_cost := 0
-	for result in MANA_COST_REGEX.search_all(mana_cost_str):
-		var sym := result.get_string(1).to_upper()
-		if sym == "X": continue
-		if sym.is_valid_int(): non_x_cost += sym.to_int()
-		else: non_x_cost += 1
-	var total_avail := 0
-	if payer_id == local_player_id:
-		for c in mana_pool.keys(): total_avail += int(mana_pool[c])
-	for card in battlefield_lands + battlefield_non_lands:
-		if not is_instance_valid(card) or card.is_tapped: continue
-		if get_card_owner_id(card) != payer_id: continue
-		var tl := MagicRules.get_card_type_line(card.card_data).to_lower()
-		var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
-		if "creature" in tl and card.has_summoning_sickness and not has_haste: continue
-		var o_up := str(MagicRules.get_card_attribute(card.card_data, "oracle_text", "")).to_upper()
-		if "land" in tl or "{T}: ADD" in o_up or "ADD ONE MANA" in o_up:
-			total_avail += 1
-	return maxi(0, int(float(total_avail - non_x_cost) / float(x_count)))
-
-var _cached_mana_sources_pid: int = -1
-var _cached_mana_sources: Array = []
-
+	return mana_system.get_max_available_x(mana_cost_str, payer_id)
 func _collect_untapped_mana_sources(pid: int) -> Array:
-	var out: Array = []
-	for card in battlefield_lands + battlefield_non_lands:
-		if not is_instance_valid(card) or not card.is_on_battlefield: continue
-		if get_card_controller_id(card) != pid or card.is_tapped: continue
-		var tl := MagicRules.get_card_type_line(card.card_data).to_lower()
-		var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
-		if "creature" in tl and card.has_summoning_sickness and not has_haste: continue
-		var m_abs := OracleParser.parse_mana_abilities(card.card_data, card)
-		if not m_abs.is_empty():
-			out.append(m_abs)
-	return out
-
+	return mana_system._collect_untapped_mana_sources(pid)
 func can_player_potentially_afford(mana_cost_str: String, pid: int = local_player_id, spell_context: Dictionary = {}) -> bool:
-	if mana_cost_str.is_empty() or mana_cost_str == "{}" or mana_cost_str == "0":
-		return true
-	var avail_total := 0
-	var avail_colors := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	if pid == local_player_id:
-		for ck in mana_pool.keys():
-			var amt: int = int(mana_pool[ck])
-			avail_total += amt
-			if avail_colors.has(ck): avail_colors[ck] += amt
-		for rm in restricted_mana:
-			if not spell_context.is_empty() and not _does_mana_match_context(str(rm.get("restriction", "")), str(rm.get("chosen_type", "")), spell_context):
-				continue
-			avail_total += 1
-			var rc: String = str(rm.get("color", "C"))
-			if avail_colors.has(rc): avail_colors[rc] += 1
-	var src_lists: Array = _cached_mana_sources if _cached_mana_sources_pid == pid else _collect_untapped_mana_sources(pid)
-	for m_abs in src_lists:
-		var best_amt := 0
-		for ab in m_abs:
-			var ab_cost: String = str(ab.get("mana_cost", ""))
-			if not ab_cost.is_empty(): continue
-			if not spell_context.is_empty() and not _does_mana_match_context(str(ab.get("restriction", "")), str(ab.get("chosen_type", "")), spell_context):
-				continue
-			best_amt = maxi(best_amt, maxi(1, int(ab.get("amount", 1))))
-			for col in ab.get("colors", []):
-				var cs := str(col).to_upper()
-				if avail_colors.has(cs): avail_colors[cs] += 1
-			for fc in ab.get("fixed_combo", []):
-				var fcs := str(fc).to_upper()
-				if avail_colors.has(fcs): avail_colors[fcs] += 1
-		avail_total += best_amt
-	var req_total := 0
-	var req_colors := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	for res in MANA_COST_REGEX.search_all(mana_cost_str):
-		var sym := res.get_string(1).to_upper()
-		if sym == "X": continue
-		elif sym.is_valid_int(): req_total += sym.to_int()
-		elif "/" in sym: req_total += 1
-		elif req_colors.has(sym):
-			req_total += 1
-			req_colors[sym] += 1
-		else: req_total += 1
-	if avail_total < req_total:
-		return false
-	for rc in req_colors.keys():
-		if int(req_colors[rc]) > 0 and int(avail_colors.get(rc, 0)) < int(req_colors[rc]):
-			return false
-	return true
-
+	return mana_system.can_player_potentially_afford(mana_cost_str, pid, spell_context)
 func _solve_mana_payment(mana_cost_str: String, payer_id: int = local_player_id, spell_context: Dictionary = {}) -> Dictionary:
-	if mana_cost_str.is_empty() or mana_cost_str == "{}" or mana_cost_str == "0":
-		return {"can_pay": true, "cards_to_tap": [], "tapped_card_colors": {}, "generated_mana_to_add": {}, "used_restricted_indices": [], "life_cost": 0, "e_need": 0, "colored_required": {}, "hybrid_requirements": [], "remaining_generic": 0}
-	var e_need: int = mana_cost_str.to_upper().count("{E}")
-	if e_need > 0:
-		var cur_e: int = int(player_counters.get(payer_id, {}).get("energy", 0))
-		if cur_e < e_need: return {"can_pay": false}
-		mana_cost_str = mana_cost_str.replace("{E}", "").replace("{e}", "")
-		if mana_cost_str.strip_edges().is_empty():
-			return {"can_pay": true, "cards_to_tap": [], "tapped_card_colors": {}, "generated_mana_to_add": {}, "used_restricted_indices": [], "life_cost": 0, "e_need": e_need, "colored_required": {}, "hybrid_requirements": [], "remaining_generic": 0}
-
-	var colored_required := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	var generic_required := 0
-	var hybrid_requirements := []
-
-	for result in MANA_COST_REGEX.search_all(mana_cost_str):
-		var symbol := result.get_string(1).to_upper()
-		if symbol.is_valid_int():
-			generic_required += symbol.to_int()
-		elif "/" in symbol:
-			var options := []
-			var parts := symbol.split("/")
-			var is_phy := "P" in parts
-			for part in parts:
-				part = part.strip_edges()
-				if part.is_valid_int(): generic_required += part.to_int()
-				elif part in colored_required: options.append(part)
-			if is_phy: options.append("P")
-			if not options.is_empty(): hybrid_requirements.append(options)
-		elif symbol in colored_required:
-			colored_required[symbol] += 1
-
-	var active_pool: Dictionary = mana_pool if payer_id == local_player_id else {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	var temp_pool := active_pool.duplicate()
-	var used_restricted_indices: Array[int] = []
-
-	# First try matching restricted mana in pool for colored/colorless requirements
-	var missing_colored := colored_required.duplicate()
-	if payer_id == local_player_id:
-		for ri in range(restricted_mana.size()):
-			var rm: Dictionary = restricted_mana[ri]
-			if not _does_mana_match_context(str(rm.get("restriction", "")), str(rm.get("chosen_type", "")), spell_context):
-				continue
-			var rcol: String = str(rm.get("color", "C"))
-			if int(missing_colored.get(rcol, 0)) > 0:
-				missing_colored[rcol] -= 1
-				used_restricted_indices.append(ri)
-
-	for color in missing_colored.keys():
-		var available: int = min(int(missing_colored[color]), int(temp_pool[color]))
-		missing_colored[color] -= available
-		temp_pool[color] -= available
-
-	var missing_hybrid := []
-	for options in hybrid_requirements:
-		var paid := false
-		if payer_id == local_player_id:
-			for ri in range(restricted_mana.size()):
-				if ri in used_restricted_indices: continue
-				var rm: Dictionary = restricted_mana[ri]
-				if not _does_mana_match_context(str(rm.get("restriction", "")), str(rm.get("chosen_type", "")), spell_context): continue
-				if str(rm.get("color", "")) in options:
-					used_restricted_indices.append(ri); paid = true; break
-		if not paid:
-			for opt in options:
-				if opt != "P" and int(temp_pool.get(opt, 0)) > 0:
-					temp_pool[opt] -= 1; paid = true; break
-		if not paid: missing_hybrid.append(options)
-
-	var remaining_generic := generic_required
-	if payer_id == local_player_id:
-		for ri in range(restricted_mana.size()):
-			if remaining_generic <= 0: break
-			if ri in used_restricted_indices: continue
-			var rm: Dictionary = restricted_mana[ri]
-			if _does_mana_match_context(str(rm.get("restriction", "")), str(rm.get("chosen_type", "")), spell_context):
-				used_restricted_indices.append(ri)
-				remaining_generic -= 1
-
-	var total_temp_remaining := 0
-	for color in temp_pool.keys(): total_temp_remaining += int(temp_pool[color])
-
-	var missing_generic: int = remaining_generic - int(min(remaining_generic, total_temp_remaining))
-	var total_missing: int = missing_hybrid.size() + missing_generic
-	for color in missing_colored.keys(): total_missing += int(missing_colored[color])
-
-	var cards_to_tap: Array[Node3D] = []
-	var tapped_card_colors := {}
-	var generated_mana_to_add := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	var tap_pool := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	var life_cost_state := {"total": 0}
-
-	if total_missing > 0:
-		var available_options := []
-		var cur_life: int = int(player_life.get(payer_id, 40))
-		for card in battlefield_lands + battlefield_non_lands:
-			if not is_instance_valid(card) or card.is_tapped: continue
-			if spell_context.get("exclude_source", null) == card: continue
-			if get_card_controller_id(card) != payer_id: continue
-			var type_line := MagicRules.get_card_type_line(card.card_data).to_lower()
-			var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
-			if "creature" in type_line and card.has_summoning_sickness and not has_haste: continue
-			for ab in OracleParser.parse_mana_abilities(card.card_data, card):
-				if bool(ab.get("sac_cost", false)): continue
-				if not str(ab.get("mana_cost", "")).is_empty(): continue
-				var l_cost: int = int(ab.get("life_cost", 0))
-				if l_cost >= cur_life: continue
-				if not _does_mana_match_context(str(ab.get("restriction", "")), str(ab.get("chosen_type", "")), spell_context):
-					continue
-				var ab_cols_arr: Array = ab.get("colors", [])
-				var is_pure_colorless: bool = (ab_cols_arr.size() == 1 and str(ab_cols_arr[0]) == "C")
-				var score: int = l_cost * 100 + ab_cols_arr.size() * 12
-				if is_pure_colorless: score -= 25
-				if not str(ab.get("restriction", "")).is_empty(): score -= 5
-				var p_ol_u := str(MagicRules.get_card_attribute(card.card_data, "oracle_text", "")).to_lower()
-				if "sacrifice" in p_ol_u or "draw " in p_ol_u or "equip" in p_ol_u: score += 8
-				if "U" in ab_cols_arr: score += 3
-				available_options.append({"card": card, "ab": ab, "colors": ab_cols_arr, "score": score})
-
-		available_options.sort_custom(func(a, b): return int(a["score"]) < int(b["score"]))
-
-		var consume_source = func(valid_colors: Array) -> bool:
-			for i in range(available_options.size()):
-				var opt_d: Dictionary = available_options[i]
-				var src_card: Node3D = opt_d["card"]
-				if src_card in cards_to_tap: continue
-				var ab: Dictionary = opt_d["ab"]
-				var ab_cols: Array = opt_d["colors"]
-				var chosen_color := ""
-				if valid_colors.is_empty(): chosen_color = str(ab_cols[0])
-				else:
-					for c in valid_colors:
-						if c in ab_cols: chosen_color = c; break
-				if not chosen_color.is_empty():
-					var l_c: int = int(ab.get("life_cost", 0))
-					if int(life_cost_state["total"]) + l_c >= cur_life: continue
-					life_cost_state["total"] = int(life_cost_state["total"]) + l_c
-					cards_to_tap.append(src_card)
-					var combo: Array = ab.get("fixed_combo", [])
-					var amt: int = int(ab.get("amount", 1))
-					if not combo.is_empty():
-						tapped_card_colors[src_card] = combo.duplicate()
-						for fc in combo:
-							generated_mana_to_add[str(fc)] += 1
-							tap_pool[str(fc)] += 1
-					else:
-						tapped_card_colors[src_card] = [chosen_color]
-						generated_mana_to_add[chosen_color] += amt
-						tap_pool[chosen_color] += amt
-					var bonus_tap := get_bonus_mana_for_tap(src_card, tapped_card_colors[src_card], payer_id)
-					for bc in bonus_tap:
-						tapped_card_colors[src_card].append(bc)
-						generated_mana_to_add[bc] = int(generated_mana_to_add.get(bc, 0)) + 1
-						tap_pool[bc] = int(tap_pool.get(bc, 0)) + 1
-					return true
-			return false
-
-		for color in missing_colored.keys():
-			while int(missing_colored[color]) > 0:
-				if int(tap_pool[color]) > 0:
-					tap_pool[color] -= 1
-					missing_colored[color] -= 1
-				elif consume_source.call([color]):
-					tap_pool[color] -= 1
-					missing_colored[color] -= 1
-				else: return {"can_pay": false}
-
-		for options in missing_hybrid:
-			var paid_hyb := false
-			var mana_opts := []
-			for opt in options:
-				if opt != "P": mana_opts.append(opt)
-			for opt in mana_opts:
-				if int(tap_pool.get(opt, 0)) > 0:
-					tap_pool[opt] -= 1; paid_hyb = true; break
-			if not paid_hyb and not mana_opts.is_empty():
-				if consume_source.call(mana_opts):
-					for opt in mana_opts:
-						if int(tap_pool.get(opt, 0)) > 0:
-							tap_pool[opt] -= 1; paid_hyb = true; break
-			if not paid_hyb and ("P" in options):
-				if int(player_life.get(payer_id, 0)) - int(life_cost_state["total"]) > 2:
-					life_cost_state["total"] = int(life_cost_state["total"]) + 2
-					paid_hyb = true
-			if not paid_hyb: return {"can_pay": false}
-
-		var any_colors := ["C", "W", "U", "B", "R", "G"]
-		while missing_generic > 0:
-			for c in any_colors:
-				while missing_generic > 0 and int(tap_pool[c]) > 0:
-					tap_pool[c] -= 1
-					missing_generic -= 1
-			if missing_generic <= 0: break
-			if not consume_source.call(["C"]) and not consume_source.call(["W", "U", "B", "R", "G"]):
-				return {"can_pay": false}
-
-	return {
-		"can_pay": true,
-		"cards_to_tap": cards_to_tap,
-		"tapped_card_colors": tapped_card_colors,
-		"generated_mana_to_add": generated_mana_to_add,
-		"used_restricted_indices": used_restricted_indices,
-		"life_cost": int(life_cost_state["total"]),
-		"e_need": e_need,
-		"colored_required": colored_required,
-		"hybrid_requirements": hybrid_requirements,
-		"remaining_generic": remaining_generic
-	}
-
+	return mana_system._solve_mana_payment(mana_cost_str, payer_id, spell_context)
 func preview_auto_tap_sources(mana_cost_str: String, payer_id: int = local_player_id, spell_context: Dictionary = {}) -> Array[Node3D]:
-	var res := _solve_mana_payment(mana_cost_str, payer_id, spell_context)
-	if not bool(res.get("can_pay", false)):
-		return []
-	var out: Array[Node3D] = []
-	for c in res.get("cards_to_tap", []):
-		if c is Node3D and is_instance_valid(c):
-			out.append(c)
-	return out
-
+	return mana_system.preview_auto_tap_sources(mana_cost_str, payer_id, spell_context)
 func can_pay_and_drain_cost(mana_cost_str: String, payer_id: int = local_player_id, spell_context: Dictionary = {}) -> bool:
-	var res := _solve_mana_payment(mana_cost_str, payer_id, spell_context)
-	if not bool(res.get("can_pay", false)): return false
-	last_mana_colors_spent.clear()
-	last_phyrexian_life_paid = 0
-	last_mana_spent_amount = 0
-	var e_need: int = int(res.get("e_need", 0))
-	if e_need > 0:
-		modify_player_counter(payer_id, "energy", -e_need)
-	var active_pool: Dictionary = mana_pool if payer_id == local_player_id else {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
-	var used_restricted_indices: Array = res.get("used_restricted_indices", [])
-	if payer_id == local_player_id and not used_restricted_indices.is_empty():
-		used_restricted_indices.sort()
-		used_restricted_indices.reverse()
-		for ri in used_restricted_indices:
-			if int(ri) >= 0 and int(ri) < restricted_mana.size():
-				restricted_mana.remove_at(int(ri))
-
-	var cards_to_tap: Array = res.get("cards_to_tap", [])
-	var tapped_card_colors: Dictionary = res.get("tapped_card_colors", {})
-	var generated_mana_to_add: Dictionary = res.get("generated_mana_to_add", {})
-	for card in cards_to_tap:
-		if card is Node3D and is_instance_valid(card):
-			card.toggle_tap()
-			if tapped_card_colors.has(card): spawn_mana_produced_animation(card, tapped_card_colors[card])
-	var life_cost: int = int(res.get("life_cost", 0))
-	if life_cost > 0:
-		modify_life(payer_id, -life_cost)
-	for color in generated_mana_to_add.keys(): active_pool[color] += generated_mana_to_add[color]
-	if not cards_to_tap.is_empty(): zone_manager.update_battlefield_positions(true)
-
-	var colored_required: Dictionary = res.get("colored_required", {})
-	var hybrid_requirements: Array = res.get("hybrid_requirements", [])
-	var remaining_to_pay: int = int(res.get("remaining_generic", 0))
-	for color in colored_required:
-		var need: int = mini(int(colored_required[color]), int(active_pool[color]))
-		active_pool[color] -= need
-		if need > 0 and color in ["W", "U", "B", "R", "G"] and not (color in last_mana_colors_spent):
-			last_mana_colors_spent.append(color)
-	for options in hybrid_requirements:
-		var drained_h := false
-		for opt in options:
-			if opt != "P" and int(active_pool.get(opt, 0)) > 0:
-				active_pool[opt] -= 1; drained_h = true
-				if opt in ["W", "U", "B", "R", "G"] and not (opt in last_mana_colors_spent):
-					last_mana_colors_spent.append(opt)
-				break
-		if not drained_h and ("P" in options):
-			modify_life(payer_id, -2)
-			last_phyrexian_life_paid += 2
-	for color in ["C", "W", "U", "B", "R", "G"]:
-		while remaining_to_pay > 0 and active_pool[color] > 0:
-			active_pool[color] -= 1; remaining_to_pay -= 1
-			if color in ["W", "U", "B", "R", "G"] and not (color in last_mana_colors_spent):
-				last_mana_colors_spent.append(color)
-
-	for col_k_amt in res.get("colored_required", {}).keys():
-		last_mana_spent_amount += int(res.get("colored_required", {})[col_k_amt])
-	last_mana_spent_amount += (res.get("hybrid_requirements", []) as Array).size() + int(res.get("remaining_generic", 0))
-	if payer_id == local_player_id:
-		_clear_mana_preview()
-		EventBus.notify_mana(mana_pool)
-	return true
-
+	return mana_system.can_pay_and_drain_cost(mana_cost_str, payer_id, spell_context)
 func spawn_mana_produced_animation(card_node: Variant, colors: Array) -> void:
-	var unique_colors := []
-	for c in colors:
-		if not c in unique_colors: unique_colors.append(c)
-	var total := unique_colors.size()
-	for i in range(total):
-		var c: String = unique_colors[i]
-		if not MANA_ICONS.has(c): continue
-		var tex: Texture2D = load(MANA_ICONS[c])
-		if not tex: continue
-
-		var sprite := Sprite3D.new()
-		sprite.texture = tex
-		sprite.pixel_size = 0.0006
-		sprite.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		sprite.transparent = true; sprite.no_depth_test = true
-		add_child(sprite)
-		if card_node is Node3D and is_instance_valid(card_node): sprite.global_transform = card_node.global_transform
-		elif card_node is Vector3: sprite.global_position = card_node
-		else: sprite.global_position = central_stack_anchor.global_position
-		sprite.position.y += 0.25
-		if total > 1: sprite.position.x += (float(i) - float(total - 1) / 2.0) * 0.15
-
-		var tween := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tween.tween_property(sprite, "position:y", sprite.position.y + 0.8, 1.2)
-		tween.tween_property(sprite, "modulate:a", 0.0, 1.2)
-		var spr_id := sprite.get_instance_id()
-		tween.chain().tween_callback(func():
-			var sr := instance_from_id(spr_id)
-			if sr and is_instance_valid(sr): sr.queue_free()
-		)
-
+	table_visuals.spawn_mana_produced_animation(card_node, colors)
 func _spawn_new_token(token_data: Dictionary, count: int = 1, owner_id_override: int = -1) -> void:
 	var owner_id: int = owner_id_override if owner_id_override > 0 else turn_manager.active_player_id
 	var final_count: int = RulesReplacementAndStatic.apply_token_replacements(count, owner_id, self)
@@ -5610,378 +3953,31 @@ func spawn_token_copy(original_card: Node3D) -> void:
 	queue_state_based_actions()
 
 func is_modal_ui_open() -> bool:
-	if hud_manager:
-		if hud_manager.search_canvas and is_instance_valid(hud_manager.search_canvas): return true
-		if hud_manager.settings_canvas and is_instance_valid(hud_manager.settings_canvas): return true
-		if hud_manager.match_log_canvas and is_instance_valid(hud_manager.match_log_canvas): return true
-		if hud_manager.controller_help_canvas and is_instance_valid(hud_manager.controller_help_canvas): return true
-		if hud_manager.tracker_canvas and is_instance_valid(hud_manager.tracker_canvas): return true
-	for n_name in ["DeckSelectorUI", "ScrollablePickerUI", "ActivatedAbilitiesUI", "XStepperUI", "ModalChoiceUI", "ScrySurveilUI", "ManaPopupUI", "GenericChoiceUI", "FaceChoiceUI"]:
-		var n := get_node_or_null(n_name)
-		if n and is_instance_valid(n): return true
-	return false
-
+	return controller_input.is_modal_ui_open()
 func _find_visible_scroll_container(root: Node) -> ScrollContainer:
-	if root is ScrollContainer and (root as ScrollContainer).is_visible_in_tree():
-		return root as ScrollContainer
-	for ch in root.get_children():
-		var found := _find_visible_scroll_container(ch)
-		if found != null: return found
-	return null
-
+	return controller_input._find_visible_scroll_container(root)
 func _setup_controller_cursor() -> void:
-	_controller_cursor_canvas = CanvasLayer.new()
-	_controller_cursor_canvas.name = "ControllerCursorHUD"
-	_controller_cursor_canvas.layer = 200
-	add_child(_controller_cursor_canvas)
-
-	_controller_cursor_node = Control.new()
-	_controller_cursor_node.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_controller_cursor_node.visible = false
-	_controller_cursor_canvas.add_child(_controller_cursor_node)
-
-	var outer := ColorRect.new()
-	outer.color = Color(1.0, 0.85, 0.3, 0.95)
-	outer.size = Vector2(18, 18)
-	outer.position = Vector2(-9, -9)
-	outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_controller_cursor_node.add_child(outer)
-
-	var inner := ColorRect.new()
-	inner.color = Color(0.1, 0.12, 0.16, 1.0)
-	inner.size = Vector2(10, 10)
-	inner.position = Vector2(-5, -5)
-	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_controller_cursor_node.add_child(inner)
-
-	var dot := ColorRect.new()
-	dot.color = Color(1.0, 1.0, 1.0, 1.0)
-	dot.size = Vector2(4, 4)
-	dot.position = Vector2(-2, -2)
-	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_controller_cursor_node.add_child(dot)
-
+	controller_input._setup_controller_cursor()
 func _get_controller_cursor_pos() -> Vector2:
-	if _virtual_cursor_pos.x >= 0.0:
-		return _virtual_cursor_pos
-	return get_viewport().get_mouse_position()
-
+	return controller_input._get_controller_cursor_pos()
 func _update_controller_cursor(delta: float) -> void:
-	if Input.get_connected_joypads().is_empty():
-		if _controller_cursor_node: _controller_cursor_node.visible = false
-		return
-	var vp := get_viewport()
-	var vp_size := vp.get_visible_rect().size
-	if _virtual_cursor_pos.x < 0.0:
-		_virtual_cursor_pos = vp_size * 0.5
-	var is_mobile_os := OS.get_name() in ["Android", "iOS"]
-	if _controller_cursor_node and is_mobile_os:
-		_controller_cursor_node.visible = true
-		_controller_cursor_node.position = _virtual_cursor_pos
-
-	var lx: float = Input.get_joy_axis(0, JOY_AXIS_LEFT_X)
-	var ly: float = Input.get_joy_axis(0, JOY_AXIS_LEFT_Y)
-	if _popup_nav_cooldown > 0.0:
-		_popup_nav_cooldown -= delta
-	var open_popup := _find_visible_popup_menu(get_tree().root)
-	if open_popup != null and open_popup.item_count > 0:
-		if absf(ly) > 0.45 and _popup_nav_cooldown <= 0.0:
-			var cur_idx: int = open_popup.get_focused_item()
-			var step: int = 1 if ly > 0.0 else -1
-			var next_idx: int = (cur_idx + step + open_popup.item_count) % open_popup.item_count if cur_idx >= 0 else 0
-			open_popup.set_focused_item(next_idx)
-			_popup_nav_cooldown = 0.18
-		return
-	var stick_vec := Vector2(lx, ly)
-	if stick_vec.length() > 0.18:
-		var prev_pos := _virtual_cursor_pos if is_mobile_os else vp.get_mouse_position()
-		var next_pos := (prev_pos + stick_vec * controller_cursor_speed * delta).clamp(Vector2.ZERO, vp_size)
-		_virtual_cursor_pos = next_pos
-		if _controller_cursor_node and is_mobile_os:
-			_controller_cursor_node.position = next_pos
-		var screen_pos: Vector2 = vp.get_screen_transform() * next_pos
-		var prev_screen_pos: Vector2 = vp.get_screen_transform() * prev_pos
-		vp.warp_mouse(screen_pos)
-		if is_mobile_os:
-			var mot := InputEventMouseMotion.new()
-			mot.position = screen_pos
-			mot.global_position = screen_pos
-			mot.relative = screen_pos - prev_screen_pos
-			Input.parse_input_event(mot)
-
-		# Sync 3D card hover when cursor is over the 3D tabletop (not a UI panel)
-		if vp.gui_get_hovered_control() == null:
-			var hit_obj := _raycast_3d_at_screen_pos(next_pos)
-			var hit_card := _find_card_node_from_collider(hit_obj)
-			if hit_card != hovered_card:
-				if hovered_card != null and is_instance_valid(hovered_card):
-					_on_card_unhovered(hovered_card)
-				if hit_card != null:
-					_on_card_hovered(hit_card)
-
-	if is_modal_ui_open():
-		var ry: float = Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y)
-		if absf(ry) > 0.18:
-			var sc := _find_visible_scroll_container(self)
-			if sc != null:
-				sc.scroll_vertical += int(ry * 750.0 * delta)
-
+	controller_input._update_controller_cursor(delta)
 func _raycast_3d_at_screen_pos(screen_pos: Vector2) -> Object:
-	var cam := $Camera3D as Camera3D
-	if not cam: return null
-	var world := cam.get_world_3d()
-	if not world: return null
-	var origin := cam.project_ray_origin(screen_pos)
-	var target := origin + cam.project_ray_normal(screen_pos) * 120.0
-	var query := PhysicsRayQueryParameters3D.create(origin, target)
-	query.collide_with_areas = true
-	query.collide_with_bodies = true
-	var result := world.direct_space_state.intersect_ray(query)
-	if result.is_empty(): return null
-	return result.get("collider", null)
-
+	return controller_input._raycast_3d_at_screen_pos(screen_pos)
 func _find_card_node_from_collider(obj: Object) -> Node3D:
-	var cur: Node = obj as Node
-	while cur != null:
-		if cur.has_method("get_active_oracle_text"):
-			return cur as Node3D
-		cur = cur.get_parent()
-	return null
-
+	return controller_input._find_card_node_from_collider(obj)
 func _synthesize_mouse_left_click() -> void:
-	var pos: Vector2 = get_viewport().get_screen_transform() * _get_controller_cursor_pos()
-	var down := InputEventMouseButton.new()
-	down.button_index = MOUSE_BUTTON_LEFT
-	down.button_mask = MOUSE_BUTTON_MASK_LEFT
-	down.pressed = true
-	down.position = pos
-	down.global_position = pos
-	Input.parse_input_event(down)
-	call_deferred("_synthesize_mouse_left_release", pos)
-
+	controller_input._synthesize_mouse_left_click()
 func _synthesize_mouse_left_release(pos: Vector2) -> void:
-	var up := InputEventMouseButton.new()
-	up.button_index = MOUSE_BUTTON_LEFT
-	up.button_mask = 0
-	up.pressed = false
-	up.position = pos
-	up.global_position = pos
-	Input.parse_input_event(up)
-
+	controller_input._synthesize_mouse_left_release(pos)
 func _find_visible_popup_menu(root: Node) -> PopupMenu:
-	for ch in root.get_children():
-		if ch is PopupMenu and (ch as PopupMenu).visible:
-			return ch as PopupMenu
-		var found := _find_visible_popup_menu(ch)
-		if found != null:
-			return found
-	return null
-
+	return controller_input._find_visible_popup_menu(root)
 func _activate_ui_control(ctrl: Control) -> bool:
-	if ctrl == null or not is_instance_valid(ctrl): return false
-	if ctrl is LineEdit:
-		var le := ctrl as LineEdit
-		if le.editable:
-			le.grab_focus()
-			le.caret_column = le.text.length()
-			if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
-				DisplayServer.virtual_keyboard_show(le.text)
-			return true
-	if ctrl is OptionButton:
-		var ob := ctrl as OptionButton
-		if not ob.disabled:
-			ob.show_popup()
-			return true
-	if ctrl is CheckBox or ctrl is CheckButton:
-		var cb := ctrl as BaseButton
-		if not cb.disabled:
-			cb.button_pressed = not cb.button_pressed
-			cb.emit_signal("toggled", cb.button_pressed)
-			cb.emit_signal("pressed")
-			return true
-	if ctrl is BaseButton:
-		var bb := ctrl as BaseButton
-		if not bb.disabled:
-			bb.emit_signal("pressed")
-			return true
-	return false
-
+	return controller_input._activate_ui_control(ctrl)
 func _handle_joypad_button(btn_idx: int) -> void:
-	var vp := get_viewport()
-	match btn_idx:
-		JOY_BUTTON_BACK:
-			hud_manager.toggle_controller_help()
-			vp.set_input_as_handled()
-		JOY_BUTTON_Y:
-			if hud_manager.phase_ui_label:
-				turn_manager.request_primary_action()
-				vp.set_input_as_handled()
-		JOY_BUTTON_START:
-			hud_manager.toggle_settings_menu()
-			vp.set_input_as_handled()
-		JOY_BUTTON_DPAD_UP:
-			var open_popup := _find_visible_popup_menu(get_tree().root)
-			if open_popup != null and open_popup.item_count > 0:
-				var cur_i: int = open_popup.get_focused_item()
-				open_popup.set_focused_item((cur_i - 1 + open_popup.item_count) % open_popup.item_count if cur_i >= 0 else 0)
-			else:
-				var sc := _find_visible_scroll_container(self)
-				if sc: sc.scroll_vertical = maxi(0, sc.scroll_vertical - 120)
-			vp.set_input_as_handled()
-		JOY_BUTTON_DPAD_DOWN:
-			var open_popup := _find_visible_popup_menu(get_tree().root)
-			if open_popup != null and open_popup.item_count > 0:
-				var cur_i: int = open_popup.get_focused_item()
-				open_popup.set_focused_item((cur_i + 1) % open_popup.item_count if cur_i >= 0 else 0)
-			else:
-				var sc := _find_visible_scroll_container(self)
-				if sc: sc.scroll_vertical += 120
-			vp.set_input_as_handled()
-		JOY_BUTTON_B:
-			close_top_modal_or_cancel()
-			vp.set_input_as_handled()
-		JOY_BUTTON_DPAD_LEFT:
-			if _controller_held_hand_card != null and is_instance_valid(_controller_held_hand_card) and (_controller_held_hand_card in hand_cards):
-				_controller_hand_reordered = true
-				_reorder_hand_card(_controller_held_hand_card, -1)
-				vp.set_input_as_handled()
-				return
-		JOY_BUTTON_DPAD_RIGHT:
-			if _controller_held_hand_card != null and is_instance_valid(_controller_held_hand_card) and (_controller_held_hand_card in hand_cards):
-				_controller_hand_reordered = true
-				_reorder_hand_card(_controller_held_hand_card, 1)
-				vp.set_input_as_handled()
-				return
-		JOY_BUTTON_A:
-			var open_popup := _find_visible_popup_menu(get_tree().root)
-			if open_popup != null:
-				var p_idx: int = open_popup.get_focused_item()
-				if p_idx < 0 and open_popup.item_count > 0:
-					var mp: Vector2 = open_popup.get_mouse_position()
-					var row_h: float = maxf(1.0, float(open_popup.size.y) / float(open_popup.item_count))
-					p_idx = clampi(int(mp.y / row_h), 0, open_popup.item_count - 1)
-				if p_idx >= 0 and p_idx < open_popup.item_count:
-					var item_id: int = open_popup.get_item_id(p_idx)
-					open_popup.index_pressed.emit(p_idx)
-					open_popup.id_pressed.emit(item_id)
-					open_popup.hide()
-				vp.set_input_as_handled()
-				return
-			var hovered_ctrl := vp.gui_get_hovered_control()
-			if _activate_ui_control(hovered_ctrl):
-				vp.set_input_as_handled()
-				return
-			if hovered_ctrl != null:
-				_synthesize_mouse_left_click()
-				vp.set_input_as_handled()
-				return
-			var hit_obj := _raycast_3d_at_screen_pos(_get_controller_cursor_pos())
-			var target_card := hovered_card if (hovered_card != null and is_instance_valid(hovered_card)) else _find_card_node_from_collider(hit_obj)
-			if target_card != null and is_instance_valid(target_card):
-				if target_card.is_on_battlefield:
-					_on_card_clicked_on_battlefield(target_card, MOUSE_BUTTON_LEFT)
-				elif target_card in hand_cards:
-					_controller_held_hand_card = target_card
-					_controller_hand_reordered = false
-				else:
-					_on_card_played(target_card)
-			elif hit_obj is Node and (hit_obj as Node).has_meta("zone_kind"):
-				var zn := hit_obj as Node
-				var pid: int = int(zn.get_meta("zone_pid"))
-				var zkind: String = str(zn.get_meta("zone_kind"))
-				if zkind == "graveyard":
-					var cards: Array = graveyard_stack if pid == local_player_id else player_graveyards.get(pid, [])
-					hud_manager.open_zone_viewer("%s's Graveyard" % get_player_display_name(pid), cards, pid)
-				else:
-					var cards: Array = exile_stack if pid == local_player_id else player_exile.get(pid, [])
-					hud_manager.open_zone_viewer("%s's Exile" % get_player_display_name(pid), cards, pid)
-			else:
-				_synthesize_mouse_left_click()
-			vp.set_input_as_handled()
-		JOY_BUTTON_X:
-			var target_card := hovered_card if (hovered_card != null and is_instance_valid(hovered_card)) else _find_card_node_from_collider(_raycast_3d_at_screen_pos(_get_controller_cursor_pos()))
-			if target_card != null and is_instance_valid(target_card) and target_card.is_on_battlefield:
-				if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn() and get_card_owner_id(target_card) == local_player_id:
-					combat_manager.handle_declare_attacker_key(target_card, false)
-				else:
-					hud_manager.open_activated_abilities_menu(target_card)
-				vp.set_input_as_handled()
-		JOY_BUTTON_LEFT_SHOULDER:
-			if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
-				var target_card := hovered_card if (hovered_card != null and is_instance_valid(hovered_card)) else _find_card_node_from_collider(_raycast_3d_at_screen_pos(_get_controller_cursor_pos()))
-				if target_card != null and is_instance_valid(target_card) and target_card.is_on_battlefield and get_card_owner_id(target_card) == local_player_id:
-					combat_manager.handle_declare_attacker_key(target_card, true)
-				else:
-					for c in battlefield_non_lands:
-						if is_instance_valid(c) and bool(c.get("is_attacking")) and get_card_owner_id(c) == local_player_id:
-							combat_manager.handle_declare_attacker_key(c, true)
-			elif hud_manager.search_canvas and hud_manager.search_canvas.is_inside_tree():
-				hud_manager.search_canvas.queue_free(); hud_manager.search_canvas = null
-			else:
-				hud_manager.open_zone_viewer("%s's Graveyard" % get_player_display_name(local_player_id), graveyard_stack, local_player_id)
-			vp.set_input_as_handled()
-		JOY_BUTTON_RIGHT_SHOULDER:
-			if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
-				combat_manager.cycle_next_attacker()
-			elif hud_manager.search_canvas and hud_manager.search_canvas.is_inside_tree():
-				hud_manager.search_canvas.queue_free(); hud_manager.search_canvas = null
-			else:
-				hud_manager.open_zone_viewer("%s's Exile" % get_player_display_name(local_player_id), exile_stack, local_player_id)
-			vp.set_input_as_handled()
-		JOY_BUTTON_LEFT_STICK:
-			if turn_manager.is_local_player_turn():
-				if hovered_card and hovered_card.is_on_battlefield:
-					zone_manager.untap_single_card(hovered_card)
-				else:
-					zone_manager.untap_all(local_player_id)
-				vp.set_input_as_handled()
-
-
+	controller_input._handle_joypad_button(btn_idx)
 func close_top_modal_or_cancel() -> void:
-	var focus_ctrl := get_viewport().gui_get_focus_owner()
-	if focus_ctrl is LineEdit:
-		focus_ctrl.release_focus()
-		if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
-			DisplayServer.virtual_keyboard_hide()
-		return
-	var open_popup := _find_visible_popup_menu(get_tree().root)
-	if open_popup != null:
-		open_popup.hide()
-		return
-	if hud_manager.settings_canvas and is_instance_valid(hud_manager.settings_canvas):
-		hud_manager.toggle_settings_menu()
-		return
-	if hud_manager.tracker_canvas and is_instance_valid(hud_manager.tracker_canvas):
-		hud_manager.toggle_table_trackers()
-		return
-	if hud_manager.match_log_canvas and is_instance_valid(hud_manager.match_log_canvas):
-		hud_manager.toggle_match_log()
-		return
-	if hud_manager.controller_help_canvas and is_instance_valid(hud_manager.controller_help_canvas):
-		hud_manager.toggle_controller_help()
-		return
-	var dismissibles := get_tree().get_nodes_in_group("dismissible_popup")
-	if not dismissibles.is_empty():
-		var top_p: Node = dismissibles[dismissibles.size() - 1]
-		if is_instance_valid(top_p):
-			top_p.queue_free()
-			return
-	var act_popup := get_node_or_null("ActivatedAbilitiesUI")
-	if act_popup:
-		act_popup.queue_free()
-		return
-	if hud_manager.search_canvas and hud_manager.search_canvas.is_inside_tree():
-		hud_manager.search_canvas.queue_free(); hud_manager.search_canvas = null
-		return
-	if hud_manager.targeting_attachment != null or hud_manager.active_target_callback.is_valid():
-		hud_manager.cancel_attachment_targeting()
-		return
-	if combat_manager.selected_blocker != null:
-		if is_instance_valid(combat_manager.selected_blocker) and combat_manager.selected_blocker.has_method("set_highlight"):
-			combat_manager.selected_blocker.set_highlight(false)
-		combat_manager.selected_blocker = null
-
-
+	controller_input.close_top_modal_or_cancel()
 func is_network_multiplayer() -> bool:
 	return network_manager != null and network_manager.is_network_active()
 
@@ -5991,103 +3987,15 @@ func is_human_seat(pid: int) -> bool:
 	return pid == local_player_id
 
 func _decode_image_buffer(bytes: PackedByteArray) -> Image:
-	if bytes.is_empty(): return null
-	var img := Image.new()
-	if img.load_webp_from_buffer(bytes) == OK: return img
-	if img.load_jpg_from_buffer(bytes) == OK: return img
-	if img.load_png_from_buffer(bytes) == OK: return img
-	return null
-
+	return table_visuals._decode_image_buffer(bytes)
 func set_player_sleeve_bytes(pid: int, raw_bytes: PackedByteArray) -> void:
-	var img := _decode_image_buffer(raw_bytes)
-	if img != null:
-		player_sleeve_textures[pid] = ImageTexture.create_from_image(img)
-
+	table_visuals.set_player_sleeve_bytes(pid, raw_bytes)
 func set_player_playmat_bytes(pid: int, raw_bytes: PackedByteArray) -> void:
-	var img := _decode_image_buffer(raw_bytes)
-	if img != null:
-		var tex := ImageTexture.create_from_image(img)
-		if player_playmat_meshes.has(pid) and is_instance_valid(player_playmat_meshes[pid]):
-			var mi: MeshInstance3D = player_playmat_meshes[pid]
-			var top_art: MeshInstance3D = mi.get_node_or_null("TopArt")
-			var target_mi: MeshInstance3D = top_art if top_art != null else mi
-			target_mi.set_surface_override_material(0, _create_playmat_art_material(tex))
-
+	table_visuals.set_player_playmat_bytes(pid, raw_bytes)
 func play_room_entry_transition(from_canvas: CanvasLayer = null) -> void:
-	var cam := get_node_or_null("Camera3D") as CameraControls
-	if cam != null:
-		var end_pos: Vector3 = cam.home_position
-		var start_pos: Vector3 = end_pos + Vector3(0.0, 2.4, 3.6).rotated(Vector3.UP, cam.home_rotation.y)
-		cam.position = start_pos
-		var cam_tw := create_tween()
-		cam_tw.tween_property(cam, "position", end_pos, 1.55).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	var vp_sz := get_viewport().get_visible_rect().size
-	if from_canvas != null and is_instance_valid(from_canvas):
-		from_canvas.layer = 195
-		var c_tw := from_canvas.create_tween().set_parallel(true)
-		for ch in from_canvas.get_children():
-			if ch is Control:
-				var ctrl := ch as Control
-				ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				ctrl.pivot_offset = vp_sz * 0.5
-				c_tw.tween_property(ctrl, "scale", Vector2(1.26, 1.26), 1.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-				c_tw.tween_property(ctrl, "modulate:a", 0.0, 1.20).set_delay(0.12).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		c_tw.chain().tween_callback(func():
-			if is_instance_valid(from_canvas): from_canvas.queue_free()
-		)
-	else:
-		var veil := CanvasLayer.new()
-		veil.name = "RoomEntryVeil"
-		veil.layer = 195
-		add_child(veil)
-		var grad := Gradient.new()
-		grad.colors = PackedColorArray([Color(0.145, 0.30, 0.58, 1.0), Color(0.085, 0.145, 0.27, 1.0), Color(0.055, 0.085, 0.155, 1.0)])
-		grad.offsets = PackedFloat32Array([0.0, 0.52, 1.0])
-		var g_tex := GradientTexture2D.new()
-		g_tex.gradient = grad
-		g_tex.fill = GradientTexture2D.FILL_RADIAL
-		g_tex.fill_from = Vector2(0.5, 0.54)
-		g_tex.fill_to = Vector2(0.5, 1.25)
-		g_tex.width = 512; g_tex.height = 512
-		var bg := TextureRect.new()
-		bg.texture = g_tex
-		bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		bg.stretch_mode = TextureRect.STRETCH_SCALE
-		bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-		bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bg.pivot_offset = vp_sz * 0.5
-		veil.add_child(bg)
-		var v_tw := veil.create_tween().set_parallel(true)
-		v_tw.tween_property(bg, "scale", Vector2(1.26, 1.26), 1.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		v_tw.tween_property(bg, "modulate:a", 0.0, 1.25).set_delay(0.12).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		v_tw.chain().tween_callback(func():
-			if is_instance_valid(veil): veil.queue_free()
-		)
-
+	table_visuals.play_room_entry_transition(from_canvas)
 func move_local_camera_to_seat(pid: int) -> void:
-	var cam := get_node_or_null("Camera3D") as CameraControls
-	if not player_stations.has(pid) or not cam: return
-	var st: Dictionary = player_stations[pid]
-	var cfg: Dictionary = st.get("config", {})
-	var st_node: Node3D = st.get("station", null)
-	if not st_node: return
-	var ry: float = float(cfg.get("rotation_y", 0.0))
-	var gy_v: Vector3 = cfg.get("gy", Vector3(-3.85, 0.01, -0.3))
-	var cam_local := Vector3(0.0, 3.35, gy_v.z + 2.2)
-	var cam_world: Vector3 = st_node.global_position + cam_local.rotated(Vector3.UP, ry)
-	if pid == 1:
-		cam_world = Vector3(0.0, 3.35, 7.65)
-	var pitch_rad: float = deg_to_rad(cam.home_pitch_degrees)
-	cam.home_position = cam_world
-	cam.home_rotation = Vector3(pitch_rad, ry, 0.0)
-	cam.position = cam_world
-	cam.rotation = cam.home_rotation
-	cam.target_y = cam_world.y
-	library_anchor = st["library"]
-	graveyard_anchor = st["graveyard"]
-	command_zone_anchor = st["command_zone"]
-	exile_anchor = st["exile"]
-
+	table_visuals.move_local_camera_to_seat(pid)
 func _on_network_match_start(_seed_val: int, starting_pid: int, seat_decks: Dictionary) -> void:
 	starting_player_id = starting_pid
 	local_player_id = network_manager.get_local_seat_id()
@@ -6208,7 +4116,7 @@ func _on_network_action_received(sender_seat: int, action_type: String, payload:
 			var win_pid: int = int(payload.get("winner", 1))
 			_play_d20_roll_sequence(rounds_arr, win_pid)
 		"DICE_ADVANCE":
-			_dice_advance_signal.emit()
+			table_visuals._dice_advance_signal.emit()
 		"REQUEST_RESYNC":
 			if (network_manager != null and network_manager.is_hosting):
 				sync_network_state()
@@ -6997,256 +4905,16 @@ func _on_host_roll_first_player_d20() -> void:
 signal _dice_advance_signal()
 
 func _play_physics_d20_roll_sequence(contenders: Array[int]) -> void:
-	var floor_body := DiceRoller3D.create_dice_table_floor(self)
-	var round_num := 0
-	var winner_pid := contenders[0]
-	while contenders.size() > 1:
-		var msg := "Rolling 20-sided dice for First Player..." if round_num == 0 else "Tie for highest! Re-rolling tied players..."
-		if hud_manager and hud_manager.has_method("show_dice_roll_banner"):
-			hud_manager.show_dice_roll_banner(msg)
-		var active_dice: Dictionary = {}
-		for pid in contenders:
-			active_dice[pid] = DiceRoller3D.create_physics_d20_body(self, pid)
-		EventBus.play_sfx("draw")
-		var elapsed := 0.0
-		while elapsed < 3.6:
-			await get_tree().create_timer(0.1).timeout
-			elapsed += 0.1
-			if elapsed < 0.65: continue
-			var all_stopped := true
-			for pid in active_dice.keys():
-				var b: RigidBody3D = active_dice[pid]["body"]
-				if is_instance_valid(b) and (b.linear_velocity.length() > 0.07 or b.angular_velocity.length() > 0.14):
-					all_stopped = false
-					break
-			if all_stopped: break
-		EventBus.play_sfx("tap")
-		var max_val := 0
-		var r_scores: Dictionary = {}
-		var roll_parts: Array[String] = []
-		for pid in contenders:
-			var b: RigidBody3D = active_dice[pid]["body"]
-			var val: int = DiceRoller3D.evaluate_top_d20_face(b, active_dice[pid]["normals"])
-			r_scores[pid] = val
-			roll_parts.append("P%d: %d" % [pid, val])
-			if val > max_val: max_val = val
-		var tied: Array[int] = []
-		for pid in contenders:
-			if int(r_scores[pid]) == max_val: tied.append(pid)
-		var is_final_round := (tied.size() <= 1)
-		if is_final_round: winner_pid = tied[0]
-		var summary := "  |  ".join(roll_parts)
-		summary += ("   —   P%d (%s) goes first!" % [winner_pid, get_player_display_name(winner_pid)]) if is_final_round else "   —   Tie for highest!"
-		if hud_manager and hud_manager.has_method("show_dice_roll_banner"):
-			var btn_lbl := "Continue to Game" if is_final_round else "Re-roll Tied Players"
-			hud_manager.show_dice_roll_banner(summary, btn_lbl, func(): _dice_advance_signal.emit())
-		await _dice_advance_signal
-		for pid in active_dice.keys():
-			var b: RigidBody3D = active_dice[pid]["body"]
-			if is_instance_valid(b): b.queue_free()
-		contenders = tied
-		round_num += 1
-	if is_instance_valid(floor_body): floor_body.queue_free()
-	if hud_manager and hud_manager.has_method("hide_dice_roll_banner"):
-		hud_manager.hide_dice_roll_banner()
-	starting_player_id = winner_pid
-	if hud_manager:
-		hud_manager.show_toast("P%d (%s) wins the roll and goes first!" % [winner_pid, get_player_display_name(winner_pid)], Color(0.86, 0.72, 0.36, 1.0))
-	start_mulligan_phase()
-
+	table_visuals._play_physics_d20_roll_sequence(contenders)
 func _play_d20_roll_sequence(rounds: Array, winner_pid: int) -> void:
-	var is_host_or_solo: bool = (not is_network_multiplayer()) or (network_manager != null and network_manager.is_hosting)
-	for r_idx in range(rounds.size()):
-		var r_dict: Dictionary = rounds[r_idx]
-		var msg := "Rolling 20-sided dice for First Player..." if r_idx == 0 else "Tie for highest! Re-rolling tied players..."
-		if hud_manager and hud_manager.has_method("show_dice_roll_banner"):
-			hud_manager.show_dice_roll_banner(msg)
-
-		var spawned_dice: Array[Node3D] = []
-		var roll_parts: Array[String] = []
-		var sorted_pids: Array[int] = []
-		for pid_k in r_dict.keys():
-			sorted_pids.append(int(pid_k))
-		sorted_pids.sort()
-
-		for pid in sorted_pids:
-			var roll_val: int = int(r_dict[pid]) if r_dict.has(pid) else int(r_dict[str(pid)])
-			roll_parts.append("P%d: %d" % [pid, roll_val])
-
-			var die_info := DiceRoller3D.create_d20_die_node()
-			var die_node: Node3D = die_info["node"]
-			var spin_node: Node3D = die_info["spin"]
-			var align_node: Node3D = die_info["align"]
-			var normals: Dictionary = die_info["normals"]
-			add_child(die_node)
-			spawned_dice.append(die_node)
-
-			var land_pos := Vector3(0.0, 0.23, 0.0)
-			var seat_yaw: float = 0.0
-			if player_playmat_meshes.has(pid) and is_instance_valid(player_playmat_meshes[pid]):
-				var pm_node := player_playmat_meshes[pid] as Node3D
-				var pm_pos: Vector3 = pm_node.global_position
-				seat_yaw = pm_node.global_rotation.y
-				var inward := Vector3(-pm_pos.x, 0.0, -pm_pos.z)
-				if inward.length() > 0.01:
-					inward = inward.normalized() * 0.45
-				land_pos = Vector3(pm_pos.x + inward.x, 0.23, pm_pos.z + inward.z)
-
-			var n_face: Vector3 = normals.get(roll_val, Vector3.UP)
-			var q_align: Quaternion
-			if n_face.dot(Vector3.UP) < -0.999:
-				q_align = Quaternion(Vector3.RIGHT, PI)
-			else:
-				q_align = Quaternion(n_face, Vector3.UP)
-			align_node.quaternion = Quaternion(Vector3.UP, seat_yaw) * q_align
-
-			var start_pos := land_pos + Vector3(randf_range(-0.35, 0.35), 1.35, randf_range(-0.30, 0.30))
-			die_node.global_position = start_pos
-			spin_node.rotation = Vector3(TAU * 2.0 + randf_range(-0.4, 0.4), TAU * 1.5 + randf_range(-0.4, 0.4), TAU * 1.0 + randf_range(-0.4, 0.4))
-
-			var tw := create_tween()
-			var mid_pos := start_pos.lerp(land_pos, 0.65) + Vector3(0.0, 0.10, 0.0)
-			var bounce_pos := land_pos + Vector3(0.0, 0.13, 0.0)
-			tw.set_parallel(true)
-			tw.tween_property(spin_node, "rotation", Vector3.ZERO, 1.15).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tw.tween_property(die_node, "global_position", mid_pos, 0.48).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			tw.chain().tween_property(die_node, "global_position", land_pos, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			tw.chain().tween_property(die_node, "global_position", bounce_pos, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-			tw.chain().tween_property(die_node, "global_position", land_pos, 0.25).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-
-		EventBus.play_sfx("draw")
-		await get_tree().create_timer(1.25).timeout
-		EventBus.play_sfx("tap")
-
-		var is_final_round: bool = (r_idx == rounds.size() - 1)
-		var summary := "  |  ".join(roll_parts)
-		if is_final_round:
-			summary += "   —   P%d (%s) goes first!" % [winner_pid, get_player_display_name(winner_pid)]
-		else:
-			summary += "   —   Tie for highest!"
-
-		if hud_manager and hud_manager.has_method("show_dice_roll_banner"):
-			if is_host_or_solo:
-				var btn_lbl := "Continue to Game" if is_final_round else "Re-roll Tied Players"
-				hud_manager.show_dice_roll_banner(summary, btn_lbl, func():
-					if is_network_multiplayer():
-						network_manager.dispatch_game_action("DICE_ADVANCE", {})
-					_dice_advance_signal.emit()
-				)
-			else:
-				hud_manager.show_dice_roll_banner(summary)
-
-		await _dice_advance_signal
-		for d_node in spawned_dice:
-			if is_instance_valid(d_node):
-				d_node.queue_free()
-
-	if hud_manager and hud_manager.has_method("hide_dice_roll_banner"):
-		hud_manager.hide_dice_roll_banner()
-	starting_player_id = winner_pid
-	if hud_manager:
-		hud_manager.show_toast("P%d (%s) wins the roll and goes first!" % [winner_pid, get_player_display_name(winner_pid)], Color(0.86, 0.72, 0.36, 1.0))
-	start_mulligan_phase()
-
-
+	table_visuals._play_d20_roll_sequence(rounds, winner_pid)
 func _can_pay_ward_cost(w_cost: String, payer_id: int) -> bool:
-	var wl := w_cost.to_lower().strip_edges()
-	if "pay " in wl and "life" in wl:
-		var l_amt := AbilityResolver._extract_number(wl, "pay ")
-		if int(player_life.get(payer_id, 0)) <= l_amt: return false
-		modify_life(payer_id, -l_amt)
-		return true
-	if "discard" in wl:
-		var h_arr: Array = hand_cards if payer_id == local_player_id else player_hands.get(payer_id, [])
-		if h_arr.is_empty(): return false
-		var dc: Node3D = h_arr.pop_back()
-		if payer_id == local_player_id: zone_manager.update_hand_positions(true)
-		else: zone_manager.update_opponent_hand_positions(payer_id, true)
-		_on_card_to_graveyard(dc)
-		return true
-	if "sacrifice" in wl:
-		for p in battlefield_non_lands + battlefield_lands:
-			if is_instance_valid(p) and get_card_owner_id(p) == payer_id:
-				if "creature" in wl and not MagicRules.is_creature(p.card_data, 0, p): continue
-				_on_card_to_graveyard(p)
-				return true
-		return false
-	return can_pay_and_drain_cost(w_cost, payer_id)
-
-
+	return mana_system._can_pay_ward_cost(w_cost, payer_id)
 func _ensure_table_edge_trim(table_mesh: MeshInstance3D) -> void:
-	if not is_instance_valid(table_mesh) or table_mesh.get_node_or_null("TableEdgeTrim") != null:
-		return
-	var trim_root := Node3D.new()
-	trim_root.name = "TableEdgeTrim"
-	table_mesh.add_child(trim_root)
-	var trim_mat := StandardMaterial3D.new()
-	trim_mat.albedo_color = Color(0.16, 0.10, 0.06, 1.0)
-	trim_mat.roughness = 0.38
-	trim_mat.metallic = 0.22
-	var aabb := table_mesh.get_aabb()
-	var w: float = maxf(8.0, aabb.size.x)
-	var d: float = maxf(8.0, aabb.size.z)
-	var thick: float = 0.14
-	var bars := [
-		[Vector3(w + thick * 2.0, 0.08, thick), Vector3(0, 0.01, -d * 0.5 - thick * 0.5)],
-		[Vector3(w + thick * 2.0, 0.08, thick), Vector3(0, 0.01, d * 0.5 + thick * 0.5)],
-		[Vector3(thick, 0.08, d), Vector3(-w * 0.5 - thick * 0.5, 0.01, 0)],
-		[Vector3(thick, 0.08, d), Vector3(w * 0.5 + thick * 0.5, 0.01, 0)]
-	]
-	for b in bars:
-		var mi := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = b[0]
-		mi.mesh = bm
-		mi.position = b[1]
-		mi.material_override = trim_mat
-		trim_root.add_child(mi)
-
+	table_visuals._ensure_table_edge_trim(table_mesh)
 func roll_3d_die_for_player(pid: int, sides: int = 20, reason: String = "") -> int:
-	return DiceRoller3D.roll_3d_die_for_player(self, pid, sides, reason)
-
+	return table_visuals.roll_3d_die_for_player(pid, sides, reason)
 func flip_3d_coin_for_player(pid: int, reason: String = "") -> bool:
-	var is_heads: bool = (randi() % 2 == 0)
-	EventBus.play_sfx("dice")
-	if event_ledger:
-		event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "P%d flipped %s%s" % [pid, "HEADS" if is_heads else "TAILS", (" — " + reason) if not reason.is_empty() else ""]})
-	if get_tree() != null and player_playmat_meshes.has(pid):
-		var coin_root := Node3D.new()
-		var mi := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.18; cm.bottom_radius = 0.18; cm.height = 0.032
-		mi.mesh = cm
-		var c_mat := StandardMaterial3D.new()
-		c_mat.albedo_color = Color(0.95, 0.78, 0.24) if is_heads else Color(0.75, 0.78, 0.84)
-		c_mat.metallic = 0.85; c_mat.roughness = 0.22
-		mi.material_override = c_mat
-		coin_root.add_child(mi)
-		var lbl := Label3D.new()
-		lbl.text = "H" if is_heads else "T"
-		lbl.font_size = 56; lbl.outline_size = 0
-		lbl.position = Vector3(0, 0.022, 0)
-		lbl.rotation_degrees = Vector3(-90, 0, 0)
-		coin_root.add_child(lbl)
-		MagicRules.apply_label3d_shadow(lbl, Vector3(0.008, -0.010, -0.001), 0.78)
-		add_child(coin_root)
-		var land_pos := Vector3(0.0, 0.08, 0.0)
-		if is_instance_valid(player_playmat_meshes[pid]):
-			var pm_node := player_playmat_meshes[pid] as Node3D
-			var pm_pos := pm_node.global_position
-			var inward := Vector3(-pm_pos.x, 0.0, -pm_pos.z)
-			if inward.length() > 0.01: inward = inward.normalized() * 0.45
-			land_pos = Vector3(pm_pos.x + inward.x, 0.08, pm_pos.z + inward.z)
-		coin_root.global_position = land_pos + Vector3(0, 1.35, 0)
-		coin_root.rotation = Vector3(TAU * 3.0, 0, 0)
-		var tw := create_tween().set_parallel(true)
-		tw.tween_property(coin_root, "rotation", Vector3.ZERO, 0.95).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tw.tween_property(coin_root, "global_position", land_pos, 0.95).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
-		get_tree().create_timer(2.4).timeout.connect(func():
-			if is_instance_valid(coin_root): coin_root.queue_free()
-		)
-	return is_heads
-
-
+	return table_visuals.flip_3d_coin_for_player(pid, reason)
 func _setup_room_environment() -> void:
-	RoomEnvironment3D.setup_room(self)
+	table_visuals._setup_room_environment()

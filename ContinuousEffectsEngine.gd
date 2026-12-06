@@ -63,7 +63,7 @@ static func recalculate_layers(battlefield_lands: Array, battlefield_non_lands: 
 	_apply_layer_5_colors(all_permanents)
 
 	# Layer 6: Ability-Adding and Ability-Removing Effects
-	_apply_layer_6_abilities(all_permanents)
+	_apply_layer_6_abilities(all_permanents, engine)
 	_apply_layer_4_land_ability_overwrite(all_permanents)
 
 	# Layer 7: Power / Toughness Modifications (7a -> 7b -> 7c -> 7d -> 7e)
@@ -108,6 +108,22 @@ static func _reset_card_layers(card: Node3D) -> void:
 		card.layer_toughness_modifier = 0
 	if "layer_pt_switched" in card:
 		card.layer_pt_switched = false
+
+static func _is_turn_condition_met(line_lower: String, controller: int, engine: Node) -> bool:
+	if "during your turn" in line_lower or "as long as it's your turn" in line_lower or "if it's your turn" in line_lower or "on your turn" in line_lower:
+		if engine == null or engine.turn_manager == null: return false
+		return int(engine.turn_manager.active_player_id) == controller
+	if "during each opponent's turn" in line_lower or "during an opponent's turn" in line_lower or "as long as it's not your turn" in line_lower:
+		if engine == null or engine.turn_manager == null: return false
+		return int(engine.turn_manager.active_player_id) != controller
+	return true
+
+static func _strip_turn_prefix(subj: String) -> String:
+	var s := subj.strip_edges()
+	for pref in ["during your turn, ", "as long as it's your turn, ", "if it's your turn, ", "on your turn, ", "during each opponent's turn, ", "during an opponent's turn, ", "as long as it's not your turn, "]:
+		if s.begins_with(pref):
+			s = s.substr(pref.length()).strip_edges()
+	return s
 
 static func _get_effective_controller(card: Node3D) -> int:
 	if "layer_controller_id" in card and int(card.layer_controller_id) > 0:
@@ -156,6 +172,15 @@ static func _apply_layer_4_types(permanents: Array, engine: Node = null) -> void
 			if "type_overrides" in source and not ("Creature" in source.type_overrides):
 				source.type_overrides.append("Creature")
 		var oracle: String = OracleParser.get_active_oracle_text_for_permanent(source).to_lower()
+		var ctrl_7b: int = _get_effective_controller(source)
+		if "your turn" in oracle or "opponent's turn" in oracle:
+			for line_7b in oracle.split("\n"):
+				if not ("your turn" in line_7b or "opponent's turn" in line_7b): continue
+				if not _is_turn_condition_met(line_7b, ctrl_7b, engine): continue
+				var pt_7b_m := MagicRules.rx("is an? (\\d+)/(\\d+)").search(line_7b)
+				if pt_7b_m:
+					if "layer_base_power_override" in source: source.layer_base_power_override = pt_7b_m.get_string(1).to_int()
+					if "layer_base_toughness_override" in source: source.layer_base_toughness_override = pt_7b_m.get_string(2).to_int()
 		if engine != null and "devotion to " in oracle and "isn't a creature" in oracle and "type_removals" in source:
 			for line_dev in oracle.split("\n"):
 				if "devotion to " in line_dev and "isn't a creature" in line_dev:
@@ -198,6 +223,19 @@ static func _apply_layer_4_types(permanents: Array, engine: Node = null) -> void
 							target_r.set_meta("blood_moon_replaced", true)
 							if not (lt_r.capitalize() in target_r.type_overrides):
 								target_r.type_overrides.append(lt_r.capitalize())
+
+		# Turn-based self-animation ("As long as it's your turn, ~ is a 4/4 Human Soldier creature...")
+		var ctrl_l4: int = _get_effective_controller(source)
+		if "type_overrides" in source and ("your turn" in oracle_rep or "opponent's turn" in oracle_rep):
+			for line_t4 in oracle_rep.split("\n"):
+				if not ("your turn" in line_t4 or "opponent's turn" in line_t4): continue
+				if not _is_turn_condition_met(line_t4, ctrl_l4, engine): continue
+				if (" is a " in line_t4 or " is an " in line_t4) and "creature" in line_t4:
+					if not ("Creature" in source.type_overrides): source.type_overrides.append("Creature")
+					for st_w in ["human", "soldier", "warrior", "knight", "angel", "dragon", "wizard", "cleric", "rogue", "elemental", "spirit", "artifact"]:
+						if (" " + st_w + " ") in (" " + line_t4.replace(".", " ").replace(",", " ") + " "):
+							if not (st_w.capitalize() in source.type_overrides):
+								source.type_overrides.append(st_w.capitalize())
 
 		# Preserve temporary/permanent animation types across layer reset
 		if "type_overrides" in source and (source.has_meta("animated_until_eot") or source.has_meta("crewed_until_eot") or source.has_meta("earthbent")):
@@ -252,7 +290,7 @@ static func _apply_layer_5_colors(permanents: Array) -> void:
 						if (("is " + col) in oracle or ("is a " + col) in oracle or ("is an " + col) in oracle) and not (col in host.color_overrides):
 							host.color_overrides.append(col)
 
-static func _apply_layer_6_abilities(permanents: Array) -> void:
+static func _apply_layer_6_abilities(permanents: Array, engine: Node = null) -> void:
 	# Pass A: Ability Removal ("loses all abilities")
 	for source in permanents:
 		if not is_instance_valid(source): continue
@@ -294,6 +332,11 @@ static func _apply_layer_6_abilities(permanents: Array) -> void:
 					for kw in GRANTABLE_KEYWORDS:
 						if kw in oracle and host.has_method("grant_layer_keyword"):
 							host.grant_layer_keyword(kw)
+				if "parsed_abilities" in source:
+					for gaa in source.parsed_abilities.get("granted_attachment_abilities", []):
+						var gw_att := str(gaa.get("ward_cost", ""))
+						if not gw_att.is_empty():
+							host.set_meta("granted_ward_cost", gw_att)
 
 		# Level Up tiers (CR 702.87)
 		if "parsed_abilities" in source and source.has_method("get_named_counter"):
@@ -391,13 +434,19 @@ static func _apply_layer_6_abilities(permanents: Array) -> void:
 		var grant_src_ts_l6: int = int(source.get_meta("timestamp_id")) if source.has_meta("timestamp_id") else int(source.get_instance_id())
 		for raw_line in raw_oracle.split("\n"):
 			var line := raw_line.to_lower()
+			if not _is_turn_condition_met(line, controller, engine): continue
+			if ("your turn" in line or "opponent's turn" in line) and (" is a " in line or " is an " in line) and " with " in line:
+				var with_tail := line.substr(line.find(" with ") + 6)
+				for kw_t in GRANTABLE_KEYWORDS:
+					if kw_t in with_tail and source.has_method("grant_layer_keyword"):
+						source.grant_layer_keyword(kw_t)
 			if not (" have " in line or " has " in line): continue
 			if "commander creatures you own" in line or "your commander" in line: continue
 			if "abilities_removed" in source and bool(source.abilities_removed): continue
 			if source.has_meta("phased_out") and bool(source.get_meta("phased_out")): continue
 			var split_tok := " have " if " have " in line else " has "
 			var split_pos := line.find(split_tok)
-			var subj := line.substr(0, split_pos).strip_edges()
+			var subj := _strip_turn_prefix(line.substr(0, split_pos).strip_edges())
 			for g_sep in [" get ", " gets ", " gain ", " gains "]:
 				if g_sep in subj:
 					subj = subj.substr(0, subj.find(g_sep)).strip_edges()
@@ -509,8 +558,9 @@ static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands:
 		for line in oracle.split("\n"):
 			if not (" get " in line or " gets " in line): continue
 			if "enchanted " in line or "equipped " in line: continue
+			if not _is_turn_condition_met(line, controller, engine): continue
 			var split_tok := " get " if " get " in line else " gets "
-			var subj := line.split(split_tok)[0].strip_edges()
+			var subj := _strip_turn_prefix(line.split(split_tok)[0].strip_edges())
 			if "until end of turn" in line: continue
 			if "as long as " in subj and "," in subj:
 				var as_pos := subj.find("as long as ")

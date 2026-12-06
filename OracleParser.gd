@@ -303,14 +303,34 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 				parsed_data["granted_commander_abilities"].append(g_parsed)
 			continue
 
-		# Aura / Equipment granted abilities ("Enchanted creature has ..." / "Equipped creature has ...")
-		if "enchanted creature has " in line_lower or "equipped creature has " in line_lower or "enchanted permanent has " in line_lower or "equipped permanent has " in line_lower:
-			var q1_a := clean_line.find('"')
-			var q2_a := clean_line.rfind('"')
-			if q1_a != -1 and q2_a > q1_a:
+		# Aura / Equipment granted abilities ("Enchanted creature..." / "Equipped creature..." — not triggers like "Whenever equipped creature...")
+		var is_att_trigger := line_lower.begins_with("when ") or line_lower.begins_with("whenever ") or line_lower.begins_with("at ")
+		var is_att_grant := (not is_att_trigger) and not line_lower.begins_with("enchant ") and not line_lower.begins_with("equip") and not line_lower.begins_with("reconfigure") and ("enchanted creature" in line_lower or "equipped creature" in line_lower or "enchanted permanent" in line_lower or "equipped permanent" in line_lower or "enchanted artifact" in line_lower or "enchanted land" in line_lower) and (" has " in line_lower or " gains " in line_lower or " gets " in line_lower or " have " in line_lower)
+		if is_att_grant:
+			var q_att_pos := 0
+			var found_att_q := false
+			while true:
+				var q1_a := clean_line.find('"', q_att_pos)
+				if q1_a == -1: break
+				var q2_a := clean_line.find('"', q1_a + 1)
+				if q2_a == -1: break
+				found_att_q = true
 				var inner_att := clean_line.substr(q1_a + 1, q2_a - q1_a - 1).strip_edges()
 				if not inner_att.is_empty():
 					parsed_data["granted_attachment_abilities"].append(parse_oracle_text(inner_att))
+				q_att_pos = q2_a + 1
+			if not found_att_q:
+				var g_att := parse_oracle_text("")
+				var ward_att_m := WARD_REGEX.search(line_lower)
+				if ward_att_m:
+					g_att["ward_cost"] = ward_att_m.get_string(1).strip_edges().to_upper()
+				var prot_att_m := PROT_REGEX.search(line_lower)
+				if prot_att_m:
+					for p_tok in prot_att_m.get_string(1).strip_edges().replace(" and ", ",").replace(" from ", ",").split(","):
+						var pt := p_tok.strip_edges()
+						if not pt.is_empty(): g_att["protection_from"].append(pt)
+				if not str(g_att.get("ward_cost", "")).is_empty() or not (g_att.get("protection_from", []) as Array).is_empty():
+					parsed_data["granted_attachment_abilities"].append(g_att)
 			parsed_data["static_effects"].append(clean_line)
 			continue
 
@@ -427,7 +447,8 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 				continue
 
 		# Ward & Protection from ...
-		var ward_m := WARD_REGEX.search(line_lower)
+		var is_grant_line := (" have " in line_lower or " has " in line_lower or " gain " in line_lower or " gains " in line_lower) and not line_lower.begins_with("~") and not line_lower.begins_with("this ")
+		var ward_m := null if is_grant_line else WARD_REGEX.search(line_lower)
 		if ward_m:
 			parsed_data["ward_cost"] = ward_m.get_string(1).strip_edges().to_upper()
 			if not ("ward" in parsed_data["keywords"]):
@@ -537,10 +558,11 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		if dm: parsed_data["discover_n"] = dm.get_string(1).to_int()
 
 		var hf_rx := MagicRules.rx("(?i)hexproof from ([a-zA-Z]+)")
-		for hfm in hf_rx.search_all(clean_line):
-			var h_val := hfm.get_string(1).strip_edges().to_lower()
-			if not h_val.is_empty() and not (h_val in parsed_data["hexproof_from"]):
-				parsed_data["hexproof_from"].append(h_val)
+		if not is_grant_line:
+			for hfm in hf_rx.search_all(clean_line):
+				var h_val := hfm.get_string(1).strip_edges().to_lower()
+				if not h_val.is_empty() and not (h_val in parsed_data["hexproof_from"]):
+					parsed_data["hexproof_from"].append(h_val)
 
 		if line_lower == "storm" or "storm" in line_lower.split(","):
 			parsed_data["has_storm"] = true
@@ -627,7 +649,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		if line_lower == "cascade":
 			parsed_data["has_cascade"] = true
 
-		var prot_m := PROT_REGEX.search(line_lower)
+		var prot_m := null if is_grant_line else PROT_REGEX.search(line_lower)
 		if prot_m:
 			var p_raw := prot_m.get_string(1).strip_edges()
 			for p_tok in p_raw.replace(" and ", ",").replace(" from ", ",").split(","):
@@ -740,6 +762,13 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		if trig_match:
 			var ev_raw := trig_match.get_string(2).strip_edges()
 			var eff := trig_match.get_string(3).strip_edges()
+			if "transforms into " in ev_raw.to_lower() and "," in eff:
+				var nc_idx := eff.find(",")
+				var head_p := eff.substr(0, nc_idx).strip_edges()
+				var hl := head_p.to_lower()
+				if not ("target " in hl or "draw " in hl or "create " in hl or "gain " in hl or "destroy " in hl or "exile " in hl or "put " in hl or "you " in hl):
+					ev_raw += ", " + head_p
+					eff = eff.substr(nc_idx + 1).strip_edges()
 			var eff_low_chk := eff.to_lower()
 			if (eff_low_chk.begins_with("except ") or eff_low_chk.begins_with("other than ")) and "," in eff:
 				var exc_c_idx := eff.find(",")
@@ -1042,17 +1071,23 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 		elif "three mana" in eff_lower: amount = 3
 		elif "four mana" in eff_lower: amount = 4
 		elif "five mana" in eff_lower: amount = 5
+		var syms: Array[String] = []
+		for m in sym_rx.search_all(eff_part.to_upper()):
+			var sym := m.get_string(1)
+			if sym in ["W", "U", "B", "R", "G", "C"]:
+				syms.append(sym)
+		var add_clause_lower := eff_lower.split(".")[0]
 		if "of the chosen color" in eff_lower and not chosen_color.is_empty():
-			colors = [chosen_color] as Array[String]
+			if " or " in add_clause_lower and not syms.is_empty():
+				for s in syms:
+					if not (s in colors): colors.append(s)
+				if not (chosen_color in colors):
+					colors.append(chosen_color)
+			else:
+				colors = [chosen_color] as Array[String]
 		elif "any color" in eff_lower or "any one color" in eff_lower or "mana of any" in eff_lower:
 			colors = ["W", "U", "B", "R", "G"] as Array[String]
 		else:
-			var syms: Array[String] = []
-			for m in sym_rx.search_all(eff_part.to_upper()):
-				var sym := m.get_string(1)
-				if sym in ["W", "U", "B", "R", "G", "C"]:
-					syms.append(sym)
-			var add_clause_lower := eff_lower.split(".")[0]
 			if " or " in add_clause_lower:
 				var first_opt := eff_part.split(".")[0].split(",")[0].split(" or ")[0].to_upper()
 				var opt_cnt := sym_rx.search_all(first_opt).size()

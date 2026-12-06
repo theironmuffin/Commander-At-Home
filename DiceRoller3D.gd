@@ -32,6 +32,23 @@ static func create_d20_die_node() -> Dictionary:
 		[4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]
 	]
 
+	var die_palette: Array[Color] = [
+		Color(0.08, 0.14, 0.27, 1.0), # Midnight Blue (dark)
+		Color(0.48, 0.07, 0.10, 1.0), # Crimson Velvet (dark)
+		Color(0.06, 0.24, 0.14, 1.0), # Emerald Grove (dark)
+		Color(0.24, 0.09, 0.34, 1.0), # Royal Amethyst (dark)
+		Color(0.09, 0.09, 0.11, 1.0), # Obsidian Black (dark)
+		Color(0.92, 0.89, 0.82, 1.0), # Ivory Pearl (light)
+		Color(0.68, 0.85, 0.96, 1.0), # Glacier Sky (light)
+		Color(0.66, 0.90, 0.74, 1.0), # Mint Jade (light)
+		Color(0.95, 0.78, 0.36, 1.0), # Sunburst Gold (light)
+		Color(0.94, 0.70, 0.74, 1.0), # Rose Quartz (light)
+	]
+	var die_color: Color = die_palette[randi() % die_palette.size()]
+	var lum: float = die_color.r * 0.299 + die_color.g * 0.587 + die_color.b * 0.114
+	var is_dark: bool = lum < 0.52
+	var num_color: Color = Color(0.96, 0.96, 0.98, 0.96) if is_dark else Color(0.06, 0.06, 0.08, 0.96)
+
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var face_normals: Dictionary = {}
@@ -46,16 +63,17 @@ static func create_d20_die_node() -> Dictionary:
 		if n.dot(center) < 0.0:
 			var tmp := b; b = c; c = tmp
 			n = -n
+		# Godot front-face winding is clockwise when viewed from outside (opposite n)
 		st.set_normal(n); st.add_vertex(a)
-		st.set_normal(n); st.add_vertex(b)
 		st.set_normal(n); st.add_vertex(c)
+		st.set_normal(n); st.add_vertex(b)
 
 		var face_num: int = f_idx + 1
 		face_normals[face_num] = n
 
 		var lbl := Label3D.new()
 		lbl.text = str(face_num)
-		lbl.modulate = Color(0.84, 0.72, 0.44, 0.92)
+		lbl.modulate = num_color
 		lbl.outline_size = 0
 		lbl.font_size = 24
 		lbl.pixel_size = 0.0044
@@ -64,14 +82,15 @@ static func create_d20_die_node() -> Dictionary:
 		var right_tan: Vector3 = up_tan.cross(n).normalized()
 		up_tan = n.cross(right_tan).normalized()
 		lbl.basis = Basis(right_tan, up_tan, n)
-		lbl.position = center + n * 0.0035
+		lbl.position = center + n * 0.004
 		align_node.add_child(lbl)
-		MagicRules.apply_label3d_shadow(lbl, Vector3(0.004, -0.005, -0.001), 0.72)
+		if is_dark:
+			MagicRules.apply_label3d_shadow(lbl, Vector3(0.004, -0.005, -0.001), 0.65)
 
 	var body_mi := MeshInstance3D.new()
 	body_mi.mesh = st.commit()
 	var body_mat := StandardMaterial3D.new()
-	body_mat.albedo_color = Color(0.08, 0.14, 0.27, 1.0)
+	body_mat.albedo_color = die_color
 	body_mat.metallic = 0.08
 	body_mat.roughness = 0.16
 	body_mat.clearcoat = 0.65

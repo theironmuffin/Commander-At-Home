@@ -454,6 +454,12 @@ static func _execute_clause_async(clause: String, source: Node3D, target: Varian
 	if "sacrifice" in c_l:
 		_handle_sacrifice(c_l, source, target, engine, owner_id, on_done)
 		return
+	if "return " in c_l and "hand" in c_l and not ("target" in c_l or " all " in c_l or " each " in c_l or "~" in c_l or "this " in c_l or "graveyard" in c_l or "exile" in c_l or "library" in c_l):
+		_handle_return_to_hand(c_l, source, target, engine, owner_id, on_done)
+		return
+	if ("gains " in c_l or "gain " in c_l) and "your choice of " in c_l:
+		_handle_temp_keywords_async(c_l, source, target, engine, owner_id, on_done)
+		return
 	if "connive" in c_l:
 		_handle_connive(c_l, source, target, engine, owner_id, on_done)
 		return
@@ -498,6 +504,9 @@ static func _split_clauses(text: String) -> Array[String]:
 		if is_cond:
 			out.append(s)
 			continue
+		if "\"" in s and ("gains \"" in s_low or "gain \"" in s_low or "has \"" in s_low or "have \"" in s_low):
+			out.append(s)
+			continue
 		var sub_norm := s
 		for comma_verb in comma_verbs:
 			if comma_verb == ", put " and "search your library" in s_low:
@@ -535,6 +544,21 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 	var c := clause.to_lower().strip_edges()
 	if c.is_empty(): return
 
+	if ("gains \"" in c or "gain \"" in c) and clause.find("\"") != -1:
+		var qs := clause.find("\"")
+		var qe := clause.find("\"", qs + 1)
+		if qe > qs:
+			var q_inner := clause.substr(qs + 1, qe - qs - 1).strip_edges()
+			var q_pa: Dictionary = OracleParser.parse_oracle_text(q_inner)
+			var q_trigs: Array = q_pa.get("triggered_abilities", [])
+			var q_acts: Array = q_pa.get("activated_abilities", [])
+			if not q_trigs.is_empty() or not q_acts.is_empty():
+				for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+					var cur_tga: Dictionary = n.get_meta("temp_granted_abilities") if n.has_meta("temp_granted_abilities") else {"activated_abilities": [], "triggered_abilities": []}
+					for qt in q_trigs: (cur_tga["triggered_abilities"] as Array).append(qt)
+					for qa in q_acts: (cur_tga["activated_abilities"] as Array).append(qa)
+					n.set_meta("temp_granted_abilities", cur_tga)
+				return
 	if "look at the top " in c and "library" in c:
 		_handle_look_top_cards(c, engine, owner_id); return
 	if ("on top of" in c or "on the bottom of" in c) and "library" in c:
@@ -1991,6 +2015,99 @@ static func _handle_temp_keywords(c: String, source: Node3D, target: Variant, en
 		n.set_meta("temp_granted_keywords", existing)
 	if engine and engine.has_method("run_state_based_actions"):
 		engine.run_state_based_actions()
+
+static func _handle_temp_keywords_async(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int, on_done: Callable) -> void:
+	var choice_seg := c.substr(c.find("your choice of ") + 15)
+	var choices: Array[String] = []
+	for kw in ContinuousEffectsEngine.GRANTABLE_KEYWORDS:
+		if kw in choice_seg:
+			choices.append(kw)
+	var affected := _resolve_affected_permanents(c, source, target, engine, owner_id)
+	if choices.size() <= 1 or affected.is_empty():
+		_handle_temp_keywords(c, source, target, engine, owner_id)
+		if on_done.is_valid(): on_done.call(true)
+		return
+	if engine and owner_id == engine.local_player_id and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+		var opts: Array[String] = []
+		for kw in choices:
+			opts.append(kw.capitalize())
+		engine.hud_manager.open_choice_popup("CHOOSE ABILITY TO GRANT", opts, func(idx: int):
+			var picked := choices[idx] if (idx >= 0 and idx < choices.size()) else choices[0]
+			for n in affected:
+				if is_instance_valid(n):
+					var existing: Array = n.get_meta("temp_granted_keywords") if n.has_meta("temp_granted_keywords") else []
+					if not (picked in existing): existing.append(picked)
+					n.set_meta("temp_granted_keywords", existing)
+			if engine.has_method("run_state_based_actions"):
+				engine.run_state_based_actions()
+			if on_done.is_valid(): on_done.call(true)
+		)
+		return
+	# AI picks highest-value keyword
+	var best_kw := choices[0]
+	for pref in ["indestructible", "hexproof", "lifelink", "flying", "deathtouch", "first strike", "double strike", "vigilance", "trample", "menace", "haste"]:
+		if pref in choices:
+			best_kw = pref
+			break
+	for n in affected:
+		if is_instance_valid(n):
+			var existing: Array = n.get_meta("temp_granted_keywords") if n.has_meta("temp_granted_keywords") else []
+			if not (best_kw in existing): existing.append(best_kw)
+			n.set_meta("temp_granted_keywords", existing)
+	if engine and engine.has_method("run_state_based_actions"):
+		engine.run_state_based_actions()
+	if on_done.is_valid(): on_done.call(true)
+
+static func _handle_return_to_hand(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int, on_done: Callable) -> void:
+	if not engine:
+		if on_done.is_valid(): on_done.call(false)
+		return
+	var is_optional := "you may " in c
+	var want_land := "land" in c and not ("nonland" in c)
+	var want_creat := "creature" in c and not ("noncreature" in c)
+	var want_art := "artifact" in c
+	var want_ench := "enchantment" in c
+	var exclude_self := ("another" in c or "other " in c)
+	var cands: Array[Node3D] = []
+	var pool: Array = engine.battlefield_lands if want_land else (engine.battlefield_non_lands + engine.battlefield_lands)
+	for n in pool:
+		if not is_instance_valid(n) or not n.is_on_battlefield: continue
+		if engine.get_card_controller_id(n) != owner_id: continue
+		if exclude_self and n == source: continue
+		var fi: int = int(n.get("active_face_index")) if "active_face_index" in n else 0
+		if want_land and not MagicRules.is_land(n.card_data, fi): continue
+		if want_creat and not MagicRules.is_creature(n.card_data, fi, n): continue
+		var tl_r := MagicRules.get_effective_type_line(n.card_data, fi, n).to_lower()
+		if want_art and not ("artifact" in tl_r): continue
+		if want_ench and not ("enchantment" in tl_r): continue
+		if "nonland" in c and MagicRules.is_land(n.card_data, fi): continue
+		cands.append(n)
+	if cands.is_empty():
+		if on_done.is_valid(): on_done.call(true)
+		return
+	if owner_id == engine.local_player_id and (cands.size() > 1 or is_optional) and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+		var opts: Array[String] = []
+		for cand in cands:
+			var lbl := str(cand.card_data.get("name", "Permanent"))
+			if cand.is_tapped: lbl += " (Tapped)"
+			opts.append(lbl)
+		if is_optional:
+			opts.append("Decline (Keep on Battlefield)")
+		var title := "CHOOSE A LAND TO RETURN TO HAND" if want_land else "CHOOSE A PERMANENT TO RETURN TO HAND"
+		engine.hud_manager.open_choice_popup(title, opts, func(idx: int):
+			if idx >= 0 and idx < cands.size() and is_instance_valid(cands[idx]):
+				engine._on_card_returned_to_hand(cands[idx])
+			if on_done.is_valid(): on_done.call(true)
+		)
+		return
+	# Single candidate or AI: prefer returning a tapped permanent (or first candidate)
+	var chosen: Node3D = cands[0]
+	for cand in cands:
+		if cand.is_tapped:
+			chosen = cand
+			break
+	engine._on_card_returned_to_hand(chosen)
+	if on_done.is_valid(): on_done.call(true)
 
 static func _handle_set_base_pt(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
 	ContinuousEffectsEngine._ensure_regex()
