@@ -128,15 +128,15 @@ static func _get_bezier_ui_texture() -> ImageTexture:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	for y in range(h):
 		var v := float(y) / float(h - 1)
-		var vt := clampf(v / 0.06, 0.0, 1.0)
-		var vb := clampf((1.0 - v) / 0.06, 0.0, 1.0)
+		var vt := clampf(v / 0.04, 0.0, 1.0)
+		var vb := clampf((1.0 - v) / 0.04, 0.0, 1.0)
 		var v_f := (vt * vt * (3.0 - 2.0 * vt)) * (vb * vb * (3.0 - 2.0 * vb))
 		for x in range(w):
 			var u := float(x) / float(w - 1)
 			var d_raw := absf(u - 0.5) * 2.0
-			var d := clampf((d_raw - 0.58) / 0.42, 0.0, 1.0)
+			var d := clampf((d_raw - 0.72) / 0.28, 0.0, 1.0)
 			var bez := 1.0 - (d * d * (3.0 - 2.0 * d))
-			var a := bez * v_f * 0.94
+			var a := bez * v_f * 0.82
 			img.set_pixel(x, y, Color(0.04, 0.07, 0.14, a))
 	_bezier_ui_tex = ImageTexture.create_from_image(img)
 	return _bezier_ui_tex
@@ -276,11 +276,11 @@ func _apply_aaa_popup_theme(node: Node, is_popup_root: bool) -> void:
 
 	if node is PanelContainer:
 		var pc := node as PanelContainer
-		pc.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 14, 14))
+		pc.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 
 	if node is LineEdit or node is TextEdit:
-		node.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6))
-		node.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.30, 1.35, 1.50, 1.0)))
+		node.add_theme_stylebox_override("normal", _make_bezier_stylebox(22, 22, 6, 6))
+		node.add_theme_stylebox_override("focus", _make_bezier_stylebox(22, 22, 6, 6, Color(1.30, 1.35, 1.50, 1.0)))
 		node.add_theme_color_override("font_color", aaa_light_gold)
 
 	if node is Label:
@@ -313,11 +313,11 @@ func _apply_aaa_popup_theme(node: Node, is_popup_root: bool) -> void:
 			btn.add_theme_constant_override("shadow_offset_x", 0)
 			btn.add_theme_constant_override("shadow_offset_y", 2)
 			btn.add_theme_constant_override("shadow_outline_size", 2)
-			btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6, Color.WHITE))
-			btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
-			btn.add_theme_stylebox_override("pressed", _make_bezier_stylebox(12, 12, 6, 6, Color(0.82, 0.86, 0.95, 1.0)))
-			btn.add_theme_stylebox_override("disabled", _make_bezier_stylebox(12, 12, 6, 6, Color(0.75, 0.75, 0.80, 0.55)))
-			btn.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
+			btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(22, 22, 6, 6, Color.WHITE))
+			btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
+			btn.add_theme_stylebox_override("pressed", _make_bezier_stylebox(22, 22, 6, 6, Color(0.82, 0.86, 0.95, 1.0)))
+			btn.add_theme_stylebox_override("disabled", _make_bezier_stylebox(22, 22, 6, 6, Color(0.75, 0.75, 0.80, 0.55)))
+			btn.add_theme_stylebox_override("focus", _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
 			if not btn.has_meta("_aaa_hover_wired"):
 				btn.set_meta("_aaa_hover_wired", true)
 				btn.mouse_entered.connect(func():
@@ -361,15 +361,15 @@ func _apply_custom_font_inner(node: Node) -> void:
 
 	if node is Button or node is OptionButton:
 		if not node.has_theme_stylebox_override("focus"):
-			node.add_theme_stylebox_override("focus", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
+			node.add_theme_stylebox_override("focus", _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.25, 1.05, 1.0)))
 
 	if node is PanelContainer and not node.has_theme_stylebox_override("panel"):
-		node.add_theme_stylebox_override("panel", _make_bezier_stylebox(14, 14, 12, 12))
+		node.add_theme_stylebox_override("panel", _make_bezier_stylebox(32, 32, 12, 12))
 	elif node is Button and not node.has_theme_stylebox_override("normal"):
-		var bn := _make_bezier_stylebox(12, 12, 6, 6, Color.WHITE)
-		var bh := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
-		var bp := _make_bezier_stylebox(12, 12, 6, 6, Color(0.82, 0.86, 0.95, 1.0))
-		var bd := _make_bezier_stylebox(12, 12, 6, 6, Color(0.75, 0.75, 0.80, 0.55))
+		var bn := _make_bezier_stylebox(22, 22, 6, 6, Color.WHITE)
+		var bh := _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
+		var bp := _make_bezier_stylebox(22, 22, 6, 6, Color(0.82, 0.86, 0.95, 1.0))
+		var bd := _make_bezier_stylebox(22, 22, 6, 6, Color(0.75, 0.75, 0.80, 0.55))
 		node.add_theme_stylebox_override("normal", bn)
 		node.add_theme_stylebox_override("hover", bh)
 		node.add_theme_stylebox_override("pressed", bp)
@@ -413,7 +413,7 @@ func setup_life_hud() -> void:
 	life_hud_canvas.add_child(margin)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 10, 10))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(34, 34, 12, 12))
 	margin.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -465,7 +465,7 @@ func setup_mana_ui() -> void:
 	mana_canvas.add_child(mana_margin)
 
 	mana_panel_container = PanelContainer.new()
-	mana_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(18, 18, 10, 10))
+	mana_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(34, 34, 10, 10))
 	mana_margin.add_child(mana_panel_container)
 
 	mana_badges_hbox = HBoxContainer.new()
@@ -558,8 +558,8 @@ func setup_stack_ui() -> void:
 	mana_canvas.add_child(stack_margin)
 
 	stack_panel_container = PanelContainer.new()
-	stack_panel_container.custom_minimum_size = Vector2(280, 0)
-	stack_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(16, 16, 10, 10))
+	stack_panel_container.custom_minimum_size = Vector2(320, 0)
+	stack_panel_container.add_theme_stylebox_override("panel", _make_bezier_stylebox(34, 34, 12, 12))
 	stack_margin.add_child(stack_panel_container)
 
 	var outer_vbox := VBoxContainer.new()
@@ -744,7 +744,7 @@ func open_stack_inspector_popup(item: Variant) -> void:
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(360, 0)
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -803,7 +803,7 @@ func setup_phase_hud() -> void:
 	hud_parent.add_child(phase_margin)
 
 	var phase_panel := PanelContainer.new()
-	phase_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(24, 24, 10, 10))
+	phase_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(48, 48, 10, 10))
 	phase_margin.add_child(phase_panel)
 
 	var vbox := VBoxContainer.new()
@@ -1567,7 +1567,8 @@ func start_generic_targeting(prompt: String, callback: Callable, target_req: Str
 func select_target(target_object) -> void:
 	if active_target_callback.is_valid():
 		if not active_target_requirement.is_empty():
-			if not MagicRules.is_legal_target(target_object, active_target_requirement, engine.local_player_id, active_target_source):
+			var safe_src: Node3D = active_target_source if (active_target_source != null and is_instance_valid(active_target_source)) else null
+			if not MagicRules.is_legal_target(target_object, active_target_requirement, engine.local_player_id, safe_src):
 				show_toast("Not a legal target (%s)" % active_target_requirement, Color(0.98, 0.35, 0.30, 1.0))
 				return
 		var cb := active_target_callback
@@ -1807,10 +1808,15 @@ func open_zone_viewer(zone_title: String, zone_cards: Array, zone_owner_id: int 
 				var kw_c_gy: Dictionary = pa.get("kw_costs", {})
 				var gy_mode := ""
 				var gy_cost := ""
-				for m_k in ["scavenge", "embalm", "eternalize", "encore", "disturb", "harmonize", "mayhem"]:
+				for m_k in ["scavenge", "embalm", "eternalize", "encore", "disturb", "harmonize", "mayhem", "beam me up"]:
 					var mc := str(kw_c_gy.get(m_k, ""))
 					if not mc.is_empty():
 						gy_mode = m_k; gy_cost = mc; break
+				if gy_mode.is_empty() and MagicRules.has_multiple_faces(card_node.card_data):
+					var f1_ol := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", 1)).to_lower()
+					if "aftermath" in f1_ol:
+						gy_mode = "aftermath"
+						gy_cost = str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", "", 1))
 				if gy_mode.is_empty():
 					var base_mc := str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", ""))
 					if card_node.has_method("has_keyword") and bool(card_node.has_keyword("jump-start")) and not engine.hand_cards.is_empty():
@@ -1909,7 +1915,7 @@ func open_token_spawner() -> void:
 	token_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2154,8 +2160,201 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 		)
 		vbox.add_child(btn)
 
+	if bool(card_node.get("is_face_down")) and engine.get_card_owner_id(card_node) == engine.local_player_id and engine.turn_manager and engine.turn_manager.holds_priority(engine.local_player_id):
+		var fd_pa: Dictionary = card_node.parsed_abilities if "parsed_abilities" in card_node else {}
+		var fd_kws: Dictionary = fd_pa.get("kw_costs", {})
+		var flip_cost: String = str(fd_kws.get("morph", fd_kws.get("megamorph", fd_kws.get("disguise", ""))))
+		if not flip_cost.is_empty():
+			var flip_btn := Button.new()
+			flip_btn.text = "Turn Face Up (%s)" % flip_cost
+			flip_btn.custom_minimum_size = Vector2(360, 40)
+			var c_flip_ref := card_node
+			flip_btn.pressed.connect(func():
+				popup.queue_free()
+				if is_instance_valid(c_flip_ref) and engine.can_pay_and_drain_cost(flip_cost, engine.local_player_id, {"is_activated": true}):
+					engine.turn_card_face_up(c_flip_ref)
+			)
+			vbox.add_child(flip_btn)
+
+	var ab_pa_menu: Dictionary = card_node.parsed_abilities if "parsed_abilities" in card_node else {}
+	var ab_kw_costs: Dictionary = ab_pa_menu.get("kw_costs", {})
+	if ab_kw_costs.has("aura swap") and MagicRules.is_aura(card_node.card_data) and engine.get_card_owner_id(card_node) == engine.local_player_id and engine.turn_manager and engine.turn_manager.holds_priority(engine.local_player_id):
+		var as_cost: String = str(ab_kw_costs.get("aura swap", ""))
+		var hand_auras: Array[Node3D] = []
+		for ha in engine.hand_cards:
+			if is_instance_valid(ha) and MagicRules.is_aura(ha.card_data):
+				hand_auras.append(ha)
+		if not as_cost.is_empty():
+			var as_btn := Button.new()
+			as_btn.text = "Aura Swap (%s)" % as_cost
+			as_btn.custom_minimum_size = Vector2(360, 40)
+			as_btn.disabled = hand_auras.is_empty()
+			var c_as_ref := card_node
+			as_btn.pressed.connect(func():
+				popup.queue_free()
+				if not is_instance_valid(c_as_ref) or hand_auras.is_empty(): return
+				var host_att: Variant = c_as_ref.get("attached_to") if "attached_to" in c_as_ref else null
+				var do_swap := func(new_aura: Node3D):
+					if not is_instance_valid(c_as_ref) or not is_instance_valid(new_aura): return
+					if not engine.can_pay_and_drain_cost(as_cost, engine.local_player_id, {"is_activated": true}): return
+					engine.hand_cards.erase(new_aura)
+					engine.zone_manager.update_hand_positions(true)
+					engine.zone_manager.move_to_hand(c_as_ref)
+					if host_att is Node3D and is_instance_valid(host_att):
+						engine.zone_manager.attach_card_to_creature(new_aura, host_att as Node3D, false)
+					else:
+						engine.zone_manager.move_to_battlefield_from_zone(new_aura, engine.local_player_id, false)
+					engine.run_state_based_actions()
+				if hand_auras.size() == 1:
+					do_swap.call(hand_auras[0])
+				else:
+					var ao: Array[String] = []
+					for ha2 in hand_auras: ao.append(str(ha2.card_data.get("name", "Aura")))
+					open_choice_popup("AURA SWAP — CHOOSE AURA", ao, func(ai2: int):
+						if ai2 >= 0 and ai2 < hand_auras.size(): do_swap.call(hand_auras[ai2])
+					)
+			)
+			vbox.add_child(as_btn)
+	if ab_kw_costs.has("transfigure") and MagicRules.is_creature(card_node.card_data, 0, card_node) and engine.get_card_owner_id(card_node) == engine.local_player_id:
+		var tf_cost: String = str(ab_kw_costs.get("transfigure", ""))
+		if not tf_cost.is_empty():
+			var tf_btn := Button.new()
+			tf_btn.text = "Transfigure (%s, Sacrifice — Sorcery)" % tf_cost
+			tf_btn.custom_minimum_size = Vector2(360, 40)
+			tf_btn.disabled = not (engine.turn_manager and engine.turn_manager.can_act_sorcery_speed(engine.local_player_id))
+			var c_tf_ref := card_node
+			tf_btn.pressed.connect(func():
+				popup.queue_free()
+				if not is_instance_valid(c_tf_ref) or not engine.can_pay_and_drain_cost(tf_cost, engine.local_player_id, {"is_activated": true}): return
+				var tgt_mv: int = int(round(float(c_tf_ref.card_data.get("cmc", 0.0))))
+				engine.zone_manager.move_to_graveyard(c_tf_ref)
+				var tf_cands: Array[Node3D] = []
+				for lc in engine.library_stack:
+					if is_instance_valid(lc) and MagicRules.is_creature(lc.card_data) and int(round(float(lc.card_data.get("cmc", 0.0)))) == tgt_mv:
+						tf_cands.append(lc)
+				if tf_cands.is_empty():
+					engine.zone_manager.shuffle_library()
+					show_toast("No creature with mana value %d in library" % tgt_mv)
+					return
+				var put_tf := func(chosen_c: Node3D):
+					if is_instance_valid(chosen_c):
+						engine.library_stack.erase(chosen_c)
+						engine.zone_manager.move_to_battlefield_from_zone(chosen_c, engine.local_player_id, false)
+						engine.zone_manager.shuffle_library()
+						engine.run_state_based_actions()
+				if tf_cands.size() == 1:
+					put_tf.call(tf_cands[0])
+				else:
+					var tfo: Array[String] = []
+					for tc in tf_cands: tfo.append(str(tc.card_data.get("name", "Creature")))
+					open_choice_popup("TRANSFIGURE (MV %d)" % tgt_mv, tfo, func(tfi: int):
+						if tfi >= 0 and tfi < tf_cands.size(): put_tf.call(tf_cands[tfi])
+					)
+			)
+			vbox.add_child(tf_btn)
+
+	if ab_kw_costs.has("level up") and engine.get_card_owner_id(card_node) == engine.local_player_id:
+		var lv_cost: String = str(ab_kw_costs.get("level up", ""))
+		if not lv_cost.is_empty():
+			var lv_btn := Button.new()
+			lv_btn.text = "Level Up (%s — Sorcery)" % lv_cost
+			lv_btn.custom_minimum_size = Vector2(360, 40)
+			lv_btn.disabled = not (engine.turn_manager and engine.turn_manager.can_act_sorcery_speed(engine.local_player_id))
+			var c_lv_ref := card_node
+			lv_btn.pressed.connect(func():
+				popup.queue_free()
+				if is_instance_valid(c_lv_ref) and engine.can_pay_and_drain_cost(lv_cost, engine.local_player_id, {"is_activated": true}):
+					if c_lv_ref.has_method("modify_named_counter"): c_lv_ref.modify_named_counter("level", 1)
+					engine.run_state_based_actions()
+			)
+			vbox.add_child(lv_btn)
+	if card_node.has_meta("hideaway_linked") and card_node.has_meta("linked_exiled_cards") and engine.get_card_owner_id(card_node) == engine.local_player_id and engine.turn_manager and engine.turn_manager.holds_priority(engine.local_player_id):
+		var hw_arr: Array = card_node.get_meta("linked_exiled_cards")
+		for hw_v in hw_arr:
+			if hw_v is Node3D and is_instance_valid(hw_v):
+				var hw_c := hw_v as Node3D
+				var hw_btn := Button.new()
+				hw_btn.text = "Play Hideaway: %s (Free)" % str(hw_c.card_data.get("name", "Card"))
+				hw_btn.custom_minimum_size = Vector2(360, 40)
+				var c_hw_host := card_node
+				hw_btn.pressed.connect(func():
+					popup.queue_free()
+					if is_instance_valid(hw_c) and is_instance_valid(c_hw_host):
+						var cur_hw: Array = c_hw_host.get_meta("linked_exiled_cards") if c_hw_host.has_meta("linked_exiled_cards") else []
+						cur_hw.erase(hw_c)
+						c_hw_host.set_meta("linked_exiled_cards", cur_hw)
+						if hw_c.has_meta("exiled_under_card"): hw_c.remove_meta("exiled_under_card")
+						engine.exile_stack.erase(hw_c)
+						engine.zone_manager.update_battlefield_positions(true)
+						engine.cast_revealed_spell_immediately(hw_c, engine.local_player_id, true)
+				)
+				vbox.add_child(hw_btn)
+
+	if card_node.has_method("has_keyword") and bool(card_node.has_keyword("hidden agenda")) and not bool(card_node.get_meta("hidden_agenda_revealed", false)) and engine.get_card_owner_id(card_node) == engine.local_player_id:
+		var ha_btn := Button.new()
+		ha_btn.text = "Hidden Agenda — Name & Reveal"
+		ha_btn.custom_minimum_size = Vector2(360, 40)
+		var c_ha_ref := card_node
+		ha_btn.pressed.connect(func():
+			popup.queue_free()
+			var c_names: Array[String] = []
+			for bc in engine.battlefield_non_lands + engine.hand_cards:
+				if is_instance_valid(bc):
+					var bn := str(bc.card_data.get("name", ""))
+					if not bn.is_empty() and not (bn in c_names): c_names.append(bn)
+			if c_names.is_empty(): c_names = ["Commander"]
+			open_choice_popup("HIDDEN AGENDA — NAME CARD", c_names.slice(0, 12), func(hi: int):
+				if hi >= 0 and hi < c_names.size() and is_instance_valid(c_ha_ref):
+					c_ha_ref.set_meta("hidden_agenda_name", c_names[hi])
+					c_ha_ref.set_meta("hidden_agenda_revealed", true)
+					engine.run_state_based_actions()
+			)
+		)
+		vbox.add_child(ha_btn)
+
+	if ab_kw_costs.has("craft") and MagicRules.is_transform(card_node.card_data) and engine.get_card_owner_id(card_node) == engine.local_player_id:
+		var cr_cost: String = str(ab_kw_costs.get("craft", ""))
+		var cr_mat: String = str(ab_pa_menu.get("craft_material", "artifact"))
+		var cr_cands: Array[Node3D] = []
+		for mat_p in engine.battlefield_non_lands + engine.battlefield_lands + engine.graveyard_stack:
+			if not is_instance_valid(mat_p) or mat_p == card_node: continue
+			if mat_p.is_on_battlefield and engine.get_card_owner_id(mat_p) != engine.local_player_id: continue
+			var mat_tl: String = MagicRules.get_card_type_line(mat_p.card_data).to_lower()
+			var mat_ok: bool = ("permanent" in cr_mat) or ("artifact" in cr_mat and "artifact" in mat_tl) or ("creature" in cr_mat and "creature" in mat_tl) or ("land" in cr_mat and "land" in mat_tl) or ("enchantment" in cr_mat and "enchantment" in mat_tl)
+			if mat_ok: cr_cands.append(mat_p)
+		if not cr_cost.is_empty():
+			var cr_btn := Button.new()
+			cr_btn.text = "Craft with %s (%s — Sorcery)" % [cr_mat.capitalize(), cr_cost]
+			cr_btn.custom_minimum_size = Vector2(360, 40)
+			cr_btn.disabled = cr_cands.is_empty() or not (engine.turn_manager and engine.turn_manager.can_act_sorcery_speed(engine.local_player_id))
+			var c_cr_ref := card_node
+			cr_btn.pressed.connect(func():
+				popup.queue_free()
+				if not is_instance_valid(c_cr_ref) or cr_cands.is_empty(): return
+				var do_craft := func(mat_chosen: Node3D):
+					if not is_instance_valid(c_cr_ref) or not is_instance_valid(mat_chosen): return
+					if not engine.can_pay_and_drain_cost(cr_cost, engine.local_player_id, {"is_activated": true}): return
+					engine.zone_manager.move_to_exile(mat_chosen)
+					engine.zone_manager.move_to_exile(c_cr_ref)
+					c_cr_ref.set_meta("return_transformed", true)
+					engine.zone_manager.move_to_battlefield_from_zone(c_cr_ref, engine.local_player_id, false)
+					if c_cr_ref.has_method("transform_card"): c_cr_ref.transform_card(1, false)
+					engine.run_state_based_actions()
+				if cr_cands.size() == 1:
+					do_craft.call(cr_cands[0])
+				else:
+					var cro: Array[String] = []
+					for crp in cr_cands: cro.append("Exile %s" % str(crp.card_data.get("name", "Material")))
+					open_choice_popup("CRAFT — EXILE %s" % cr_mat.to_upper(), cro, func(cri: int):
+						if cri >= 0 and cri < cr_cands.size(): do_craft.call(cr_cands[cri])
+					)
+			)
+			vbox.add_child(cr_btn)
+
 	for ab in abilities:
 		var cost_raw: String = ab.get("cost_raw", "")
+		if bool(ab.get("is_power_up", false)) and card_node.has_meta("entered_turn") and engine.turn_manager and int(card_node.get_meta("entered_turn")) == int(engine.turn_manager.turn_number):
+			cost_raw = ContinuousEffectsEngine.apply_offering_cost_reduction(cost_raw, str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", "")))
 		var effect_raw: String = ab.get("effect_raw", "")
 		var target_req: String = str(ab.get("target_requirement", ""))
 		var btn := Button.new()
@@ -2262,6 +2461,12 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 					if engine and engine.turn_manager:
 						var ak := MagicRules.sanitize_meta_key("act_cnt_%d_%s" % [int(engine.turn_manager.turn_number), cost_raw])
 						card_node.set_meta(ak, int(card_node.get_meta(ak) if card_node.has_meta(ak) else 0) + 1)
+						if bool(ab.get("is_boast", false)):
+							card_node.set_meta("boast_used_turn_" + str(int(engine.turn_manager.turn_number)), true)
+						if bool(ab.get("is_exhaust", false)):
+							card_node.set_meta("exhaust_used_" + MagicRules.sanitize_meta_key(str(ab.get("effect_raw", ""))), true)
+						if bool(ab.get("is_power_up", false)):
+							card_node.set_meta("power_up_used", true)
 					engine._finalize_push_ability_to_stack(card_node, ab, "Activated", chosen_tgt)
 
 			var execute_activation_after_discard = func(chosen_tgt: Variant):
@@ -2491,7 +2696,7 @@ func open_counter_manager(card_node: Node3D) -> void:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2594,7 +2799,7 @@ func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Call
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2651,7 +2856,7 @@ func open_face_choice_popup(_card_node: Node3D, title_text: String, options: Arr
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2766,7 +2971,7 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2783,14 +2988,27 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 
 	var card_id := card_node.get_instance_id() if is_instance_valid(card_node) else 0
 
+	var card_owner_id: int = engine.get_card_owner_id(card_node) if is_instance_valid(card_node) and engine.has_method("get_card_owner_id") else engine.local_player_id
 	for ab in abilities:
-		var colors: Array = ab.get("colors", [])
+		var colors: Array = (ab.get("colors", []) as Array).duplicate()
+		if bool(ab.get("commander_identity", false)) and engine.has_method("get_commander_color_identity"):
+			var cmd_ci: Array = engine.get_commander_color_identity(card_owner_id)
+			var filtered_ci: Array = []
+			for col_v in colors:
+				if str(col_v) in cmd_ci: filtered_ci.append(col_v)
+			colors = filtered_ci if not filtered_ci.is_empty() else ["C"]
 		var fixed_combo: Array = ab.get("fixed_combo", [])
 		var mana_cost: String = str(ab.get("mana_cost", ""))
 		var life_cost: int = int(ab.get("life_cost", 0))
 		var sac_cost: bool = bool(ab.get("sac_cost", false))
 		var rest_text: String = str(ab.get("restriction_text", ""))
 		var amt: int = int(ab.get("amount", 1))
+		var can_afford_mana: bool = true
+		if not mana_cost.is_empty() and engine.has_method("_solve_mana_payment"):
+			var pay_chk_ctx: Dictionary = {"is_activated": true}
+			if bool(ab.get("tap_cost", true)) and is_instance_valid(card_node):
+				pay_chk_ctx["exclude_source"] = card_node
+			can_afford_mana = bool(engine._solve_mana_payment(mana_cost, card_owner_id, pay_chk_ctx).get("can_pay", false))
 
 		var cost_tags: Array[String] = []
 		if not mana_cost.is_empty(): cost_tags.append(mana_cost)
@@ -2844,13 +3062,23 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 			)
 			vbox.add_child(btn)
 		else:
-			if not note_str.is_empty():
-				var note_lbl := Label.new()
-				note_lbl.text = note_str.strip_edges()
-				note_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-				note_lbl.add_theme_font_size_override("font_size", 12)
-				note_lbl.add_theme_color_override("font_color", Color(0.95, 0.78, 0.45, 1.0))
-				vbox.add_child(note_lbl)
+			var sep := HSeparator.new()
+			vbox.add_child(sep)
+			var hdr_parts: Array[String] = []
+			if not mana_cost.is_empty(): hdr_parts.append("Pay " + mana_cost)
+			if bool(ab.get("tap_cost", true)): hdr_parts.append("{T}")
+			if life_cost > 0: hdr_parts.append("Pay %d life" % life_cost)
+			if sac_cost: hdr_parts.append("Sacrifice")
+			var hdr_str := (", ".join(hdr_parts) + " — ") if not hdr_parts.is_empty() else ""
+			hdr_str += "Choose %d mana:" % amt if amt > 1 else "Choose a color to add:"
+			if not rest_text.is_empty(): hdr_str += " (" + rest_text + ")"
+			if not can_afford_mana: hdr_str += "  [Need %s]" % mana_cost
+			var note_lbl := Label.new()
+			note_lbl.text = hdr_str
+			note_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			note_lbl.add_theme_font_size_override("font_size", 13)
+			note_lbl.add_theme_color_override("font_color", Color(0.95, 0.45, 0.35, 1.0) if not can_afford_mana else Color(0.92, 0.88, 0.72, 1.0))
+			vbox.add_child(note_lbl)
 			var row := HBoxContainer.new()
 			row.alignment = BoxContainer.ALIGNMENT_CENTER
 			row.add_theme_constant_override("separation", 10)
@@ -2858,7 +3086,21 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 			for col in colors:
 				var c_str := str(col)
 				var btn := Button.new()
-				btn.custom_minimum_size = Vector2(52, 52)
+				btn.custom_minimum_size = Vector2(56, 48)
+				btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				btn.disabled = not can_afford_mana
+				var pill := StyleBoxFlat.new()
+				pill.bg_color = Color(0.11, 0.14, 0.22, 0.92) if can_afford_mana else Color(0.08, 0.09, 0.13, 0.55)
+				pill.border_color = Color(0.38, 0.48, 0.68, 0.85) if can_afford_mana else Color(0.25, 0.25, 0.30, 0.45)
+				pill.set_border_width_all(1)
+				pill.set_corner_radius_all(8)
+				pill.content_margin_left = 8; pill.content_margin_right = 8
+				pill.content_margin_top = 6; pill.content_margin_bottom = 6
+				btn.add_theme_stylebox_override("normal", pill)
+				var pill_h := pill.duplicate() as StyleBoxFlat
+				pill_h.bg_color = Color(0.18, 0.24, 0.36, 0.98)
+				pill_h.border_color = Color(0.95, 0.80, 0.40, 0.95)
+				btn.add_theme_stylebox_override("hover", pill_h)
 				if engine.MANA_ICONS.has(c_str):
 					var tex: Texture2D = load(engine.MANA_ICONS[c_str])
 					if tex: btn.icon = tex; btn.expand_icon = true
@@ -2915,7 +3157,7 @@ func open_etb_creature_type_popup(card_node: Node3D, candidate_types: Array[Stri
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(420, 360)
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2970,7 +3212,7 @@ func toggle_controller_help() -> void:
 
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(520, 0)
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3030,7 +3272,7 @@ func open_x_stepper_popup(card_name: String, mana_cost: String, max_x: int, on_c
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3131,7 +3373,7 @@ func open_modal_choice_popup(card_name: String, choose_count: int, allow_repeat:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3429,7 +3671,7 @@ func open_scry_surveil_popup(is_surveil: bool, top_cards: Array) -> void:
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -3623,7 +3865,7 @@ func toggle_settings_menu() -> void:
 	settings_canvas.add_child(bg)
 
 	var empty_st := StyleBoxEmpty.new()
-	var focus_pill := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+	var focus_pill := _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
 
 	var gold_col := Color(0.96, 0.88, 0.62, 1.0)
 	var bronze_col := Color(0.84, 0.38, 0.12, 1.0)
@@ -4120,7 +4362,7 @@ func show_turn_banner(pid: int, turn_num: int) -> void:
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var is_local: bool = (pid == engine.local_player_id)
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(30, 30, 10, 10))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(52, 52, 12, 12))
 	center.add_child(panel)
 
 	var lbl := Label.new()
@@ -4252,7 +4494,7 @@ void fragment() {
 	var is_compact := vp_sz.x < 820.0 or vp_sz.y < 520.0
 
 	var mp_empty_style := StyleBoxEmpty.new()
-	var mp_focus_pill := _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
+	var mp_focus_pill := _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.25, 1.05, 1.0))
 	var mp_glass_style := _make_bezier_stylebox(14, 14, 6, 6)
 	var mp_glass_hover := _make_bezier_stylebox(14, 14, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
 
@@ -4897,7 +5139,7 @@ func open_scrollable_picker(title_text: String, items: Array, selected_idx: int,
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size = Vector2(minf(520.0, vp_sz.x - 24.0), minf(460.0, vp_sz.y - 32.0))
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -5180,9 +5422,9 @@ func show_player_station_preview(pid: int) -> void:
 		player_preview_panel.anchor_top = 0.5; player_preview_panel.anchor_bottom = 0.5
 		player_preview_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 		player_preview_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
-		player_preview_panel.offset_left = -330; player_preview_panel.offset_right = -18
+		player_preview_panel.offset_left = -395; player_preview_panel.offset_right = -12
 		player_preview_panel.offset_top = -170; player_preview_panel.offset_bottom = 170
-		player_preview_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+		player_preview_panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(44, 44, 16, 16))
 		card_preview_canvas.add_child(player_preview_panel)
 
 		player_preview_label = RichTextLabel.new()
@@ -5265,7 +5507,7 @@ func show_dice_roll_banner(msg: String, btn_text: String = "", on_btn: Callable 
 		var half_w := clampf(engine.get_viewport().get_visible_rect().size.x * 0.44, 150.0, 310.0)
 		panel.offset_left = -half_w; panel.offset_right = half_w
 		panel.offset_top = 52; panel.offset_bottom = 112
-		panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+		panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 		_dice_banner_canvas.add_child(panel)
 
 		var vbox := VBoxContainer.new()
@@ -5283,8 +5525,8 @@ func show_dice_roll_banner(msg: String, btn_text: String = "", on_btn: Callable 
 		var act_btn := Button.new()
 		act_btn.name = "BannerBtn"
 		act_btn.custom_minimum_size = Vector2(240, 40)
-		act_btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(12, 12, 6, 6))
-		act_btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(12, 12, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
+		act_btn.add_theme_stylebox_override("normal", _make_bezier_stylebox(22, 22, 6, 6))
+		act_btn.add_theme_stylebox_override("hover", _make_bezier_stylebox(22, 22, 6, 6, Color(1.35, 1.40, 1.55, 1.0)))
 		act_btn.visible = false
 		vbox.add_child(act_btn)
 		apply_custom_font(_dice_banner_canvas)
@@ -5332,7 +5574,7 @@ func open_first_player_choice_popup(active_pids: Array[int], on_roll_d20: Callab
 	popup.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -5346,7 +5588,7 @@ func open_first_player_choice_popup(active_pids: Array[int], on_roll_d20: Callab
 	title.add_theme_color_override("font_color", Color(0.96, 0.80, 0.36, 1.0))
 	vbox.add_child(title)
 
-	var roll_btn_style := _make_bezier_stylebox(12, 12, 6, 6, Color(1.15, 1.25, 1.55, 1.0))
+	var roll_btn_style := _make_bezier_stylebox(22, 22, 6, 6, Color(1.15, 1.25, 1.55, 1.0))
 
 	var roll_btn := Button.new()
 	roll_btn.text = "Roll 20-Sided Dice (d20)"
@@ -5509,7 +5751,7 @@ func open_commander_damage_matrix() -> void:
 	canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -5590,7 +5832,7 @@ func open_card_zoom_popup(card_node: Node3D) -> void:
 	canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 14, 14))
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
 	var hbox := HBoxContainer.new()

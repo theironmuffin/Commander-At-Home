@@ -223,7 +223,7 @@ func should_ai_act_on_priority(pid: int) -> bool:
 		or tm.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS
 	)
 
-func schedule_ai_action(pid: int) -> void:
+func schedule_ai_action(pid: int, delay_override: float = -1.0) -> void:
 	if not engine or not engine.game_started or engine.mulligan_phase_active:
 		return
 	if not engine.is_network_multiplayer() and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
@@ -235,7 +235,12 @@ func schedule_ai_action(pid: int) -> void:
 	if tree == null:
 		_is_thinking = false
 		return
-	tree.create_timer(0.65).timeout.connect(func():
+	var wait_sec: float = delay_override if delay_override > 0.0 else 1.15
+	if delay_override <= 0.0 and engine and engine.turn_manager:
+		var tm_cur: TurnManager = engine.turn_manager
+		if not engine.active_stack.is_empty() or tm_cur.current_turn_phase in [TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS, TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS, TurnManager.TurnPhase.COMBAT_DAMAGE]:
+			wait_sec = 1.35
+	tree.create_timer(wait_sec).timeout.connect(func():
 		_is_thinking = false
 		if not is_instance_valid(engine) or not engine.game_started or engine.mulligan_phase_active: return
 		var tm: TurnManager = engine.turn_manager
@@ -919,6 +924,13 @@ func assign_ai_blockers() -> void:
 			if not is_instance_valid(card) or not card.is_on_battlefield: continue
 			if engine.get_card_owner_id(card) != pid: continue
 			if not MagicRules.is_creature(card.card_data, 0, card) or card.is_tapped or bool(card.get("is_blocking")): continue
+			var mb_v: Variant = card.get_meta("must_block_attacker") if card.has_meta("must_block_attacker") else null
+			if mb_v is Node3D and is_instance_valid(mb_v) and (mb_v as Node3D) in incoming and CombatManager.can_creature_block(mb_v as Node3D, card):
+				card.set("is_blocking", true)
+				card.set("blocking_target_creature", mb_v)
+				if card.has_method("set_combat_status"): card.set_combat_status("BLK (Provoked)")
+				any_assigned = true
+				continue
 			defenders.append(card)
 
 		var my_life: int = int(engine.player_life.get(pid, 40))

@@ -106,6 +106,8 @@ var _touch_down_time_ms: int = 0
 var _mouse_drag_active: bool = false
 var _mouse_down_pos: Vector2 = Vector2.ZERO
 var _hand_reordered: bool = false
+var _drag_start_world_pos: Vector3 = Vector3.ZERO
+var _drag_start_screen_pos: Vector2 = Vector2.ZERO
 
 func _ready() -> void:
 	mouse_entered.connect(_on_mouse_entered)
@@ -294,7 +296,22 @@ func grant_layer_keyword(kw: String) -> void:
 	if not lower_kw in layer_granted_keywords:
 		layer_granted_keywords.append(lower_kw)
 
+var is_face_down: bool = false
+
+func set_face_down(face_down: bool) -> void:
+	is_face_down = face_down
+	if shader_mat:
+		if is_face_down:
+			shader_mat.set_shader_parameter("front_tex", LOCAL_CARD_BACK)
+		else:
+			var tex := get_active_texture()
+			if tex:
+				shader_mat.set_shader_parameter("front_tex", tex)
+	refresh_visual_status()
+
 func has_keyword(kw: String) -> bool:
+	if is_face_down:
+		return kw.to_lower() == "ward" and has_meta("cast_disguise") and bool(get_meta("cast_disguise"))
 	var lower_kw := kw.to_lower()
 	if lower_kw == "indestructible" and has_meta("lost_indestructible_until_eot") and bool(get_meta("lost_indestructible_until_eot")):
 		return false
@@ -313,12 +330,20 @@ func get_active_texture() -> Texture2D:
 		return stored_back_texture
 	return stored_front_texture
 
-func transform_card(target_face: int = -1) -> void:
+func transform_card(target_face: int = -1, fire_trigger: bool = true) -> void:
 	if not MagicRules.has_multiple_faces(card_data): return
+	var prev_face := active_face_index
 	active_face_index = (1 - active_face_index) if target_face < 0 else clampi(target_face, 0, 1)
+	if active_face_index == prev_face: return
 	parsed_abilities = OracleParser.parse_oracle_text(get_active_oracle_text())
 	_apply_face_texture()
 	refresh_visual_status()
+	if fire_trigger and is_on_battlefield:
+		var eb := get_node_or_null("/root/EventBus")
+		if eb and eb.has_method("play_sfx"): eb.play_sfx("flip")
+		var main_n := get_tree().current_scene if get_tree() else null
+		if main_n and main_n.has_method("check_and_queue_triggers"):
+			main_n.check_and_queue_triggers("TRANSFORM", self)
 
 func _apply_face_texture() -> void:
 	if in_library: return
@@ -329,8 +354,8 @@ func _apply_face_texture() -> void:
 		_fetch_face_texture(1)
 
 func reset_dynamic_stats() -> void:
-	var base_pow: int = layer_base_power_override if layer_base_power_override != -999 else MagicRules.get_base_power(card_data, active_face_index)
-	var base_tou: int = layer_base_toughness_override if layer_base_toughness_override != -999 else MagicRules.get_base_toughness(card_data, active_face_index)
+	var base_pow: int = 2 if is_face_down else (layer_base_power_override if layer_base_power_override != -999 else MagicRules.get_base_power(card_data, active_face_index))
+	var base_tou: int = 2 if is_face_down else (layer_base_toughness_override if layer_base_toughness_override != -999 else MagicRules.get_base_toughness(card_data, active_face_index))
 	var final_pow: int = base_pow + plus_counters + layer_power_modifier + temp_power_modifier
 	var final_tou: int = base_tou + plus_counters + layer_toughness_modifier + temp_toughness_modifier
 	if layer_pt_switched or (has_meta("pt_switched") and bool(get_meta("pt_switched"))):
@@ -380,29 +405,54 @@ func _input(event: InputEvent) -> void:
 			var m_ev := event as InputEventMouseMotion
 			var dy: float = _mouse_down_pos.y - m_ev.position.y
 			var dx: float = m_ev.position.x - _mouse_down_pos.x
+			var main_n := get_tree().current_scene if get_tree() else null
+			var in_hand_d: bool = main_n != null and "hand_cards" in main_n and (self in main_n.hand_cards)
+			if in_hand_d and (absf(dx) > 6.0 or _hand_reordered) and absf(dx) > absf(dy) * 0.85:
+				_hand_reordered = true
+				set_meta("_dragging_in_hand", true)
+				if active_tween and active_tween.is_valid():
+					active_tween.kill()
+				var cam := get_viewport().get_camera_3d()
+				if cam:
+					var drag_plane := Plane(-cam.global_basis.z, _drag_start_world_pos)
+					var hit0: Variant = drag_plane.intersects_ray(cam.project_ray_origin(_drag_start_screen_pos), cam.project_ray_normal(_drag_start_screen_pos))
+					var hit1: Variant = drag_plane.intersects_ray(cam.project_ray_origin(m_ev.position), cam.project_ray_normal(m_ev.position))
+					if hit0 is Vector3 and hit1 is Vector3:
+						var world_dx: float = (hit1 as Vector3).x - (hit0 as Vector3).x
+						global_position.x = _drag_start_world_pos.x + world_dx
+						position.y = 0.06
+						position.z = 0.08
+				var hc_arr: Array = main_n.hand_cards
+				var my_i := hc_arr.find(self)
+				if my_i > 0 and is_instance_valid(hc_arr[my_i - 1]) and position.x < (hc_arr[my_i - 1] as Node3D).position.x:
+					card_reordered.emit(self, -1)
+				elif my_i >= 0 and my_i < hc_arr.size() - 1 and is_instance_valid(hc_arr[my_i + 1]) and position.x > (hc_arr[my_i + 1] as Node3D).position.x:
+					card_reordered.emit(self, 1)
+				get_viewport().set_input_as_handled()
+				return
 			if front_face and dy > 0.0:
 				front_face.position.y = front_face_rest_pos.y + clampf(dy * 0.0025, 0.0, 0.4)
 			if dy >= 75.0 and dy > absf(dx) * 0.9:
 				_mouse_drag_active = false
+				if has_meta("_dragging_in_hand"): remove_meta("_dragging_in_hand")
 				if front_face: front_face.position.y = front_face_rest_pos.y
 				card_played.emit(self)
-				get_viewport().set_input_as_handled()
-			elif absf(dx) >= 42.0 and absf(dx) > absf(dy) * 1.1:
-				_hand_reordered = true
-				_mouse_down_pos.x = m_ev.position.x
-				card_reordered.emit(self, -1 if dx < 0.0 else 1)
 				get_viewport().set_input_as_handled()
 		elif event is InputEventMouseButton:
 			var mb := event as InputEventMouseButton
 			if not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 				var dy_rel: float = _mouse_down_pos.y - mb.position.y
 				var dist_rel: float = _mouse_down_pos.distance_to(mb.position)
+				var was_reordered := _hand_reordered
 				_mouse_drag_active = false
+				if has_meta("_dragging_in_hand"): remove_meta("_dragging_in_hand")
 				if front_face: front_face.position.y = front_face_rest_pos.y
-				if not _hand_reordered and dy_rel >= 55.0:
+				var main_node := get_tree().current_scene if get_tree() else null
+				if was_reordered and main_node and main_node.get("zone_manager"):
+					main_node.zone_manager.update_hand_positions(true)
+				elif not was_reordered and dy_rel >= 55.0:
 					card_played.emit(self)
-				elif not _hand_reordered and dist_rel < 16.0:
-					var main_node := get_tree().current_scene if get_tree() else null
+				elif not was_reordered and dist_rel < 16.0:
 					var in_hand: bool = main_node != null and "hand_cards" in main_node and (self in main_node.hand_cards)
 					if not in_hand:
 						card_clicked_on_battlefield.emit(self, MOUSE_BUTTON_LEFT)
@@ -501,7 +551,7 @@ func _input_event(_camera: Camera3D, event: InputEvent, _position: Vector3, _nor
 			if not in_hand:
 				card_clicked_on_battlefield.emit(self, MOUSE_BUTTON_RIGHT)
 		elif event.button_index == MOUSE_BUTTON_LEFT:
-			_mouse_drag_active = true
+			_mouse_drag_active = true; _drag_start_screen_pos = get_viewport().get_mouse_position(); _drag_start_world_pos = global_position
 			_hand_reordered = false
 			_mouse_down_pos = get_viewport().get_mouse_position()
 
@@ -901,8 +951,8 @@ func _setup_damage_flash() -> void:
 
 var attack_lunge_tween: Tween = null
 
-func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28) -> void:
-	if not front_face or not is_instance_valid(front_face): return
+func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28) -> float:
+	if not front_face or not is_instance_valid(front_face): return 0.0
 	if attack_lunge_tween and attack_lunge_tween.is_running():
 		attack_lunge_tween.kill()
 	var dir_w := target_world_pos - global_position
@@ -920,11 +970,11 @@ func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28)
 	var weight_ratio := (p_cap - 1.0) / 11.0
 	var windup_dist := lerpf(0.30, 0.58, weight_ratio)
 	var windup_lift := lerpf(0.30, 0.56, weight_ratio)
-	var windup_dur := lerpf(0.18, 0.36, weight_ratio)
-	var pause_sec := lerpf(0.12, 0.52, weight_ratio)
+	var windup_dur := lerpf(0.28, 0.48, weight_ratio)
+	var pause_sec := lerpf(0.20, 0.62, weight_ratio)
 	var strike_dist := maxf(0.35, horiz_dist - stop_short_dist)
-	var strike_dur := clampf(lerpf(0.15, 0.26, weight_ratio) + strike_dist * 0.016, 0.16, 0.30)
-	var return_dur := lerpf(0.28, 0.44, weight_ratio)
+	var strike_dur := clampf(lerpf(0.20, 0.34, weight_ratio) + strike_dist * 0.018, 0.22, 0.38)
+	var return_dur := lerpf(0.38, 0.58, weight_ratio)
 	var tilt_axis := Vector3.UP.cross(local_dir).normalized()
 	if tilt_axis.length_squared() < 0.001:
 		tilt_axis = Vector3.RIGHT
@@ -940,6 +990,7 @@ func play_attack_lunge(target_world_pos: Vector3, stop_short_dist: float = 0.28)
 	attack_lunge_tween.parallel().tween_property(front_face, "rotation", strike_rot, strike_dur).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
 	attack_lunge_tween.tween_property(front_face, "position", front_face_rest_pos, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	attack_lunge_tween.parallel().tween_property(front_face, "rotation", Vector3.ZERO, return_dur).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	return windup_dur + pause_sec + strike_dur + return_dur
 
 var _exiled_sheen_mesh: MeshInstance3D = null
 
@@ -979,7 +1030,7 @@ func play_damage_flash() -> void:
 		damage_flash_mesh.visible = true
 		damage_flash_mat.albedo_color = Color(1.0, 0.12, 0.12, 0.68)
 		damage_flash_tween = create_tween()
-		damage_flash_tween.tween_property(damage_flash_mat, "albedo_color:a", 0.0, 0.30).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		damage_flash_tween.tween_property(damage_flash_mat, "albedo_color:a", 0.0, 0.50).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		damage_flash_tween.tween_callback(func():
 			if damage_flash_mesh and is_instance_valid(damage_flash_mesh):
 				damage_flash_mesh.visible = false

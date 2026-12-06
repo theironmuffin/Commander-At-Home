@@ -205,6 +205,13 @@ static func get_effective_color_words(card_data: Dictionary, face_index: int = 0
 	return out
 
 static func is_creature(card_data: Dictionary, face_index: int = 0, card_node: Node = null) -> bool:
+	if card_node != null and is_instance_valid(card_node) and bool(card_node.get("is_face_down")):
+		return true
+	if card_node != null and is_instance_valid(card_node) and bool(card_node.get("is_on_battlefield")) and card_node.has_method("has_keyword") and bool(card_node.has_keyword("living metal")):
+		var eng_lm: Node = card_node.get_tree().current_scene if card_node.is_inside_tree() and card_node.get_tree() else null
+		if eng_lm and "turn_manager" in eng_lm and eng_lm.turn_manager and eng_lm.has_method("get_card_controller_id"):
+			if int(eng_lm.turn_manager.active_player_id) == int(eng_lm.get_card_controller_id(card_node)):
+				return true
 	if card_node != null and is_instance_valid(card_node) and "type_removals" in card_node:
 		for rem_t in card_node.type_removals:
 			if str(rem_t).to_lower() == "creature":
@@ -585,6 +592,19 @@ static func matches_event_type_filter(event_raw: String, source_card: Node3D) ->
 	return true
 
 static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary, controller_id: int, engine: Node) -> Dictionary:
+	if bool(ab.get("is_power_up", false)):
+		if is_instance_valid(card_node) and card_node.has_meta("power_up_used"):
+			return {"allowed": false, "reason": "Power-up: Already activated"}
+	if bool(ab.get("is_exhaust", false)):
+		var exh_k := "exhaust_used_" + sanitize_meta_key(str(ab.get("effect_raw", "")))
+		if is_instance_valid(card_node) and card_node.has_meta(exh_k):
+			return {"allowed": false, "reason": "Exhaust: Already activated"}
+	if bool(ab.get("is_boast", false)):
+		if not is_instance_valid(card_node) or not (card_node.has_meta("attacked_this_turn") and bool(card_node.get_meta("attacked_this_turn"))):
+			return {"allowed": false, "reason": "Boast: Must have attacked this turn"}
+		var t_num_b: int = int(engine.turn_manager.turn_number) if (engine and "turn_manager" in engine and engine.turn_manager) else 0
+		if card_node.has_meta("boast_used_turn_" + str(t_num_b)):
+			return {"allowed": false, "reason": "Boast: Once per turn"}
 	if not is_instance_valid(card_node) or engine == null or engine.turn_manager == null:
 		return {"allowed": false, "reason": "Unavailable"}
 	var eff_l := str(ab.get("effect_raw", "")).to_lower()

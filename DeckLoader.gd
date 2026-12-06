@@ -44,6 +44,19 @@ static func validate_commander_deck(deck_dict: Dictionary) -> Dictionary:
 		if not name_counts.has(cn):
 			total_count += 1
 
+	if cmd_names.size() > 2:
+		warnings.append("Too many commanders (%d; max 2 with Partner)" % cmd_names.size())
+	elif cmd_names.size() == 2:
+		var p_ok_cnt := 0
+		for entry in cards:
+			if not (entry is Dictionary): continue
+			var enm_l := str(entry.get("name", "")).strip_edges().to_lower()
+			if enm_l in cmd_names:
+				var e_ol := str(entry.get("oracle_text", "")).to_lower()
+				if "partner" in e_ol or "friends forever" in e_ol or "choose a background" in e_ol or "doctor's companion" in e_ol or "background" in str(entry.get("type_line", "")).to_lower():
+					p_ok_cnt += 1
+		if p_ok_cnt < 2 and cards.any(func(x): return x is Dictionary and x.has("oracle_text")):
+			warnings.append("Two commanders require Partner / Friends Forever / Background / Doctor's Companion")
 	if total_count != 100:
 		warnings.append("Card count is %d (Commander requires 100)" % total_count)
 
@@ -235,10 +248,10 @@ void fragment() {
 	var splash_mp_btn: Button = make_title_btn.call("MULTIPLAYER")
 	splash_vbox.add_child(splash_mp_btn)
 
-	var has_save: bool = "SAVE_GAME_PATH" in engine and FileAccess.file_exists(engine.SAVE_GAME_PATH)
 	var splash_resume_btn: Button = make_title_btn.call("RESUME SAVED GAME")
 	splash_resume_btn.pressed.connect(func():
-		if not has_save:
+		var save_ok: bool = "SAVE_GAME_PATH" in engine and FileAccess.file_exists(engine.SAVE_GAME_PATH)
+		if not save_ok:
 			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
 				engine.hud_manager.show_toast("No saved game found yet.", Color(0.95, 0.78, 0.35, 1.0))
 			return
@@ -253,8 +266,9 @@ void fragment() {
 				engine.refresh_playable_card_glows()
 			if engine.has_method("resume_gameplay_after_decision"):
 				engine.resume_gameplay_after_decision()
-		elif engine.hud_manager and engine.hud_manager.has_method("show_toast"):
-			engine.hud_manager.show_toast("Could not load saved game.", Color(1.0, 0.4, 0.35, 1.0))
+		else:
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Saved game's deck(s) are missing — removed corrupted save.", Color(1.0, 0.45, 0.35, 1.0))
 	)
 	splash_vbox.add_child(splash_resume_btn)
 
@@ -481,9 +495,15 @@ void fragment() {
 
 	var delete_btn := Button.new()
 	delete_btn.text = "DELETE"
-	delete_btn.custom_minimum_size = Vector2(116, 44)
+	delete_btn.custom_minimum_size = Vector2(106, 44)
 	_style_aaa_btn.call(delete_btn, aaa_del_col, aaa_gold_col, 17)
 	manage_hbox.add_child(delete_btn)
+
+	var clear_all_btn := Button.new()
+	clear_all_btn.text = "CLEAR ALL"
+	clear_all_btn.custom_minimum_size = Vector2(126, 44)
+	_style_aaa_btn.call(clear_all_btn, aaa_del_col, aaa_gold_col, 16)
+	manage_hbox.add_child(clear_all_btn)
 
 	var deck_info_lbl := Label.new()
 	deck_info_lbl.text = ""
@@ -641,20 +661,29 @@ void fragment() {
 		var all_opts: Array = [manage_opt]
 		for pid in player_dropdowns.keys():
 			all_opts.append(player_dropdowns[pid])
+		var sorted_keys: Array = cache.keys()
+		sorted_keys.sort_custom(func(a, b) -> bool:
+			var name_a: String = str(cache[a].get("deckName", str(a))).to_lower()
+			var name_b: String = str(cache[b].get("deckName", str(b))).to_lower()
+			if name_a == name_b:
+				return str(a) < str(b)
+			return name_a < name_b
+		)
 		var shuffled_indices: Array[int] = []
 		if not cache.is_empty():
 			for k_i in range(cache.size()): shuffled_indices.append(k_i)
 			shuffled_indices.shuffle()
 		var player_slot := 0
 		for opt in all_opts:
-			var current_sel = opt.get_selected_metadata() if opt.get_item_count() > 0 and opt.selected >= 0 else null
+			var current_sel = opt.get_item_metadata(opt.selected) if opt.get_item_count() > 0 and opt.selected >= 0 else null
 			opt.clear()
 			if cache.is_empty():
 				opt.add_item("No cached decks found. Import in Tab 1.")
-				opt.set_item_disabled(0, true)
+				opt.disabled = true
 			else:
-				for key in cache.keys():
-					var deck_name: String = cache[key].get("deckName", str(key))
+				opt.disabled = false
+				for key in sorted_keys:
+					var deck_name: String = str(cache[key].get("deckName", str(key)))
 					opt.add_item(deck_name)
 					opt.set_item_metadata(opt.get_item_count() - 1, key)
 				var restored := false
@@ -669,6 +698,7 @@ void fragment() {
 					opt.select(rand_idx)
 					player_slot += 1
 		delete_btn.disabled = cache.is_empty()
+		clear_all_btn.disabled = cache.is_empty()
 		update_deck_summary.call()
 
 	manage_opt.item_selected.connect(func(_idx: int): update_deck_summary.call())
@@ -681,6 +711,58 @@ void fragment() {
 			cache.erase(key_to_remove)
 			_save_deck_cache(cache)
 			populate_all_dropdowns.call()
+	)
+	clear_all_btn.pressed.connect(func():
+		var cache := _load_deck_cache()
+		if cache.is_empty(): return
+		var cnt := cache.size()
+		var confirm_layer := CanvasLayer.new()
+		confirm_layer.layer = 110
+		canvas.add_child(confirm_layer)
+		var scrim := ColorRect.new()
+		scrim.color = Color(0.03, 0.05, 0.10, 0.78)
+		scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+		scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+		confirm_layer.add_child(scrim)
+		var ctr := CenterContainer.new()
+		ctr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		confirm_layer.add_child(ctr)
+		var pan := PanelContainer.new()
+		pan.add_theme_stylebox_override("panel", HUDManager._make_bezier_stylebox(44, 44, 22, 22))
+		ctr.add_child(pan)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 16)
+		pan.add_child(vb)
+		var msg := Label.new()
+		msg.text = "Clear all %d saved decks from Deck Management?" % cnt
+		msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		msg.add_theme_font_size_override("font_size", 18)
+		msg.add_theme_color_override("font_color", Color(0.96, 0.88, 0.62, 1.0))
+		vb.add_child(msg)
+		var hb := HBoxContainer.new()
+		hb.alignment = BoxContainer.ALIGNMENT_CENTER
+		hb.add_theme_constant_override("separation", 24)
+		vb.add_child(hb)
+		var yes_b := Button.new()
+		yes_b.text = "CLEAR ALL (%d)" % cnt
+		yes_b.custom_minimum_size = Vector2(160, 42)
+		_style_aaa_btn.call(yes_b, aaa_del_col, aaa_gold_col, 16)
+		yes_b.pressed.connect(func():
+			confirm_layer.queue_free()
+			_save_deck_cache({})
+			populate_all_dropdowns.call()
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Cleared all %d saved decks." % cnt, Color(0.95, 0.78, 0.35, 1.0))
+		)
+		hb.add_child(yes_b)
+		var no_b := Button.new()
+		no_b.text = "CANCEL"
+		no_b.custom_minimum_size = Vector2(120, 42)
+		_style_aaa_btn.call(no_b, aaa_gold_col, aaa_bronze_col, 16)
+		no_b.pressed.connect(func(): confirm_layer.queue_free())
+		hb.add_child(no_b)
+		if engine.hud_manager and engine.hud_manager.has_method("apply_custom_font"):
+			engine.hud_manager.apply_custom_font(confirm_layer)
 	)
 
 	var _make_sleeve_thumb := func(path: String) -> Texture2D:
@@ -1247,6 +1329,7 @@ void fragment() {
 			engine.assign_random_ai_cosmetics(active_ai_pids)
 		if engine.has_method("set_inactive_players"):
 			engine.set_inactive_players(inactive_pids)
+		engine.set_meta("selected_deck_keys", selections.duplicate())
 		canvas.queue_free()
 		load_and_spawn_all_decks(selections)
 	)
@@ -1669,7 +1752,7 @@ func import_user_commander_decks(site: String, username: String, bulk_btn: Butto
 	status_lbl.add_theme_color_override("font_color", Color(0.75, 0.88, 1.0, 1.0))
 	status_lbl.text = "Fetching Commander deck list for %s on %s..." % [username, site]
 
-	var headers := ["User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36", "Accept: application/json"]
+	var headers := ["User-Agent: MTGBrawlSim/1.0", "Accept: application/json"]
 	var deck_queue: Array = []
 	var skipped_format_count: int = 0
 	var list_err_code: int = 0
@@ -1688,6 +1771,9 @@ func import_user_commander_decks(site: String, username: String, bulk_btn: Butto
 		else:
 			list_url = "https://api2.moxfield.com/v2/decks/search-sfw?authorUserNames=%s&pageNumber=%d&pageSize=50" % [username.uri_encode(), page]
 		var resp: Dictionary = await _http_get_json(list_url, headers, status_lbl)
+		if not is_arch and (not bool(resp.get("ok", false)) or not (resp.get("data") is Dictionary)) and int(resp.get("code", 0)) in [403, 404]:
+			var alt_mox_url := "https://api2.moxfield.com/v2/users/%s/decks?pageNumber=%d&pageSize=50" % [username.uri_encode(), page]
+			resp = await _http_get_json(alt_mox_url, headers, status_lbl)
 		if not bool(resp.get("ok", false)) or not (resp.get("data") is Dictionary):
 			list_err_code = int(resp.get("code", 0))
 			break

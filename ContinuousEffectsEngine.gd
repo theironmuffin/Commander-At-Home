@@ -4,7 +4,8 @@ extends RefCounted
 const GRANTABLE_KEYWORDS: Array[String] = [
 	"flying", "first strike", "double strike", "deathtouch", "trample",
 	"vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof",
-	"shroud", "ward", "menace", "defender"
+	"shroud", "ward", "menace", "defender", "skulk", "fear", "intimidate",
+	"shadow", "horsemanship"
 ]
 
 const BASIC_LAND_TYPES: Array[String] = ["plains", "island", "swamp", "mountain", "forest"]
@@ -16,6 +17,9 @@ static func _ensure_regex() -> void:
 	if _BASE_PT_REGEX == null:
 		_BASE_PT_REGEX = RegEx.new()
 		_BASE_PT_REGEX.compile("(?:base power and toughness|becomes a)\\s+(\\d+)/(\\d+)")
+
+static func _face_idx(card: Node3D) -> int:
+	return int(card.active_face_index) if (card != null and is_instance_valid(card) and "active_face_index" in card) else 0
 
 static func recalculate_layers(battlefield_lands: Array, battlefield_non_lands: Array, engine: Node = null) -> void:
 	_ensure_regex()
@@ -222,14 +226,14 @@ static func _apply_layer_5_colors(permanents: Array) -> void:
 		if "are every creature type" in oracle or "is every creature type" in oracle:
 			var ctrl_c := _get_effective_controller(source)
 			for t_ch in permanents:
-				if is_instance_valid(t_ch) and MagicRules.is_creature(t_ch.card_data, 0, t_ch) and _get_effective_controller(t_ch) == ctrl_c and "has_changeling" in t_ch:
+				if is_instance_valid(t_ch) and MagicRules.is_creature(t_ch.card_data, _face_idx(t_ch), t_ch) and _get_effective_controller(t_ch) == ctrl_c and "has_changeling" in t_ch:
 					t_ch.has_changeling = true
 		if "all creatures are " in oracle:
 			var add_col := "in addition to" in oracle
 			for col in MTG_COLORS:
 				if ("are " + col) in oracle:
 					for target in permanents:
-						if not is_instance_valid(target) or not MagicRules.is_creature(target.card_data, 0, target): continue
+						if not is_instance_valid(target) or not MagicRules.is_creature(target.card_data, _face_idx(target), target): continue
 						if add_col and "color_overrides" in target and not (col in target.color_overrides):
 							target.color_overrides.append(col)
 						elif not add_col and "color_replace" in target:
@@ -261,7 +265,7 @@ static func _apply_layer_6_abilities(permanents: Array) -> void:
 				host.set_meta("abilities_removed_ts", maxi(int(host.get_meta("abilities_removed_ts")) if host.has_meta("abilities_removed_ts") else 0, src_ts))
 		if "all creatures lose all abilities" in oracle:
 			for target in permanents:
-				if is_instance_valid(target) and MagicRules.is_creature(target.card_data, 0, target) and "abilities_removed" in target:
+				if is_instance_valid(target) and MagicRules.is_creature(target.card_data, _face_idx(target), target) and "abilities_removed" in target:
 					target.abilities_removed = true
 					target.set_meta("abilities_removed_ts", maxi(int(target.get_meta("abilities_removed_ts")) if target.has_meta("abilities_removed_ts") else 0, src_ts))
 
@@ -291,12 +295,90 @@ static func _apply_layer_6_abilities(permanents: Array) -> void:
 						if kw in oracle and host.has_method("grant_layer_keyword"):
 							host.grant_layer_keyword(kw)
 
+		# Level Up tiers (CR 702.87)
+		if "parsed_abilities" in source and source.has_method("get_named_counter"):
+			var lv_tiers: Array = source.parsed_abilities.get("level_tiers", [])
+			if not lv_tiers.is_empty():
+				var lv_cnt: int = source.get_named_counter("level")
+				for lt in lv_tiers:
+					if lv_cnt >= int(lt.get("min_lv", 0)) and lv_cnt <= int(lt.get("max_lv", 999)):
+						var lp: int = int(lt.get("pow", -999))
+						var lt_v: int = int(lt.get("tou", -999))
+						if lp != -999 and "layer_base_power_override" in source: source.layer_base_power_override = lp
+						if lt_v != -999 and "layer_base_toughness_override" in source: source.layer_base_toughness_override = lt_v
+						var l_or := str(lt.get("oracle", "")).to_lower()
+						for kw in GRANTABLE_KEYWORDS:
+							if kw in l_or and source.has_method("grant_layer_keyword"):
+								source.grant_layer_keyword(kw)
+						break
+
+		var src_oracle_low: String = str(OracleParser.get_active_oracle_text_for_permanent(source)).to_lower()
+		# Infinity (CR 702.186): active while all lands you control are tapped
+		if "parsed_abilities" in source and not (source.parsed_abilities.get("infinity_effects", []) as Array).is_empty():
+			var all_tapped_inf := true
+			for bl_i in permanents:
+				if is_instance_valid(bl_i) and MagicRules.is_land(bl_i.card_data) and _get_effective_controller(bl_i) == controller and not bool(bl_i.is_tapped):
+					all_tapped_inf = false; break
+			if all_tapped_inf:
+				for inf_e in source.parsed_abilities.get("infinity_effects", []):
+					var inf_l := str(inf_e).to_lower()
+					var inf_pt: Vector2i = OracleParser.parse_pt_modifier(inf_l)
+					if inf_pt != Vector2i.ZERO:
+						source.layer_power_modifier += inf_pt.x
+						source.layer_toughness_modifier += inf_pt.y
+					for kw in GRANTABLE_KEYWORDS:
+						if kw in inf_l and source.has_method("grant_layer_keyword"):
+							source.grant_layer_keyword(kw)
+
+		# Mutate merged abilities (CR 702.140)
+		if source.has_meta("mutated_oracle_texts"):
+			for m_or_t in (source.get_meta("mutated_oracle_texts") as Array):
+				var m_low := str(m_or_t).to_lower()
+				for kw in GRANTABLE_KEYWORDS:
+					if kw in m_low and source.has_method("grant_layer_keyword"):
+						source.grant_layer_keyword(kw)
+
+		# Hidden Agenda (CR 702.106)
+		if source.has_meta("hidden_agenda_revealed") and bool(source.get_meta("hidden_agenda_revealed")) and source.has_meta("hidden_agenda_name"):
+			var ha_name: String = str(source.get_meta("hidden_agenda_name")).to_lower()
+			if not ha_name.is_empty():
+				var ha_pt: Vector2i = OracleParser.parse_pt_modifier(src_oracle_low)
+				for bp_ha in permanents:
+					if not is_instance_valid(bp_ha) or not MagicRules.is_creature(bp_ha.card_data, _face_idx(bp_ha), bp_ha) or _get_effective_controller(bp_ha) != controller: continue
+					if str(bp_ha.card_data.get("name", "")).to_lower() == ha_name:
+						if ha_pt != Vector2i.ZERO:
+							bp_ha.layer_power_modifier += ha_pt.x
+							bp_ha.layer_toughness_modifier += ha_pt.y
+						for kw in GRANTABLE_KEYWORDS:
+							if kw in src_oracle_low and bp_ha.has_method("grant_layer_keyword"):
+								bp_ha.grant_layer_keyword(kw)
+
+		# Soulbond paired bonuses (CR 702.95)
+		if source.has_meta("soulbond_partner"):
+			var sb_p: Variant = source.get_meta("soulbond_partner")
+			if not (sb_p is Node3D) or not is_instance_valid(sb_p) or not bool((sb_p as Node3D).get("is_on_battlefield")) or _get_effective_controller(sb_p as Node3D) != controller:
+				source.remove_meta("soulbond_partner")
+			else:
+				var partner_n := sb_p as Node3D
+				for sb_line in src_oracle_low.split("\n"):
+					if "as long as" in sb_line and "paired with another creature" in sb_line:
+						var pt_m_sb: Vector2i = OracleParser.parse_pt_modifier(sb_line)
+						if pt_m_sb != Vector2i.ZERO:
+							source.layer_power_modifier += pt_m_sb.x
+							source.layer_toughness_modifier += pt_m_sb.y
+							partner_n.layer_power_modifier += pt_m_sb.x
+							partner_n.layer_toughness_modifier += pt_m_sb.y
+						for kw in GRANTABLE_KEYWORDS:
+							if kw in sb_line:
+								if source.has_method("grant_layer_keyword"): source.grant_layer_keyword(kw)
+								if partner_n.has_method("grant_layer_keyword"): partner_n.grant_layer_keyword(kw)
+
 		# Background / Commander granted keywords & ward ("Commander creatures you own have ...")
 		if "parsed_abilities" in source:
 			for gca in source.parsed_abilities.get("granted_commander_abilities", []):
 				for target in permanents:
 					if not is_instance_valid(target): continue
-					if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, 0, target) and _get_effective_controller(target) == controller:
+					if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, _face_idx(target), target) and _get_effective_controller(target) == controller:
 						for g_kw in gca.get("keywords", []):
 							if target.has_method("grant_layer_keyword"):
 								target.grant_layer_keyword(str(g_kw))
@@ -353,7 +435,7 @@ static func _apply_layer_6_abilities(permanents: Array) -> void:
 static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands: Array, battlefield_non_lands: Array, engine: Node = null) -> void:
 	# Layer 7a: Characteristic-Defining Abilities (*/*)
 	for source in permanents:
-		if not is_instance_valid(source) or not MagicRules.is_creature(source.card_data, 0, source): continue
+		if not is_instance_valid(source) or not MagicRules.is_creature(source.card_data, _face_idx(source), source): continue
 		var oracle: String = OracleParser.get_active_oracle_text_for_permanent(source).to_lower()
 		var controller: int = _get_effective_controller(source)
 		if "power and toughness are each equal to " in oracle:
@@ -381,13 +463,13 @@ static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands:
 			var bp := bm.get_string(1).to_int()
 			var bt := bm.get_string(2).to_int()
 			var host: Node3D = source.get("attached_to")
-			if host != null and is_instance_valid(host) and MagicRules.is_creature(host.card_data, 0, host):
+			if host != null and is_instance_valid(host) and MagicRules.is_creature(host.card_data, _face_idx(host), host):
 				if "enchanted creature" in oracle or "equipped creature" in oracle:
 					if "layer_base_power_override" in host: host.layer_base_power_override = bp
 					if "layer_base_toughness_override" in host: host.layer_base_toughness_override = bt
 			elif "all creatures" in oracle:
 				for target in battlefield_non_lands:
-					if is_instance_valid(target) and MagicRules.is_creature(target.card_data, 0, target):
+					if is_instance_valid(target) and MagicRules.is_creature(target.card_data, _face_idx(target), target):
 						if "layer_base_power_override" in target: target.layer_base_power_override = bp
 						if "layer_base_toughness_override" in target: target.layer_base_toughness_override = bt
 
@@ -400,7 +482,7 @@ static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands:
 			if bpt_g is Vector2i and (bpt_g as Vector2i).x >= 0:
 				for target in battlefield_non_lands:
 					if not is_instance_valid(target): continue
-					if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, 0, target) and _get_effective_controller(target) == src_ctrl:
+					if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, _face_idx(target), target) and _get_effective_controller(target) == src_ctrl:
 						if "layer_base_power_override" in target: target.layer_base_power_override = (bpt_g as Vector2i).x
 						if "layer_base_toughness_override" in target: target.layer_base_toughness_override = (bpt_g as Vector2i).y
 
@@ -417,7 +499,7 @@ static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands:
 				if g_pt is Vector2i and g_pt != Vector2i.ZERO:
 					for target in battlefield_non_lands:
 						if not is_instance_valid(target): continue
-						if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, 0, target) and _get_effective_controller(target) == controller:
+						if target.has_meta("is_commander") and bool(target.get_meta("is_commander")) and MagicRules.is_creature(target.card_data, _face_idx(target), target) and _get_effective_controller(target) == controller:
 							target.layer_power_modifier += (g_pt as Vector2i).x
 							target.layer_toughness_modifier += (g_pt as Vector2i).y
 
@@ -452,7 +534,7 @@ static func _apply_layer_7_power_toughness(permanents: Array, battlefield_lands:
 
 		# Attachments (Auras & Equipment): apply every P/T modifier line referencing enchanted/equipped host
 		var host: Node3D = source.get("attached_to")
-		if host != null and is_instance_valid(host) and MagicRules.is_creature(host.card_data, 0, host):
+		if host != null and is_instance_valid(host) and MagicRules.is_creature(host.card_data, _face_idx(host), host):
 			for line in oracle.split("\n"):
 				if "equipped creature" in line or "enchanted creature" in line or "equipped permanent" in line or "enchanted permanent" in line or ("it gets " in line and ("enchanted " in oracle or "equipped " in oracle)):
 					var mod := OracleParser.parse_pt_modifier(line)
@@ -480,7 +562,7 @@ static func _count_matching_objects(oracle: String, controller: int, battlefield
 	var count := 0
 	if "creatures you control" in oracle:
 		for c in battlefield_non_lands:
-			if is_instance_valid(c) and MagicRules.is_creature(c.card_data, 0, c) and _get_effective_controller(c) == controller:
+			if is_instance_valid(c) and MagicRules.is_creature(c.card_data, _face_idx(c), c) and _get_effective_controller(c) == controller:
 				count += 1
 	elif "lands you control" in oracle:
 		for l in battlefield_lands:
@@ -517,12 +599,12 @@ static func _count_matching_objects(oracle: String, controller: int, battlefield
 			for pid in [2, 3, 4]: gys.append(engine.player_graveyards.get(pid, []))
 			for gy in gys:
 				for c in gy:
-					if is_instance_valid(c) and (not ("creature" in oracle) or MagicRules.is_creature(c.card_data, 0, c)):
+					if is_instance_valid(c) and (not ("creature" in oracle) or MagicRules.is_creature(c.card_data, _face_idx(c), c)):
 						count += 1
 		elif "your graveyard" in oracle:
 			var gy: Array = engine.graveyard_stack if controller == engine.local_player_id else engine.player_graveyards.get(controller, [])
 			for c in gy:
-				if is_instance_valid(c) and (not ("creature" in oracle) or MagicRules.is_creature(c.card_data, 0, c)):
+				if is_instance_valid(c) and (not ("creature" in oracle) or MagicRules.is_creature(c.card_data, _face_idx(c), c)):
 					count += 1
 	return count
 
@@ -574,7 +656,46 @@ static func get_alternative_cast_options(card_data: Dictionary, caster_id: int, 
 				if req_hand and not is_from_hand: continue
 				if _matches_spell_filter(flt_f, card_data):
 					out.append({"label": "Pay {0} (%s)" % p_name, "cost": "{0}", "source": p_name})
+	if is_from_hand:
+		var self_ol := str(MagicRules.get_card_attribute(card_data, "oracle_text", "")).to_lower()
+		var self_pa := OracleParser.parse_oracle_text(self_ol)
+		var kws_c: Dictionary = self_pa.get("kw_costs", {})
+		if kws_c.has("morph"):
+			out.append({"label": "Cast Face-Down — Morph ({3})", "cost": "{3}", "tag": "cast_morph"})
+		elif kws_c.has("megamorph"):
+			out.append({"label": "Cast Face-Down — Megamorph ({3})", "cost": "{3}", "tag": "cast_megamorph"})
+		elif kws_c.has("disguise"):
+			out.append({"label": "Cast Face-Down — Disguise ({3})", "cost": "{3}", "tag": "cast_disguise"})
 	return out
+
+static func apply_offering_cost_reduction(spell_cost: String, sac_cost: String) -> String:
+	if sac_cost.strip_edges().is_empty(): return spell_cost
+	var sp_col := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
+	var sp_gen := 0
+	var rx := MagicRules.rx("\\{([^\\}]+)\\}")
+	for m in rx.search_all(spell_cost.to_upper()):
+		var s := m.get_string(1).strip_edges()
+		if s.is_valid_int(): sp_gen += s.to_int()
+		elif sp_col.has(s): sp_col[s] += 1
+	var sac_gen := 0
+	var sac_col := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
+	for m in rx.search_all(sac_cost.to_upper()):
+		var s := m.get_string(1).strip_edges()
+		if s.is_valid_int(): sac_gen += s.to_int()
+		elif sac_col.has(s): sac_col[s] += 1
+	for k in sac_col.keys():
+		var take: int = mini(int(sp_col[k]), int(sac_col[k]))
+		sp_col[k] = int(sp_col[k]) - take
+		var leftover: int = int(sac_col[k]) - take
+		if leftover > 0:
+			sp_gen = maxi(0, sp_gen - leftover)
+	sp_gen = maxi(0, sp_gen - sac_gen)
+	var res := ""
+	if sp_gen > 0: res += "{%d}" % sp_gen
+	for k in ["W", "U", "B", "R", "G", "C"]:
+		for _i in range(int(sp_col[k])):
+			res += "{%s}" % k
+	return res if not res.is_empty() else "{0}"
 
 static func get_cost_reduction(card_data: Dictionary, caster_id: int, battlefield_lands: Array, battlefield_non_lands: Array) -> int:
 	var tl := MagicRules.get_card_type_line(card_data).to_lower()
@@ -624,7 +745,7 @@ static func get_cost_reduction(card_data: Dictionary, caster_id: int, battlefiel
 			if not is_instance_valid(p): continue
 			if only_yours_red and _get_effective_controller(p) != caster_id: continue
 			var p_tl := MagicRules.get_card_type_line(p.card_data).to_lower()
-			if obj_sing == "creature" and MagicRules.is_creature(p.card_data, 0, p):
+			if obj_sing == "creature" and MagicRules.is_creature(p.card_data, _face_idx(p), p):
 				total_red += per_amt
 			elif obj_sing == "permanent" or obj_sing in p_tl:
 				total_red += per_amt
@@ -683,7 +804,7 @@ static func apply_cost_reduction(mana_cost_str: String, reduction: int) -> Strin
 static func _matches_anthem_subject(subj: String, target: Node3D, source: Node3D, controller: int) -> bool:
 	if target == null or not is_instance_valid(target): return false
 	if target.has_meta("phased_out") and bool(target.get_meta("phased_out")): return false
-	if not MagicRules.is_creature(target.card_data, 0, target) and not ("permanents" in subj):
+	if not MagicRules.is_creature(target.card_data, _face_idx(target), target) and not ("permanents" in subj):
 		return false
 	if "other" in subj and source != null and target == source:
 		return false
@@ -703,8 +824,8 @@ static func _matches_anthem_subject(subj: String, target: Node3D, source: Node3D
 	if (" tapped" in subj or subj.begins_with("tapped")) and not ("untapped" in subj) and not bool(target.get("is_tapped")):
 		return false
 
-	var tl := MagicRules.get_effective_type_line(target.card_data, 0, target).to_lower()
-	var t_changeling := MagicRules.has_changeling(target.card_data, 0, target) and MagicRules.is_creature(target.card_data, 0, target)
+	var tl := MagicRules.get_effective_type_line(target.card_data, _face_idx(target), target).to_lower()
+	var t_changeling := MagicRules.has_changeling(target.card_data, _face_idx(target), target) and MagicRules.is_creature(target.card_data, _face_idx(target), target)
 	if "artifact" in subj and not ("nonartifact" in subj or "non-artifact" in subj) and not ("artifact" in tl): return false
 	if "enchantment" in subj and not ("nonenchantment" in subj or "non-enchantment" in subj) and not ("enchantment" in tl): return false
 	if "legendary" in subj and not ("nonlegendary" in subj or "non-legendary" in subj) and not ("legendary" in tl): return false
@@ -714,7 +835,7 @@ static func _matches_anthem_subject(subj: String, target: Node3D, source: Node3D
 		var atts: Variant = target.get("attachments")
 		if not (atts is Array) or atts.is_empty(): return false
 
-	var eff_col_words := MagicRules.get_effective_color_words(target.card_data, 0, target)
+	var eff_col_words := MagicRules.get_effective_color_words(target.card_data, _face_idx(target), target)
 	for col_w in ["white", "blue", "black", "red", "green"]:
 		if ("non" + col_w in subj or "non-" + col_w in subj):
 			if col_w in eff_col_words: return false

@@ -120,8 +120,13 @@ var hovered_card: Node3D = null
 var _last_upkeep_trigger_key: String = ""
 var _last_draw_step_trigger_key: String = ""
 var _last_combat_begin_trigger_key: String = ""
+var _last_end_step_trigger_key: String = ""
 var spells_cast_this_turn: int = 0
+var last_turn_spells_cast: int = 0
+var last_turn_max_player_spells: int = 0
 var spells_cast_by_player_this_turn: Dictionary = {1: 0, 2: 0, 3: 0, 4: 0}
+var draws_this_turn_by_player: Dictionary = {}
+var draw_step_draws_this_turn_by_player: Dictionary = {}
 var draws_by_player_this_turn: Dictionary = {1: 0, 2: 0, 3: 0, 4: 0}
 var noncreature_spells_cast_by_player_this_turn: Dictionary = {1: 0, 2: 0, 3: 0, 4: 0}
 var _counted_cast_spell_ids: Dictionary = {}
@@ -159,6 +164,32 @@ var battlefield_lands: Array[Node3D] = []
 var battlefield_non_lands: Array[Node3D] = []
 var command_zone_cards: Array[Node3D] = []
 var commander_cast_counts: Dictionary = {}
+var commander_mana_bonus_pool: Dictionary = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
+var last_mana_colors_spent: Array[String] = []
+var last_phyrexian_life_paid: int = 0
+var last_mana_spent_amount: int = 0
+var paradigm_resolved_names: Dictionary = {}
+var paradigm_spells_by_player: Dictionary = {}
+var player_epic_locked: Dictionary = {}
+var epic_spells_by_player: Dictionary = {}
+var permanents_put_into_graveyard_this_turn: int = 0
+var combat_damage_subtypes_by_player: Dictionary = {}
+var combat_damage_assassin_or_cmdr: Dictionary = {}
+
+func get_commander_color_identity(pid: int) -> Array[String]:
+	var ci_set := {}
+	var all_c: Array = command_zone_cards + battlefield_non_lands + battlefield_lands + graveyard_stack + exile_stack + hand_cards + library_stack
+	if pid != local_player_id:
+		all_c = (player_command_zones.get(pid, []) if "player_command_zones" in self else []) + battlefield_non_lands + battlefield_lands + player_graveyards.get(pid, []) + player_exile.get(pid, []) + player_hands.get(pid, []) + player_libraries.get(pid, [])
+	for c in all_c:
+		if not is_instance_valid(c): continue
+		if c.has_meta("is_commander") and bool(c.get_meta("is_commander")) and get_card_owner_id(c) == pid:
+			for ci in c.card_data.get("color_identity", []):
+				ci_set[str(ci).to_upper()] = true
+	var out: Array[String] = []
+	for col_k in ["W", "U", "B", "R", "G"]:
+		if ci_set.has(col_k): out.append(col_k)
+	return out
 var active_stack: Array = []
 
 var central_stack_anchor: Node3D
@@ -404,6 +435,7 @@ func set_day_night(state_str: String, from_network: bool = false) -> void:
 					perm.transform_card()
 	refresh_command_info_stations()
 	if hud_manager: hud_manager.update_phase_ui()
+	if changed: run_state_based_actions()
 
 func advance_dungeon_for_player(pid: int, dungeon_name: String = "Undercity") -> void:
 	var cur_d: Dictionary = player_dungeons.get(pid, {})
@@ -1042,7 +1074,8 @@ func _create_zone_click_area(anchor: Node3D, pid: int, zone_kind: String) -> voi
 
 func cast_from_graveyard(card_node: Node3D, mode: String, alt_cost: String, exile_other_count: int) -> void:
 	if not turn_manager.holds_priority(local_player_id): return
-	var is_instant := MagicRules.can_cast_at_instant_speed(card_node.card_data, 0, local_player_id, self)
+	var gy_face_idx: int = 1 if (mode == "aftermath" and MagicRules.has_multiple_faces(card_node.card_data)) else 0
+	var is_instant := MagicRules.can_cast_at_instant_speed(card_node.card_data, gy_face_idx, local_player_id, self)
 	if mode == "unearth" or not is_instant:
 		if not turn_manager.can_act_sorcery_speed(local_player_id): return
 
@@ -1094,12 +1127,21 @@ func cast_from_graveyard(card_node: Node3D, mode: String, alt_cost: String, exil
 			zone_manager.update_zone_counters()
 			run_state_based_actions()
 		else:
+			if mode == "aftermath" and MagicRules.has_multiple_faces(card_node.card_data):
+				card_node.active_face_index = 1
+				card_node.set_meta("cast_via_flashback", true)
+			if mode == "beam me up":
+				for cr_b in battlefield_non_lands:
+					if is_instance_valid(cr_b) and cr_b.is_on_battlefield and get_card_controller_id(cr_b) == local_player_id and MagicRules.is_creature(cr_b.card_data, 0, cr_b):
+						zone_manager.move_to_hand(cr_b)
+						break
+				card_node.set_meta("cast_via_flashback", true)
 			if mode == "flashback": card_node.set_meta("cast_via_flashback", true)
 			if chosen_tgt != null: card_node.set_meta("chosen_target", chosen_tgt)
 			zone_manager.move_to_stack(card_node)
 			zone_manager.update_zone_counters()
 
-	var oracle_lower: String = str(card_node.get_active_oracle_text()).to_lower()
+	var oracle_lower: String = str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", gy_face_idx)).to_lower()
 	if mode == "scavenge":
 		hud_manager.start_generic_targeting("SCAVENGE — TARGET CREATURE", func(tgt): finalize_gy.call(tgt), "creature", card_node)
 	elif mode != "unearth" and mode != "embalm" and mode != "eternalize" and mode != "encore" and "target" in oracle_lower:
@@ -1860,6 +1902,8 @@ func modify_life(player_id: int, amount: int, from_network: bool = false) -> voi
 	run_state_based_actions()
 
 func empty_mana_pool() -> void:
+	for bk in commander_mana_bonus_pool.keys():
+		commander_mana_bonus_pool[bk] = 0
 	var keep_all_as_c := false
 	var keep_cols: Array[String] = []
 	for p in battlefield_non_lands + battlefield_lands:
@@ -1912,13 +1956,29 @@ func _run_queued_sba() -> void:
 	run_state_based_actions()
 
 func run_state_based_actions() -> void:
+	for st_pid in [1, 2, 3, 4]:
+		if is_player_eliminated(st_pid): continue
+		var has_storied := false
+		var hist_cnt := 0
+		for p_st in battlefield_lands + battlefield_non_lands:
+			if not is_instance_valid(p_st) or not p_st.is_on_battlefield or get_card_controller_id(p_st) != st_pid: continue
+			if p_st.has_method("has_keyword") and bool(p_st.has_keyword("storied")): has_storied = true
+			var tl_st := MagicRules.get_card_type_line(p_st.card_data).to_lower()
+			if "artifact" in tl_st or "saga" in tl_st or "legendary" in tl_st:
+				hist_cnt += 1
+		if has_storied and hist_cnt >= 3:
+			if not player_statuses.has(st_pid): player_statuses[st_pid] = []
+			if not ("Enduring Story" in player_statuses[st_pid]):
+				player_statuses[st_pid].append("Enduring Story")
+				refresh_command_info_stations()
 	ContinuousEffectsEngine.recalculate_layers(battlefield_lands, battlefield_non_lands, self)
 	var row_changed := false
 	for p_rc in battlefield_lands + battlefield_non_lands:
 		if not is_instance_valid(p_rc) or not p_rc.is_on_battlefield: continue
-		var now_c := MagicRules.is_creature(p_rc.card_data, 0, p_rc)
+		var f_rc: int = int(p_rc.get("active_face_index")) if "active_face_index" in p_rc else 0
+		var now_c := MagicRules.is_creature(p_rc.card_data, f_rc, p_rc)
 		if not p_rc.has_meta("_last_is_creat_row"):
-			if now_c != MagicRules.is_creature(p_rc.card_data, 0, null):
+			if now_c != MagicRules.is_creature(p_rc.card_data, f_rc, null):
 				row_changed = true
 			p_rc.set_meta("_last_is_creat_row", now_c)
 		elif bool(p_rc.get_meta("_last_is_creat_row")) != now_c:
@@ -1934,8 +1994,11 @@ func run_state_based_actions() -> void:
 		perm_counts[c_id] = int(perm_counts.get(c_id, 0)) + 1
 		var ot_l := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
 		if "ascend" in ot_l: has_ascend[c_id] = true
-		if battlefield_day_night.is_empty() and "daybound" in ot_l:
-			set_day_night("Day")
+		if "daybound" in ot_l:
+			if battlefield_day_night.is_empty():
+				set_day_night("Day")
+			elif battlefield_day_night == "Night" and "active_face_index" in p and int(p.active_face_index) == 0 and p.has_method("transform_card"):
+				p.transform_card(1, false)
 	for pid_a in [1, 2, 3, 4]:
 		if bool(has_ascend.get(pid_a, false)) and int(perm_counts.get(pid_a, 0)) >= 10:
 			if not ("City's Blessing" in player_statuses.get(pid_a, [])):
@@ -2128,6 +2191,13 @@ func _on_phase_changed_triggers(new_phase: int) -> void:
 		var turn_key := "%d_%d" % [turn_manager.turn_number, turn_manager.active_player_id]
 		if turn_key != _last_upkeep_trigger_key:
 			_last_upkeep_trigger_key = turn_key
+			var act_ep: int = turn_manager.active_player_id
+			var ep_list: Array = epic_spells_by_player.get(act_ep, [])
+			for ep_entry in ep_list:
+				var ep_cd: Dictionary = ep_entry.get("card_data", {})
+				var ep_ol: String = str(MagicRules.get_card_attribute(ep_cd, "oracle_text", ""))
+				var ep_tgt: Variant = ep_entry.get("target", null)
+				AbilityResolver.execute_effect_text(ep_ol, null, ep_tgt, self, act_ep)
 			check_and_queue_triggers("UPKEEP", null)
 	elif new_phase == TurnManager.TurnPhase.DRAW_STEP:
 		var draw_key := "%d_%d" % [turn_manager.turn_number, turn_manager.active_player_id]
@@ -2139,9 +2209,36 @@ func _on_phase_changed_triggers(new_phase: int) -> void:
 		if cb_key != _last_combat_begin_trigger_key:
 			_last_combat_begin_trigger_key = cb_key
 			check_and_queue_triggers("COMBAT_BEGIN", null)
+	elif new_phase == TurnManager.TurnPhase.PRECOMBAT_MAIN:
+		var act_pm: int = turn_manager.active_player_id
+		var pd_list: Array = paradigm_spells_by_player.get(act_pm, [])
+		for pd_c in pd_list:
+			if is_instance_valid(pd_c):
+				var pd_eff := str(MagicRules.get_card_attribute(pd_c.card_data, "oracle_text", ""))
+				var pd_req := OracleParser.extract_target_requirement(pd_eff)
+				if act_pm == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					hud_manager.open_choice_popup("PARADIGM — %s" % str(pd_c.card_data.get("name", "Spell")).to_upper(), ["Cast Free Copy", "Decline"], func(pi: int):
+						if pi == 0 and is_instance_valid(pd_c):
+							_push_ability_to_stack(pd_c, {"effect_raw": pd_eff, "target_requirement": pd_req}, "Paradigm Copy")
+					)
+				else:
+					_push_ability_to_stack(pd_c, {"effect_raw": pd_eff, "target_requirement": pd_req}, "Paradigm Copy")
 	elif new_phase == TurnManager.TurnPhase.END:
-		check_and_queue_triggers("END_STEP", null)
-		_fire_delayed_end_step_triggers()
+		var end_key := "%d_%d" % [turn_manager.turn_number, turn_manager.active_player_id]
+		if end_key != _last_end_step_trigger_key:
+			_last_end_step_trigger_key = end_key
+			var act_sol: int = turn_manager.active_player_id
+			for cs_p in battlefield_non_lands:
+				if not is_instance_valid(cs_p) or not cs_p.is_on_battlefield or get_card_controller_id(cs_p) != act_sol: continue
+				if not ("parsed_abilities" in cs_p) or cs_p.has_meta("is_solved"): continue
+				var to_sol: String = str(cs_p.parsed_abilities.get("case_to_solve", ""))
+				if not to_sol.is_empty() and AbilityResolver.evaluate_condition(to_sol, cs_p, self, act_sol):
+					cs_p.set_meta("is_solved", true)
+					var sol_eff: String = str(cs_p.parsed_abilities.get("case_solved_effect", ""))
+					if not sol_eff.is_empty() and ("when this case becomes solved" in sol_eff.to_lower() or "triggered" in sol_eff.to_lower()):
+						AbilityResolver.execute_effect_text(sol_eff, cs_p, null, self, act_sol)
+			check_and_queue_triggers("END_STEP", null)
+			_fire_delayed_end_step_triggers()
 
 func _on_combat_declared_triggers(_attacker: Node3D, _target_pid: int) -> void:
 	# Attack triggers queue when all attackers are finalized entering Declare Blockers
@@ -2273,6 +2370,11 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				if "is untapped" in eff_ds and bool(perm.is_tapped): continue
 				def_tgt = turn_manager.active_player_id
 				matched = true
+			elif event_name == "TRANSFORM" and src_valid and "transforms" in event_raw:
+				if perm == source_card and ("this " in event_raw or "~" in event_raw or perm_name in event_raw):
+					matched = true
+				elif ("a creature transforms" in event_raw or "permanent you control transforms" in event_raw) and (src_owner == perm_owner or not ("you control" in event_raw)):
+					matched = true
 			elif event_name == "UPKEEP" and "beginning of" in event_raw and "upkeep" in event_raw:
 				if "your upkeep" in event_raw and perm_owner != turn_manager.active_player_id: continue
 				if ("each opponent's upkeep" in event_raw or "an opponent's upkeep" in event_raw) and perm_owner == turn_manager.active_player_id: continue
@@ -2293,8 +2395,18 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 								matched = true
 						elif new_t > prev_t:
 							matched = true
-			elif event_name == "COMBAT_BEGIN" and "beginning of combat" in event_raw:
+			elif event_name == "FACE_UP" and src_valid and ("turned face up" in event_raw or "turns face up" in event_raw):
+				if ("this " in event_raw or "~" in event_raw) and perm == source_card:
+					matched = true
+				elif ("permanent you control" in event_raw or "creature you control" in event_raw) and src_owner == perm_owner:
+					matched = true
+			elif event_name == "MUTATE" and src_valid and perm == source_card and "mutates" in event_raw:
+				matched = true
+			elif event_name == "TRIBUTE_NOT_PAID" and src_valid and perm == source_card and "tribute wasn't paid" in event_raw:
+				matched = true
+			elif event_name == "COMBAT_BEGIN" and "beginning of" in event_raw and "combat" in event_raw:
 				if ("on your turn" in event_raw or "your combat" in event_raw) and perm_owner != turn_manager.active_player_id: continue
+				if "opponent" in event_raw and perm_owner == turn_manager.active_player_id: continue
 				var eff_cb := str(trig.get("effect_raw", "")).to_lower()
 				var req_cnt := OracleParser.count_required_targets(eff_cb)
 				if req_cnt > 0:
@@ -2346,15 +2458,24 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 						var cast_cnt2: int = int(noncreature_spells_cast_by_player_this_turn.get(src_owner, 0)) if ("noncreature" in event_raw) else int(spells_cast_by_player_this_turn.get(src_owner, 0))
 						if cast_cnt2 != 2: continue
 					var eff_cast_l := str(trig.get("effect_raw", "")).to_lower()
-					if "that player" in eff_cast_l or "its controller" in eff_cast_l or "that spell" in eff_cast_l:
+					if "its controller" in eff_cast_l or "that spell" in eff_cast_l:
 						def_tgt = source_card
+					elif "that player" in eff_cast_l:
+						def_tgt = src_owner
 					matched = true
 			elif event_name == "DRAW":
 				var draw_pid: int = event_player_id if event_player_id > 0 else turn_manager.active_player_id
-				if "draw a card" in event_raw or "draws a card" in event_raw:
+				var draw_eff_l := str(trig.get("effect_raw", "")).to_lower()
+				var draw_chk := event_raw + " " + draw_eff_l
+				if "draw a card" in event_raw or "draws a card" in event_raw or "draws their second card" in event_raw or "draw your second card" in event_raw or "draws their " in event_raw:
 					if "you draw" in event_raw and draw_pid != perm_owner: continue
 					if "an opponent draws" in event_raw and draw_pid == perm_owner: continue
-					def_tgt = draw_pid
+					if "except the first one" in draw_chk or "except the first card" in draw_chk or "other than the first card" in draw_chk:
+						var is_first_ds: bool = (turn_manager.current_turn_phase == TurnManager.TurnPhase.DRAW_STEP and turn_manager.active_player_id == draw_pid and int(draw_step_draws_this_turn_by_player.get(draw_pid, 0)) <= 1)
+						if is_first_ds: continue
+					if "second card" in event_raw:
+						if int(draws_this_turn_by_player.get(draw_pid, 0)) != 2: continue
+					def_tgt = draw_pid if not ("target" in draw_eff_l) else null
 					matched = true
 			elif event_name == "LEAVES" and src_valid and ("leaves the battlefield" in event_raw or "leave the battlefield" in event_raw):
 				if ("this " in event_raw or "~" in event_raw or perm_name in event_raw):
@@ -2671,6 +2792,55 @@ func resolve_top_stack_card() -> void:
 			card_node.is_fused_cast = false
 		else:
 			AbilityResolver.execute_effect_text(eff_text, card_node, chosen_target, self, get_card_owner_id(card_node))
+		if card_node.has_meta("cast_awaken_n"):
+			var awk_n_res: int = int(card_node.get_meta("cast_awaken_n"))
+			card_node.remove_meta("cast_awaken_n")
+			var awk_owner: int = get_card_owner_id(card_node)
+			var awk_lands: Array[Node3D] = []
+			for al in battlefield_lands:
+				if is_instance_valid(al) and al.is_on_battlefield and get_card_controller_id(al) == awk_owner:
+					awk_lands.append(al)
+			if awk_n_res > 0 and not awk_lands.is_empty():
+				var do_awk := func(tgt_v: Variant):
+					if tgt_v is Node3D and is_instance_valid(tgt_v):
+						var ln := tgt_v as Node3D
+						ln.set_meta("base_pt_override", Vector2i(0, 0))
+						if "type_overrides" in ln and not ("Creature" in ln.type_overrides): ln.type_overrides.append("Creature")
+						if ln.has_method("grant_layer_keyword"): ln.grant_layer_keyword("haste")
+						if ln.has_method("modify_counters"): ln.modify_counters(awk_n_res)
+						zone_manager.update_battlefield_positions(true)
+						run_state_based_actions()
+				if awk_owner == local_player_id and hud_manager and hud_manager.has_method("start_generic_targeting"):
+					hud_manager.start_generic_targeting("AWAKEN %d — TARGET LAND YOU CONTROL" % awk_n_res, do_awk, "land you control", card_node)
+				else:
+					do_awk.call(awk_lands[0])
+		if card_node.has_meta("gift_promised") and bool(card_node.get_meta("gift_promised")):
+			card_node.remove_meta("gift_promised")
+			var g_owner: int = get_card_owner_id(card_node)
+			var g_opp: int = -1
+			for op_g in [1, 2, 3, 4]:
+				if op_g != g_owner and not is_player_eliminated(op_g): g_opp = op_g; break
+			if g_opp > 0:
+				var g_type: String = str(card_node.parsed_abilities.get("gift_type", "")) if "parsed_abilities" in card_node else ""
+				if "card" in g_type:
+					if g_opp == local_player_id: draw_card()
+					else: _draw_opponent_card(g_opp)
+				elif "treasure" in g_type:
+					AbilityResolver._handle_create_tokens("create a treasure token", self, g_opp)
+				elif "food" in g_type:
+					AbilityResolver._handle_create_tokens("create a food token", self, g_opp)
+				elif "fish" in g_type:
+					AbilityResolver._handle_create_tokens("create a tapped 1/1 blue fish creature token", self, g_opp)
+		if card_node.has_meta("spliced_oracle_texts"):
+			var sp_texts: Array = card_node.get_meta("spliced_oracle_texts")
+			card_node.remove_meta("spliced_oracle_texts")
+			for sp_t in sp_texts:
+				AbilityResolver.execute_effect_text(str(sp_t), card_node, chosen_target, self, get_card_owner_id(card_node))
+		if card_node.has_method("has_keyword") and bool(card_node.has_keyword("epic")) and not bool(card_node.get_meta("is_epic_copy", false)):
+			var ep_owner: int = get_card_owner_id(card_node)
+			player_epic_locked[ep_owner] = true
+			if not epic_spells_by_player.has(ep_owner): epic_spells_by_player[ep_owner] = []
+			(epic_spells_by_player[ep_owner] as Array).append({"card_data": card_node.card_data.duplicate(true), "target": chosen_target})
 		if card_node.has_meta("chosen_target"): card_node.remove_meta("chosen_target")
 
 		# Omen spells shuffle back into library; Adventure spells exile themselves "On an Adventure"
@@ -2696,11 +2866,47 @@ func resolve_top_stack_card() -> void:
 			card_node.set_meta("rebound_pending", true)
 			card_node.active_face_index = 0
 			zone_manager.move_to_exile(card_node)
+		elif card_node.has_method("has_keyword") and bool(card_node.has_keyword("paradigm")):
+			var pd_own: int = get_card_owner_id(card_node)
+			var pd_nm: String = str(card_node.card_data.get("name", ""))
+			if not paradigm_resolved_names.has(pd_own): paradigm_resolved_names[pd_own] = {}
+			if not (paradigm_resolved_names[pd_own] as Dictionary).has(pd_nm):
+				(paradigm_resolved_names[pd_own] as Dictionary)[pd_nm] = true
+				if not paradigm_spells_by_player.has(pd_own): paradigm_spells_by_player[pd_own] = []
+				(paradigm_spells_by_player[pd_own] as Array).append(card_node)
+			card_node.active_face_index = 0
+			zone_manager.move_to_exile(card_node)
+		elif card_node.has_method("has_keyword") and bool(card_node.has_keyword("cipher")) and not bool(card_node.get_meta("is_cipher_copy", false)):
+			card_node.active_face_index = 0
+			_encode_cipher_spell(card_node)
+		elif card_node.has_method("has_keyword") and bool(card_node.has_keyword("haunt")):
+			card_node.active_face_index = 0
+			_begin_haunt_exile(card_node)
 		else:
 			card_node.active_face_index = 0
 			zone_manager.move_to_graveyard(card_node)
 	else:
 		card_node.is_on_adventure = false
+		if card_node.has_meta("cast_mutate_target"):
+			var mut_host_v: Variant = card_node.get_meta("cast_mutate_target")
+			card_node.remove_meta("cast_mutate_target")
+			if mut_host_v is Node3D and is_instance_valid(mut_host_v) and bool((mut_host_v as Node3D).get("is_on_battlefield")):
+				var m_host := mut_host_v as Node3D
+				var mut_ol: String = str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", face_idx))
+				var mut_arr: Array = m_host.get_meta("mutated_oracle_texts") if m_host.has_meta("mutated_oracle_texts") else []
+				mut_arr.append(mut_ol)
+				m_host.set_meta("mutated_oracle_texts", mut_arr)
+				var lk_mu: Array = m_host.get_meta("linked_exiled_cards") if m_host.has_meta("linked_exiled_cards") else []
+				lk_mu.append(card_node)
+				m_host.set_meta("linked_exiled_cards", lk_mu)
+				card_node.set_meta("exiled_under_card", m_host)
+				zone_manager.move_to_exile(card_node)
+				zone_manager.update_battlefield_positions(true)
+				m_host.set_meta("mutate_count", int(m_host.get_meta("mutate_count") if m_host.has_meta("mutate_count") else 0) + 1)
+				check_and_queue_triggers("MUTATE", m_host)
+				EventBus.play_sfx("resolve")
+				run_state_based_actions()
+				return
 		if MagicRules.is_aura(card_node.card_data, face_idx) or (card_node.has_meta("cast_bestow") and bool(card_node.get_meta("cast_bestow")) and chosen_target is Node3D and is_instance_valid(chosen_target)):
 			var enchant_req: String = str(card_node.parsed_abilities.get("enchant_target", "creature"))
 			if not MagicRules.is_legal_target(chosen_target, enchant_req, get_card_owner_id(card_node), card_node):
@@ -2726,6 +2932,12 @@ func resolve_top_stack_card() -> void:
 		card_node.is_on_battlefield = true
 		var face_lower := oracle_text.to_lower()
 		var etb_x_val := 0
+		if card_node.has_meta("opal_palace_bonus_stacks"):
+			var op_stacks: int = int(card_node.get_meta("opal_palace_bonus_stacks"))
+			card_node.remove_meta("opal_palace_bonus_stacks")
+			var cmd_casts_n: int = int(commander_cast_counts.get(card_node, 1))
+			if op_stacks > 0 and cmd_casts_n > 0 and card_node.has_method("modify_counters"):
+				card_node.modify_counters(op_stacks * cmd_casts_n)
 		if card_node.has_meta("chosen_x"):
 			var x_etb: int = int(card_node.get_meta("chosen_x"))
 			etb_x_val = x_etb
@@ -2735,9 +2947,198 @@ func resolve_top_stack_card() -> void:
 		var etb_pa: Dictionary = card_node.parsed_abilities if "parsed_abilities" in card_node else {}
 		var etb_kw_n: Dictionary = etb_pa.get("kw_numbers", {})
 		var etb_owner: int = get_card_owner_id(card_node)
+		if turn_manager: card_node.set_meta("entered_turn", turn_manager.turn_number)
+		if card_node.has_method("has_keyword") and bool(card_node.has_keyword("space sculptor")):
+			var sectors: Array[String] = ["Alpha", "Beta", "Gamma"]
+			for sc_c in battlefield_non_lands:
+				if is_instance_valid(sc_c) and MagicRules.is_creature(sc_c.card_data, 0, sc_c) and not sc_c.has_meta("space_sector"):
+					sc_c.set_meta("space_sector", sectors[randi() % 3])
+			if MagicRules.is_creature(card_node.card_data, face_idx, card_node) and not card_node.has_meta("space_sector"):
+				card_node.set_meta("space_sector", sectors[randi() % 3])
+		elif MagicRules.is_creature(card_node.card_data, face_idx, card_node) and not card_node.has_meta("space_sector"):
+			for ss_p in battlefield_non_lands:
+				if is_instance_valid(ss_p) and ss_p.is_on_battlefield and ss_p.has_method("has_keyword") and bool(ss_p.has_keyword("space sculptor")):
+					card_node.set_meta("space_sector", ["Alpha", "Beta", "Gamma"][randi() % 3])
+					break
 		if etb_x_val >= 5 and card_node.has_method("has_keyword") and bool(card_node.has_keyword("ravenous")):
 			if etb_owner == local_player_id: draw_card()
 			else: _draw_opponent_card(etb_owner)
+		if card_node.has_method("has_keyword") and bool(card_node.has_keyword("sunburst")):
+			var sb_cols: Array = card_node.get_meta("colors_spent_to_cast") if card_node.has_meta("colors_spent_to_cast") else []
+			if card_node.has_meta("colors_spent_to_cast"): card_node.remove_meta("colors_spent_to_cast")
+			if not sb_cols.is_empty():
+				if MagicRules.is_creature(card_node.card_data, face_idx, card_node) and card_node.has_method("modify_counters"):
+					card_node.modify_counters(sb_cols.size())
+				elif card_node.has_method("modify_named_counter"):
+					card_node.modify_named_counter("charge", sb_cols.size())
+		var amp_n: int = int(etb_kw_n.get("amplify", 0))
+		if amp_n > 0 and card_node.has_method("modify_counters"):
+			var amp_tl: String = MagicRules.get_card_type_line(card_node.card_data, face_idx)
+			var amp_subs: Array[String] = []
+			if "—" in amp_tl:
+				for st_w in amp_tl.split("—")[1].strip_edges().split(" ", false):
+					amp_subs.append(st_w.strip_edges().to_lower())
+			var amp_h_pool: Array = hand_cards if etb_owner == local_player_id else player_hands.get(etb_owner, [])
+			var amp_matches := 0
+			for hc_a in amp_h_pool:
+				if not is_instance_valid(hc_a): continue
+				var h_tl_a: String = MagicRules.get_card_type_line(hc_a.card_data).to_lower()
+				for a_sub in amp_subs:
+					if a_sub in h_tl_a:
+						amp_matches += 1
+						break
+			if amp_matches > 0:
+				if etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var amp_ref := card_node
+					var amp_tot: int = amp_matches * amp_n
+					hud_manager.open_choice_popup("AMPLIFY %d" % amp_n, ["Reveal %d matching card(s) (+%d/+%d)" % [amp_matches, amp_tot, amp_tot], "Decline"], func(ai: int):
+						if ai == 0 and is_instance_valid(amp_ref):
+							amp_ref.modify_counters(amp_tot)
+					)
+				else:
+					card_node.modify_counters(amp_matches * amp_n)
+		var dev_n: int = int(etb_kw_n.get("devour", 0))
+		if dev_n > 0 and card_node.has_method("modify_counters"):
+			var dev_cands: Array[Node3D] = []
+			for dc_p in battlefield_non_lands:
+				if is_instance_valid(dc_p) and dc_p != card_node and dc_p.is_on_battlefield and get_card_controller_id(dc_p) == etb_owner and MagicRules.is_creature(dc_p.card_data, 0, dc_p):
+					dev_cands.append(dc_p)
+			if not dev_cands.is_empty():
+				if etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var dev_host := card_node
+					var dv_o: Array[String] = []
+					for dc2 in dev_cands: dv_o.append("Sacrifice %s" % str(dc2.card_data.get("name", "Creature")))
+					if dev_cands.size() > 1: dv_o.append("Sacrifice All %d (+%d/+%d)" % [dev_cands.size(), dev_cands.size() * dev_n, dev_cands.size() * dev_n])
+					dv_o.append("Decline")
+					hud_manager.open_choice_popup("DEVOUR %d" % dev_n, dv_o, func(dvi: int):
+						if not is_instance_valid(dev_host): return
+						if dvi >= 0 and dvi < dev_cands.size() and is_instance_valid(dev_cands[dvi]):
+							zone_manager.move_to_graveyard(dev_cands[dvi])
+							dev_host.modify_counters(dev_n)
+						elif dev_cands.size() > 1 and dvi == dev_cands.size():
+							var s_cnt := 0
+							for dc3 in dev_cands:
+								if is_instance_valid(dc3): zone_manager.move_to_graveyard(dc3); s_cnt += 1
+							if s_cnt > 0: dev_host.modify_counters(s_cnt * dev_n)
+					)
+				else:
+					for dc_ai in dev_cands:
+						if bool(dc_ai.get("is_token")):
+							zone_manager.move_to_graveyard(dc_ai)
+							card_node.modify_counters(dev_n)
+							break
+		var hw_n: int = int(etb_kw_n.get("hideaway", 0))
+		if hw_n > 0:
+			var hw_lib: Array = library_stack if etb_owner == local_player_id else player_libraries.get(etb_owner, [])
+			var hw_top: Array[Node3D] = []
+			for _hi in range(mini(hw_n, hw_lib.size())):
+				var hc_t: Node3D = hw_lib.pop_back()
+				if is_instance_valid(hc_t): hw_top.append(hc_t)
+			if not hw_top.is_empty():
+				var hw_host := card_node
+				var pick_hw := func(chosen_hw: Node3D):
+					for h_rest in hw_top:
+						if h_rest == chosen_hw and is_instance_valid(hw_host):
+							var lk_hw: Array = hw_host.get_meta("linked_exiled_cards") if hw_host.has_meta("linked_exiled_cards") else []
+							lk_hw.append(h_rest)
+							hw_host.set_meta("linked_exiled_cards", lk_hw)
+							hw_host.set_meta("hideaway_linked", true)
+							h_rest.set_meta("exiled_under_card", hw_host)
+							zone_manager.move_to_exile(h_rest)
+						elif is_instance_valid(h_rest):
+							zone_manager.move_to_bottom_library(h_rest)
+					zone_manager.update_battlefield_positions(true)
+					zone_manager.update_zone_counters()
+				if etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var hwo: Array[String] = []
+					for h_p in hw_top: hwo.append(str(h_p.card_data.get("name", "Card")))
+					hud_manager.open_choice_popup("HIDEAWAY %d — EXILE ONE" % hw_n, hwo, func(hwi: int):
+						if hwi >= 0 and hwi < hw_top.size(): pick_hw.call(hw_top[hwi])
+					)
+				else:
+					pick_hw.call(hw_top[0])
+		if MagicRules.is_creature(card_node.card_data, face_idx, card_node) and not card_node.has_meta("soulbond_partner"):
+			var self_sb: bool = card_node.has_method("has_keyword") and bool(card_node.has_keyword("soulbond"))
+			var sb_cands: Array[Node3D] = []
+			for sb_p in battlefield_non_lands:
+				if not is_instance_valid(sb_p) or sb_p == card_node or not sb_p.is_on_battlefield or get_card_controller_id(sb_p) != etb_owner: continue
+				if not MagicRules.is_creature(sb_p.card_data, 0, sb_p) or sb_p.has_meta("soulbond_partner"): continue
+				if self_sb or (sb_p.has_method("has_keyword") and bool(sb_p.has_keyword("soulbond"))):
+					sb_cands.append(sb_p)
+			if not sb_cands.is_empty():
+				var sb_host := card_node
+				var do_pair := func(partner_c: Node3D):
+					if is_instance_valid(sb_host) and is_instance_valid(partner_c):
+						sb_host.set_meta("soulbond_partner", partner_c)
+						partner_c.set_meta("soulbond_partner", sb_host)
+						run_state_based_actions()
+				if etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var sbo: Array[String] = []
+					for sbc in sb_cands: sbo.append("Pair with %s" % str(sbc.card_data.get("name", "Creature")))
+					sbo.append("Do Not Pair")
+					hud_manager.open_choice_popup("SOULBOND — PAIR CREATURE", sbo, func(sbi: int):
+						if sbi >= 0 and sbi < sb_cands.size(): do_pair.call(sb_cands[sbi])
+					)
+				else:
+					do_pair.call(sb_cands[0])
+		var champ_t: String = str(etb_pa.get("champion_type", ""))
+		if not champ_t.is_empty():
+			var champ_cands: Array[Node3D] = []
+			for cc_p in battlefield_non_lands + battlefield_lands:
+				if is_instance_valid(cc_p) and cc_p != card_node and cc_p.is_on_battlefield and get_card_controller_id(cc_p) == etb_owner and champ_t in MagicRules.get_card_type_line(cc_p.card_data).to_lower():
+					champ_cands.append(cc_p)
+			if champ_cands.is_empty():
+				zone_manager.move_to_graveyard(card_node)
+			else:
+				var champ_host := card_node
+				var do_champ := func(ex_c: Node3D):
+					if is_instance_valid(champ_host) and is_instance_valid(ex_c):
+						var lk_ch: Array = champ_host.get_meta("linked_exiled_cards") if champ_host.has_meta("linked_exiled_cards") else []
+						lk_ch.append(ex_c)
+						champ_host.set_meta("linked_exiled_cards", lk_ch)
+						var ltb_ch: Array = champ_host.get_meta("ltb_return_cards") if champ_host.has_meta("ltb_return_cards") else []
+						ltb_ch.append(ex_c)
+						champ_host.set_meta("ltb_return_cards", ltb_ch)
+						ex_c.set_meta("exiled_under_card", champ_host)
+						zone_manager.move_to_exile(ex_c)
+						zone_manager.update_battlefield_positions(true)
+				if etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var ch_o: Array[String] = []
+					for cc2 in champ_cands: ch_o.append("Exile %s" % str(cc2.card_data.get("name", champ_t)))
+					ch_o.append("Decline (Sacrifice %s)" % str(card_node.card_data.get("name", "Creature")))
+					hud_manager.open_choice_popup("CHAMPION A %s" % champ_t.to_upper(), ch_o, func(chi: int):
+						if chi >= 0 and chi < champ_cands.size(): do_champ.call(champ_cands[chi])
+						elif is_instance_valid(champ_host): zone_manager.move_to_graveyard(champ_host)
+					)
+				else:
+					do_champ.call(champ_cands[0])
+		var trib_n: int = int(etb_kw_n.get("tribute", 0))
+		if trib_n > 0:
+			var trib_paid := false
+			var opp_cands: Array[int] = []
+			for op_t in [1, 2, 3, 4]:
+				if op_t != etb_owner and not is_player_eliminated(op_t): opp_cands.append(op_t)
+			if not opp_cands.is_empty():
+				if etb_owner != local_player_id and not is_player_eliminated(local_player_id) and hud_manager and hud_manager.has_method("open_choice_popup"):
+					var trib_ref := card_node
+					hud_manager.open_choice_popup("TRIBUTE %d — %s" % [trib_n, str(card_node.card_data.get("name", "Creature")).to_upper()], ["Pay Tribute (+%d/+%d to it)" % [trib_n, trib_n], "Decline Tribute"], func(ti: int):
+						if not is_instance_valid(trib_ref): return
+						if ti == 0 and trib_ref.has_method("modify_counters"):
+							trib_ref.modify_counters(trib_n)
+							trib_ref.set_meta("tribute_paid", true)
+						else:
+							trib_ref.set_meta("tribute_paid", false)
+							check_and_queue_triggers("TRIBUTE_NOT_PAID", trib_ref)
+					)
+				else:
+					# Opponent AI pays tribute half the time or if creature is small
+					var ai_pay: bool = int(card_node.dynamic_power) <= 3
+					if ai_pay and card_node.has_method("modify_counters"):
+						card_node.modify_counters(trib_n)
+						card_node.set_meta("tribute_paid", true)
+					else:
+						card_node.set_meta("tribute_paid", false)
+						check_and_queue_triggers("TRIBUTE_NOT_PAID", card_node)
 		var bt_n: int = int(etb_kw_n.get("bloodthirst", 0))
 		if bt_n > 0 and opponents_lost_life_this_turn and card_node.has_method("modify_counters"):
 			card_node.modify_counters(bt_n)
@@ -2783,11 +3184,16 @@ func resolve_top_stack_card() -> void:
 		_apply_etb_choice_replacements(card_node, face_idx)
 		if MagicRules.is_planeswalker(card_node.card_data, face_idx) and card_node.has_method("modify_named_counter"):
 			var start_loy: int = str(MagicRules.get_card_attribute(card_node.card_data, "loyalty", "0", face_idx)).to_int()
+			if card_node.has_method("has_keyword") and bool(card_node.has_keyword("compleated")) and card_node.has_meta("phyrexian_life_paid_count"):
+				start_loy = maxi(0, start_loy - 2 * int(card_node.get_meta("phyrexian_life_paid_count")))
+				card_node.remove_meta("phyrexian_life_paid_count")
 			if start_loy > 0:
 				card_node.modify_named_counter("loyalty", start_loy)
 
 		if "land" in type_line: battlefield_lands.append(card_node)
 		elif card_node.get("attached_to") == null: battlefield_non_lands.append(card_node)
+		if zone_manager and zone_manager.has_method("tag_etb_animation"):
+			zone_manager.tag_etb_animation(card_node, "stack")
 		if MagicRules.is_saga(card_node.card_data, face_idx) and card_node.has_method("modify_named_counter"):
 			var saga_max_c: int = int(card_node.parsed_abilities.get("saga_max_chapter", 1)) if "parsed_abilities" in card_node else 1
 			var has_ra: bool = (card_node.has_method("has_keyword") and bool(card_node.has_keyword("read ahead"))) or ("read ahead" in oracle_text.to_lower())
@@ -3666,7 +4072,11 @@ func add_mana_from_ability(card_node: Node3D, ab: Dictionary, chosen_color: Stri
 	if life_cost > 0 and int(player_life.get(owner_id, 0)) <= life_cost:
 		return
 	if not mana_cost.is_empty():
-		if not can_pay_and_drain_cost(mana_cost, owner_id, {"is_activated": true}):
+		var pay_ctx_m: Dictionary = {"is_activated": true}
+		if tap_cost: pay_ctx_m["exclude_source"] = card_node
+		if not can_pay_and_drain_cost(mana_cost, owner_id, pay_ctx_m):
+			if owner_id == local_player_id and hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Not enough mana to pay %s!" % mana_cost, Color(1.0, 0.45, 0.30, 1.0))
 			return
 	if tap_cost and not card_node.is_tapped:
 		card_node.toggle_tap()
@@ -3691,9 +4101,12 @@ func add_mana_from_ability(card_node: Node3D, ab: Dictionary, chosen_color: Stri
 			spawned_cols.append(c_s)
 	else:
 		var c_pick := chosen_color if not chosen_color.is_empty() else (str(cols[0]) if not cols.is_empty() else "C")
+		var track_cmd_bonus: bool = bool(ab.get("commander_etb_counters", false)) and owner_id == local_player_id
 		for _i in range(amt):
 			if restriction.is_empty():
 				mana_pool[c_pick] += 1
+				if track_cmd_bonus:
+					commander_mana_bonus_pool[c_pick] = int(commander_mana_bonus_pool.get(c_pick, 0)) + 1
 			else:
 				restricted_mana.append({"color": c_pick, "restriction": restriction, "chosen_type": chosen_type})
 			spawned_cols.append(c_pick)
@@ -3880,6 +4293,161 @@ func cast_revealed_spell_immediately(card_node: Node3D, caster_id: int, without_
 	else:
 		_cast_card_face(card_node, 0, false)
 
+func _encode_cipher_spell(cipher_card: Node3D) -> void:
+	if not is_instance_valid(cipher_card): return
+	var c_owner: int = get_card_owner_id(cipher_card)
+	var c_cands: Array[Node3D] = []
+	for cr in battlefield_non_lands:
+		if is_instance_valid(cr) and cr.is_on_battlefield and get_card_controller_id(cr) == c_owner and MagicRules.is_creature(cr.card_data, 0, cr):
+			c_cands.append(cr)
+	if c_cands.is_empty():
+		zone_manager.move_to_graveyard(cipher_card)
+		return
+	var do_encode := func(host_c: Node3D):
+		if not is_instance_valid(cipher_card) or not is_instance_valid(host_c): return
+		var enc_arr: Array = host_c.get_meta("cipher_encoded_cards") if host_c.has_meta("cipher_encoded_cards") else []
+		enc_arr.append(cipher_card)
+		host_c.set_meta("cipher_encoded_cards", enc_arr)
+		var lk_ci: Array = host_c.get_meta("linked_exiled_cards") if host_c.has_meta("linked_exiled_cards") else []
+		lk_ci.append(cipher_card)
+		host_c.set_meta("linked_exiled_cards", lk_ci)
+		cipher_card.set_meta("exiled_under_card", host_c)
+		zone_manager.move_to_exile(cipher_card)
+		zone_manager.update_battlefield_positions(true)
+	if c_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+		var cio: Array[String] = []
+		for cc in c_cands: cio.append("Encode on %s" % str(cc.card_data.get("name", "Creature")))
+		cio.append("Decline (Graveyard)")
+		hud_manager.open_choice_popup("CIPHER — ENCODE ON CREATURE", cio, func(cii: int):
+			if cii >= 0 and cii < c_cands.size(): do_encode.call(c_cands[cii])
+			elif is_instance_valid(cipher_card): zone_manager.move_to_graveyard(cipher_card)
+		)
+	else:
+		do_encode.call(c_cands[0])
+
+func _trigger_cipher_encoded(cipher_card: Node3D, ctrl_id: int) -> void:
+	if not is_instance_valid(cipher_card): return
+	var eff_ci := str(MagicRules.get_card_attribute(cipher_card.card_data, "oracle_text", ""))
+	var req_ci := OracleParser.extract_target_requirement(eff_ci)
+	if ctrl_id == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+		hud_manager.open_choice_popup("CIPHER — CAST COPY OF %s?" % str(cipher_card.card_data.get("name", "Spell")).to_upper(), ["Cast Free Copy", "Decline"], func(ci: int):
+			if ci == 0 and is_instance_valid(cipher_card):
+				_push_ability_to_stack(cipher_card, {"effect_raw": eff_ci, "target_requirement": req_ci}, "Cipher Copy")
+		)
+	else:
+		_push_ability_to_stack(cipher_card, {"effect_raw": eff_ci, "target_requirement": req_ci}, "Cipher Copy")
+
+func _begin_haunt_exile(haunt_card: Node3D) -> void:
+	if not is_instance_valid(haunt_card): return
+	var h_owner: int = get_card_owner_id(haunt_card)
+	var creats: Array[Node3D] = []
+	for c in battlefield_non_lands:
+		if is_instance_valid(c) and c.is_on_battlefield and MagicRules.is_creature(c.card_data, 0, c):
+			creats.append(c)
+	zone_manager.move_to_exile(haunt_card)
+	if creats.is_empty(): return
+	var attach_haunt := func(tgt_v: Variant):
+		if tgt_v is Node3D and is_instance_valid(tgt_v) and is_instance_valid(haunt_card):
+			var tgt_c := tgt_v as Node3D
+			var hb: Array = tgt_c.get_meta("haunted_by_cards") if tgt_c.has_meta("haunted_by_cards") else []
+			if not (haunt_card in hb): hb.append(haunt_card)
+			tgt_c.set_meta("haunted_by_cards", hb)
+			haunt_card.set_meta("haunting_target", tgt_c)
+			var lk_h: Array = tgt_c.get_meta("linked_exiled_cards") if tgt_c.has_meta("linked_exiled_cards") else []
+			if not (haunt_card in lk_h): lk_h.append(haunt_card)
+			tgt_c.set_meta("linked_exiled_cards", lk_h)
+			haunt_card.set_meta("exiled_under_card", tgt_c)
+			zone_manager.update_battlefield_positions(true)
+	if h_owner == local_player_id and hud_manager and hud_manager.has_method("start_generic_targeting"):
+		hud_manager.start_generic_targeting("HAUNT — TARGET CREATURE", attach_haunt, "creature", haunt_card, "haunt target creature")
+	else:
+		attach_haunt.call(creats[0])
+
+func _trigger_haunt_effect(haunt_card: Node3D) -> void:
+	if not is_instance_valid(haunt_card): return
+	var h_owner: int = get_card_owner_id(haunt_card)
+	var h_ol: String = str(MagicRules.get_card_attribute(haunt_card.card_data, "oracle_text", ""))
+	for line in h_ol.split("\n"):
+		var ll := line.to_lower()
+		if "when " in ll and "creature it haunts dies" in ll and "," in line:
+			var eff_h := line.substr(line.find(",") + 1).strip_edges()
+			_push_ability_to_stack(haunt_card, {"effect_raw": eff_h, "target_requirement": OracleParser.extract_target_requirement(eff_h)}, "Haunt")
+
+func _check_recover_triggers(gy_owner: int, died_card: Node3D) -> void:
+	var gy_pool: Array = graveyard_stack if gy_owner == local_player_id else player_graveyards.get(gy_owner, [])
+	for rc in gy_pool.duplicate():
+		if not is_instance_valid(rc) or rc == died_card or not ("parsed_abilities" in rc): continue
+		var rec_cost: String = str(rc.parsed_abilities.get("kw_costs", {}).get("recover", ""))
+		if rec_cost.is_empty(): continue
+		var rc_ref: Node3D = rc as Node3D
+		if gy_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup") and can_player_potentially_afford(rec_cost, gy_owner):
+			hud_manager.open_choice_popup("RECOVER — %s (%s)?" % [str(rc.card_data.get("name", "Card")).to_upper(), rec_cost], ["Pay %s (Return to Hand)" % rec_cost, "Decline (Exile)"], func(ri: int):
+				if not is_instance_valid(rc_ref): return
+				if ri == 0 and can_pay_and_drain_cost(rec_cost, gy_owner):
+					zone_manager.move_to_hand(rc_ref)
+				else:
+					zone_manager.move_to_exile(rc_ref)
+			)
+		elif gy_owner != local_player_id and can_pay_and_drain_cost(rec_cost, gy_owner):
+			zone_manager.move_to_hand(rc_ref)
+		else:
+			zone_manager.move_to_exile(rc_ref)
+
+func turn_card_face_up(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node) or not bool(card_node.get("is_face_down")): return
+	var was_mega: bool = card_node.has_meta("cast_megamorph") and bool(card_node.get_meta("cast_megamorph"))
+	if card_node.has_meta("cast_face_down_morph"): card_node.remove_meta("cast_face_down_morph")
+	if card_node.has_meta("cast_megamorph"): card_node.remove_meta("cast_megamorph")
+	if card_node.has_meta("cast_disguise"): card_node.remove_meta("cast_disguise")
+	if card_node.has_meta("granted_ward_cost"): card_node.remove_meta("granted_ward_cost")
+	if card_node.has_method("set_face_down"): card_node.set_face_down(false)
+	if was_mega and card_node.has_method("modify_counters"): card_node.modify_counters(1)
+	EventBus.play_sfx("flip")
+	zone_manager.update_battlefield_positions(true)
+	run_state_based_actions()
+	check_and_queue_triggers("FACE_UP", card_node)
+	sync_network_state()
+
+func _can_activate_ninjutsu(card_node: Node3D, pid: int) -> bool:
+	if not is_instance_valid(card_node) or not ("parsed_abilities" in card_node): return false
+	var n_cost: String = str(card_node.parsed_abilities.get("kw_costs", {}).get("ninjutsu", ""))
+	if n_cost.is_empty(): return false
+	if not turn_manager or not turn_manager.holds_priority(pid): return false
+	if _get_unblocked_attackers(pid).is_empty(): return false
+	return can_player_potentially_afford(n_cost, pid)
+
+func _activate_ninjutsu(card_node: Node3D, pid: int) -> void:
+	var n_cost: String = str(card_node.parsed_abilities.get("kw_costs", {}).get("ninjutsu", ""))
+	var unblocked: Array[Node3D] = _get_unblocked_attackers(pid)
+	if n_cost.is_empty() or unblocked.is_empty(): return
+	var do_ninjutsu := func(atk_bounce: Node3D):
+		if not is_instance_valid(card_node) or not is_instance_valid(atk_bounce): return
+		if not can_pay_and_drain_cost(n_cost, pid, {"is_activated": true}): return
+		var tgt_pid: int = int(atk_bounce.get("attacking_target_player_id"))
+		var tgt_pw: Variant = atk_bounce.get_meta("attacking_target_planeswalker") if atk_bounce.has_meta("attacking_target_planeswalker") else null
+		zone_manager.move_to_hand(atk_bounce)
+		hand_cards.erase(card_node)
+		zone_manager.update_hand_positions(true)
+		zone_manager.move_to_battlefield_from_zone(card_node, pid, true)
+		card_node.is_tapped = true
+		card_node.rotation_degrees.y = -90.0
+		card_node.set("is_attacking", true)
+		card_node.set("attacking_target_player_id", tgt_pid)
+		if tgt_pw != null: card_node.set_meta("attacking_target_planeswalker", tgt_pw)
+		if card_node.has_method("set_combat_status"): card_node.set_combat_status("ATK -> P%d" % tgt_pid)
+		card_node.refresh_visual_status()
+		zone_manager.update_battlefield_positions(true)
+		sync_network_state()
+	if unblocked.size() == 1 or not (hud_manager and hud_manager.has_method("open_choice_popup")):
+		do_ninjutsu.call(unblocked[0])
+	else:
+		var opts: Array[String] = []
+		for ua in unblocked:
+			opts.append("%s (%d/%d)" % [str(ua.card_data.get("name", "Attacker")), int(ua.dynamic_power), int(ua.dynamic_toughness)])
+		hud_manager.open_choice_popup("NINJUTSU — RETURN UNBLOCKED ATTACKER", opts, func(idx: int):
+			if idx >= 0 and idx < unblocked.size(): do_ninjutsu.call(unblocked[idx])
+		)
+
 func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 	card_node.active_face_index = face_index
 	card_node.is_fused_cast = is_fuse
@@ -3891,6 +4459,37 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 	var is_land := "land" in type_line
 	var is_instant := MagicRules.can_cast_at_instant_speed(card_node.card_data, face_index, local_player_id, self)
 
+	if (card_node in command_zone_cards) and not card_node.has_meta("is_commander") and "parsed_abilities" in card_node and not str(card_node.parsed_abilities.get("companion_text", "")).is_empty():
+		if turn_manager and turn_manager.can_act_sorcery_speed(local_player_id) and can_player_potentially_afford("{3}", local_player_id) and hud_manager and hud_manager.has_method("open_choice_popup"):
+			hud_manager.open_choice_popup("COMPANION — %s" % str(card_node.card_data.get("name", "Companion")).to_upper(), ["Put into Hand ({3} — Sorcery)", "Cancel"], func(ci_c: int):
+				if ci_c == 0 and is_instance_valid(card_node) and can_pay_and_drain_cost("{3}", local_player_id, {"is_activated": true}):
+					command_zone_cards.erase(card_node)
+					zone_manager.move_to_hand(card_node)
+					zone_manager.update_zone_counters()
+			)
+		return
+	if not is_land and bool(player_epic_locked.get(local_player_id, false)):
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("You can't cast spells for the rest of the game (Epic)!", Color(0.95, 0.42, 0.32, 1.0))
+		return
+	if (card_node in hand_cards) and "parsed_abilities" in card_node and turn_manager and turn_manager.current_turn_phase == TurnManager.TurnPhase.UPKEEP and turn_manager.active_player_id == local_player_id and turn_manager.holds_priority(local_player_id):
+		var fc_c_str: String = str(card_node.parsed_abilities.get("forecast_cost", ""))
+		var fc_eff_str: String = str(card_node.parsed_abilities.get("forecast_effect", ""))
+		var fc_turn_k: String = "forecast_used_" + str(turn_manager.turn_number)
+		if not fc_c_str.is_empty() and not card_node.has_meta(fc_turn_k) and can_player_potentially_afford(fc_c_str, local_player_id) and hud_manager and hud_manager.has_method("open_choice_popup"):
+			hud_manager.open_choice_popup("FORECAST — %s" % str(card_node.card_data.get("name", "Card")).to_upper(), ["Activate Forecast (%s): %s" % [fc_c_str, fc_eff_str], "Cancel"], func(fi: int):
+				if fi == 0 and is_instance_valid(card_node) and can_pay_and_drain_cost(fc_c_str, local_player_id, {"is_activated": true}):
+					card_node.set_meta(fc_turn_k, true)
+					_push_ability_to_stack(card_node, {"effect_raw": fc_eff_str, "target_requirement": OracleParser.extract_target_requirement(fc_eff_str)}, "Forecast")
+			)
+			return
+	if not is_land and (card_node in hand_cards) and _can_activate_ninjutsu(card_node, local_player_id):
+		if hud_manager and hud_manager.has_method("open_choice_popup"):
+			var n_c_str: String = str(card_node.parsed_abilities.get("kw_costs", {}).get("ninjutsu", ""))
+			hud_manager.open_choice_popup(str(card_node.card_data.get("name", "Ninja")).to_upper(), ["Activate Ninjutsu (%s)" % n_c_str, "Cancel"], func(ni: int):
+				if ni == 0: _activate_ninjutsu(card_node, local_player_id)
+			)
+			return
 	if is_land:
 		if not turn_manager.can_act_sorcery_speed(local_player_id) or land_played_this_turn: return
 		land_played_this_turn = true
@@ -3915,8 +4514,14 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 	else:
 		if has_split_second_on_stack(): return
 		var can_sneak_cast: bool = _can_cast_via_sneak(card_node, face_index, local_player_id)
-		if not is_instant and not can_sneak_cast and not turn_manager.can_act_sorcery_speed(local_player_id): return
-		if (is_instant or can_sneak_cast) and not turn_manager.holds_priority(local_player_id): return
+		var off_t: String = str(card_node.parsed_abilities.get("offering_type", "")) if "parsed_abilities" in card_node else ""
+		var has_off_sac := false
+		if not off_t.is_empty():
+			for op_c in battlefield_non_lands + battlefield_lands:
+				if is_instance_valid(op_c) and op_c.is_on_battlefield and get_card_controller_id(op_c) == local_player_id and off_t in MagicRules.get_card_type_line(op_c.card_data).to_lower():
+					has_off_sac = true; break
+		if not is_instant and not can_sneak_cast and not has_off_sac and not turn_manager.can_act_sorcery_speed(local_player_id): return
+		if (is_instant or can_sneak_cast or has_off_sac) and not turn_manager.holds_priority(local_player_id): return
 		var mana_cost := ""
 		if is_fuse and MagicRules.has_multiple_faces(card_node.card_data):
 			mana_cost = str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", "", 0)) + str(MagicRules.get_card_attribute(card_node.card_data, "mana_cost", "", 1))
@@ -3960,6 +4565,48 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			var net_red_cast := ContinuousEffectsEngine.get_cost_reduction(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands) - cast_inc
 			var final_mana_cost := "{0}" if is_cmdr_free_cast else ContinuousEffectsEngine.apply_cost_reduction(raw_mana_cost, net_red_cast)
 			var alt_cands := ContinuousEffectsEngine.get_alternative_cast_options(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands, card_node in hand_cards)
+			var awk_cost_c: String = str(parsed_face.get("kw_costs", {}).get("awaken", ""))
+			var awk_num_c: int = int(parsed_face.get("kw_numbers", {}).get("awaken", 0))
+			if not awk_cost_c.is_empty() and awk_num_c > 0:
+				alt_cands.append({"label": "Awaken %d (%s)" % [awk_num_c, awk_cost_c], "cost": awk_cost_c, "tag": "cast_awaken", "awaken_n": awk_num_c})
+			var mtmte_c: String = str(parsed_face.get("kw_costs", {}).get("more than meets the eye", ""))
+			if not mtmte_c.is_empty() and MagicRules.has_multiple_faces(card_node.card_data):
+				alt_cands.append({"label": "More Than Meets the Eye — Converted (%s)" % mtmte_c, "cost": mtmte_c, "tag": "cast_converted"})
+			var mut_cost_c: String = str(parsed_face.get("kw_costs", {}).get("mutate", ""))
+			if not mut_cost_c.is_empty():
+				for mu_cr in battlefield_non_lands:
+					if is_instance_valid(mu_cr) and mu_cr.is_on_battlefield and get_card_controller_id(mu_cr) == local_player_id and MagicRules.is_creature(mu_cr.card_data, 0, mu_cr) and not ("human" in MagicRules.get_card_type_line(mu_cr.card_data).to_lower()):
+						alt_cands.append({"label": "Mutate onto %s (%s)" % [str(mu_cr.card_data.get("name", "Creature")), mut_cost_c], "cost": mut_cost_c, "tag": "cast_mutate", "mutate_target": mu_cr})
+						break
+			var emg_cost_c: String = str(parsed_face.get("emerge_cost", ""))
+			if not emg_cost_c.is_empty():
+				for em_cr in battlefield_non_lands:
+					if is_instance_valid(em_cr) and em_cr.is_on_battlefield and get_card_controller_id(em_cr) == local_player_id and MagicRules.is_creature(em_cr.card_data, 0, em_cr):
+						var em_mv: int = int(round(float(em_cr.card_data.get("cmc", 0.0))))
+						var red_em: String = ContinuousEffectsEngine.apply_cost_reduction(emg_cost_c, em_mv)
+						alt_cands.append({"label": "Emerge (Sac %s, Pay %s)" % [str(em_cr.card_data.get("name", "Creature")), red_em], "cost": red_em, "tag": "cast_emerge", "sac_card": em_cr})
+						break
+			var fr_cost_c: String = str(parsed_face.get("freerunning_cost", ""))
+			if not fr_cost_c.is_empty() and bool(combat_damage_assassin_or_cmdr.get(local_player_id, false)):
+				alt_cands.append({"label": "Freerunning (%s)" % fr_cost_c, "cost": fr_cost_c, "tag": "cast_freerunning"})
+			var prw_cost: String = str(parsed_face.get("prowl_cost", ""))
+			if not prw_cost.is_empty():
+				var dmg_subs: Array = combat_damage_subtypes_by_player.get(local_player_id, [])
+				var prw_ok: bool = ("*" in dmg_subs)
+				if not prw_ok and not dmg_subs.is_empty():
+					var c_tl_p := MagicRules.get_card_type_line(card_node.card_data, face_index).to_lower()
+					for ds in dmg_subs:
+						if str(ds) in c_tl_p: prw_ok = true; break
+				if prw_ok:
+					alt_cands.append({"label": "Prowl (%s)" % prw_cost, "cost": prw_cost, "tag": "cast_prowl"})
+			var off_type_c: String = str(parsed_face.get("offering_type", ""))
+			if not off_type_c.is_empty():
+				for op_c2 in battlefield_non_lands + battlefield_lands:
+					if is_instance_valid(op_c2) and op_c2.is_on_battlefield and get_card_controller_id(op_c2) == local_player_id and off_type_c in MagicRules.get_card_type_line(op_c2.card_data).to_lower():
+						var sac_mc: String = str(MagicRules.get_card_attribute(op_c2.card_data, "mana_cost", ""))
+						var red_off_c: String = ContinuousEffectsEngine.apply_offering_cost_reduction(final_mana_cost, sac_mc)
+						alt_cands.append({"label": "Offering (Sacrifice %s, Pay %s)" % [str(op_c2.card_data.get("name", off_type_c)), red_off_c], "cost": red_off_c, "tag": "cast_offering", "sac_card": op_c2})
+						break
 			if not is_cmdr_free_cast and not alt_cands.is_empty() and not card_node.has_meta("_alt_cost_chosen") and hud_manager and hud_manager.has_method("open_choice_popup"):
 				var ch_labels: Array = ["Normal Cost (%s)" % (final_mana_cost if not final_mana_cost.is_empty() else "Unpayable")]
 				var ch_costs: Array[String] = [final_mana_cost]
@@ -3985,11 +4632,49 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 						_self_ref.remove_meta("_alt_cost_chosen")
 						if _self_ref.has_meta("chosen_target"): _self_ref.remove_meta("chosen_target")
 						return
+					_self_ref.set_meta("colors_spent_to_cast", last_mana_colors_spent.duplicate())
+					_self_ref.set_meta("mana_spent_to_cast", last_mana_spent_amount)
+					if last_phyrexian_life_paid > 0: _self_ref.set_meta("phyrexian_life_paid_count", int(last_phyrexian_life_paid / 2))
 					_self_ref.remove_meta("_alt_cost_chosen")
+					if ac_idx > 0:
+						var chosen_ac: Dictionary = alt_cands[ac_idx - 1]
+						var ac_tag: String = str(chosen_ac.get("tag", ""))
+						if ac_tag in ["cast_morph", "cast_megamorph", "cast_disguise"]:
+							_self_ref.set_meta("cast_face_down_morph", true)
+							if ac_tag == "cast_megamorph": _self_ref.set_meta("cast_megamorph", true)
+							elif ac_tag == "cast_disguise":
+								_self_ref.set_meta("cast_disguise", true)
+								_self_ref.set_meta("granted_ward_cost", "{2}")
+							if _self_ref.has_method("set_face_down"): _self_ref.set_face_down(true)
+						if ac_tag == "cast_converted" and MagicRules.has_multiple_faces(_self_ref.card_data):
+							_self_ref.active_face_index = 1
+							if _self_ref.has_method("_apply_face_texture"): _self_ref._apply_face_texture()
+						elif ac_tag == "cast_mutate":
+							var mut_tgt_n: Variant = chosen_ac.get("mutate_target", null)
+							if mut_tgt_n is Node3D and is_instance_valid(mut_tgt_n):
+								_self_ref.set_meta("cast_mutate_target", mut_tgt_n)
+						elif ac_tag == "cast_awaken":
+							_self_ref.set_meta("cast_awaken_n", int(chosen_ac.get("awaken_n", 0)))
+						elif ac_tag == "cast_emerge":
+							var emg_sac_n: Variant = chosen_ac.get("sac_card", null)
+							if emg_sac_n is Node3D and is_instance_valid(emg_sac_n):
+								zone_manager.move_to_graveyard(emg_sac_n as Node3D)
+						elif ac_tag == "cast_offering":
+							var off_sac_n: Variant = chosen_ac.get("sac_card", null)
+							if off_sac_n is Node3D and is_instance_valid(off_sac_n):
+								zone_manager.move_to_graveyard(off_sac_n as Node3D)
 					if sac_node != null and is_instance_valid(sac_node): zone_manager.move_to_graveyard(sac_node)
 					if add_life_amt > 0: modify_life(local_player_id, -add_life_amt)
 					if _self_ref in command_zone_cards:
 						commander_cast_counts[_self_ref] = int(commander_cast_counts.get(_self_ref, 0)) + 1
+						var op_st1 := 0
+						for bk in commander_mana_bonus_pool.keys():
+							var avail_b: int = int(commander_mana_bonus_pool.get(bk, 0))
+							var rem_b: int = int(mana_pool.get(bk, 0))
+							if avail_b > rem_b:
+								op_st1 += (avail_b - rem_b)
+								commander_mana_bonus_pool[bk] = rem_b
+						if op_st1 > 0: _self_ref.set_meta("opal_palace_bonus_stacks", op_st1)
 						zone_manager.update_commander_tax_counter()
 					if _self_ref in hand_cards: _self_ref.set_meta("cast_from_hand", true)
 					exile_stack.erase(_self_ref)
@@ -4000,15 +4685,74 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 				return
 			if add_life_amt > 0 and int(player_life.get(local_player_id, 0)) <= add_life_amt:
 				return
+			if card_node.has_method("has_keyword") and bool(card_node.has_keyword("assist")):
+				for ap_id in [2, 3, 4]:
+					if not is_player_eliminated(ap_id) and can_pay_and_drain_cost("{1}", ap_id):
+						final_mana_cost = ContinuousEffectsEngine.apply_cost_reduction(final_mana_cost, 1)
+						break
 			if not can_pay_and_drain_cost(final_mana_cost, local_player_id, {"type_line": type_line, "is_commander": card_node in command_zone_cards, "is_activated": false, "is_multicolored": card_node.card_data.get("colors", []).size() > 1}):
 				if card_node.has_meta("chosen_target"): card_node.remove_meta("chosen_target")
 				return
+			card_node.set_meta("colors_spent_to_cast", last_mana_colors_spent.duplicate())
+			card_node.set_meta("mana_spent_to_cast", last_mana_spent_amount)
+			var tw_n: int = int(parsed_face.get("kw_numbers", {}).get("teamwork", 0))
+			if tw_n > 0 and hud_manager and hud_manager.has_method("open_choice_popup"):
+				var tw_cands: Array[Node3D] = []
+				var tw_pow := 0
+				for twc in battlefield_non_lands:
+					if is_instance_valid(twc) and twc.is_on_battlefield and get_card_controller_id(twc) == local_player_id and MagicRules.is_creature(twc.card_data, 0, twc) and not twc.is_tapped:
+						tw_cands.append(twc)
+						tw_pow += maxi(0, int(twc.dynamic_power))
+				if tw_pow >= tw_n:
+					var tw_ref := card_node
+					hud_manager.open_choice_popup("TEAMWORK %d" % tw_n, ["Tap Creatures (Total Power >= %d)" % tw_n, "Decline"], func(twi: int):
+						if twi == 0 and is_instance_valid(tw_ref):
+							var acc_p := 0
+							for tc_n in tw_cands:
+								if is_instance_valid(tc_n) and not tc_n.is_tapped:
+									tc_n.toggle_tap(); acc_p += maxi(0, int(tc_n.dynamic_power))
+									if acc_p >= tw_n: break
+							tw_ref.set_meta("used_teamwork", true)
+							zone_manager.update_battlefield_positions(true)
+					)
+			if last_phyrexian_life_paid > 0: card_node.set_meta("phyrexian_life_paid_count", int(last_phyrexian_life_paid / 2))
+			if ("instant" in type_line or "sorcery" in type_line) and hud_manager and hud_manager.has_method("open_choice_popup"):
+				for sp_hc in hand_cards:
+					if not is_instance_valid(sp_hc) or sp_hc == card_node or not ("parsed_abilities" in sp_hc): continue
+					var sp_c_str: String = str(sp_hc.parsed_abilities.get("kw_costs", {}).get("splice", ""))
+					var sp_t_req: String = str(sp_hc.parsed_abilities.get("splice_type", ""))
+					if sp_c_str.is_empty(): continue
+					var sp_type_ok: bool = (sp_t_req.is_empty()) or (sp_t_req in type_line) or ("instant or sorcery" in sp_t_req and ("instant" in type_line or "sorcery" in type_line))
+					if sp_type_ok and can_player_potentially_afford(sp_c_str, local_player_id):
+						var sp_name: String = str(sp_hc.card_data.get("name", "Card"))
+						var sp_ol: String = str(MagicRules.get_card_attribute(sp_hc.card_data, "oracle_text", ""))
+						var sp_clean_lines: Array[String] = []
+						for sl in sp_ol.split("\n"):
+							if not sl.to_lower().strip_edges().begins_with("splice"):
+								sp_clean_lines.append(sl)
+						var sp_eff_txt: String = "\n".join(sp_clean_lines)
+						var sp_host_ref := card_node
+						hud_manager.open_choice_popup("SPLICE %s (%s)?" % [sp_name.to_upper(), sp_c_str], ["Splice (%s)" % sp_c_str, "Do Not Splice"], func(si: int):
+							if si == 0 and is_instance_valid(sp_host_ref) and can_pay_and_drain_cost(sp_c_str, local_player_id, {"is_activated": false}):
+								var arr_s: Array = sp_host_ref.get_meta("spliced_oracle_texts") if sp_host_ref.has_meta("spliced_oracle_texts") else []
+								arr_s.append(sp_eff_txt)
+								sp_host_ref.set_meta("spliced_oracle_texts", arr_s)
+						)
+						break
 			if sac_node != null and is_instance_valid(sac_node):
 				zone_manager.move_to_graveyard(sac_node)
 			if add_life_amt > 0:
 				modify_life(local_player_id, -add_life_amt)
 			if card_node in command_zone_cards:
 				commander_cast_counts[card_node] = int(commander_cast_counts.get(card_node, 0)) + 1
+				var op_st2 := 0
+				for bk in commander_mana_bonus_pool.keys():
+					var avail_b: int = int(commander_mana_bonus_pool.get(bk, 0))
+					var rem_b: int = int(mana_pool.get(bk, 0))
+					if avail_b > rem_b:
+						op_st2 += (avail_b - rem_b)
+						commander_mana_bonus_pool[bk] = rem_b
+				if op_st2 > 0: card_node.set_meta("opal_palace_bonus_stacks", op_st2)
 				zone_manager.update_commander_tax_counter()
 			if card_node in hand_cards:
 				card_node.set_meta("cast_from_hand", true)
@@ -4246,11 +4990,82 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			else:
 				step_optional_additional_costs.call(mana_cost, effect_scope_lower)
 
+		var gift_t_c: String = str(parsed_face.get("gift_type", ""))
+		if not gift_t_c.is_empty() and not card_node.has_meta("gift_prompted"):
+			card_node.set_meta("gift_prompted", true)
+			hud_manager.open_choice_popup("GIFT A %s — %s" % [gift_t_c.to_upper(), face_name], ["Promise Gift (%s)" % gift_t_c, "No Gift"], func(gi: int):
+				if gi == 0 and is_instance_valid(card_node): card_node.set_meta("gift_promised", true)
+				_cast_card_face(card_node, face_index, is_fuse)
+			)
+			return
+		if card_node.has_meta("gift_prompted"): card_node.remove_meta("gift_prompted")
+		var spree_arr: Array = parsed_face.get("spree_modes", [])
+		var tiered_arr: Array = parsed_face.get("tiered_modes", [])
 		var modes_arr: Array = modal_info.get("modes", [])
 		var modal_cnt: int = int(modal_info.get("count", 0))
+		if not spree_arr.is_empty():
+			var sp_labels: Array[String] = []
+			for sm in spree_arr:
+				sp_labels.append("+%s — %s" % [str(sm.get("cost", "")), str(sm.get("effect_raw", ""))])
+			if spree_arr.size() >= 2:
+				sp_labels.append("Choose All Modes")
+			hud_manager.open_choice_popup("SPREE — " + face_name, sp_labels, func(si_m: int):
+				if si_m < 0 or si_m >= sp_labels.size(): return
+				var tot_sp_c := mana_cost
+				var eff_sp_m := ""
+				if spree_arr.size() >= 2 and si_m == sp_labels.size() - 1:
+					var parts_sp: Array[String] = []
+					for sm2 in spree_arr:
+						tot_sp_c = OracleParser.combine_mana_costs(tot_sp_c, str(sm2.get("cost", "")))
+						parts_sp.append(str(sm2.get("effect_raw", "")))
+					eff_sp_m = "\n".join(parts_sp)
+				else:
+					var sm1: Dictionary = spree_arr[si_m]
+					tot_sp_c = OracleParser.combine_mana_costs(tot_sp_c, str(sm1.get("cost", "")))
+					eff_sp_m = str(sm1.get("effect_raw", ""))
+				card_node.set_meta("chosen_modal_text", eff_sp_m)
+				step_optional_additional_costs.call(tot_sp_c, eff_sp_m.to_lower())
+			)
+			return
+		elif not tiered_arr.is_empty():
+			var tr_labels: Array[String] = []
+			for tm_i in tiered_arr:
+				tr_labels.append("Tier (+%s) — %s" % [str(tm_i.get("cost", "")), str(tm_i.get("effect_raw", ""))])
+			hud_manager.open_choice_popup("TIERED — " + face_name, tr_labels, func(ti_m: int):
+				if ti_m < 0 or ti_m >= tiered_arr.size(): return
+				var tm_pick: Dictionary = tiered_arr[ti_m]
+				var tot_tr_c := OracleParser.combine_mana_costs(mana_cost, str(tm_pick.get("cost", "")))
+				var eff_tr_m := str(tm_pick.get("effect_raw", ""))
+				card_node.set_meta("chosen_modal_text", eff_tr_m)
+				step_optional_additional_costs.call(tot_tr_c, eff_tr_m.to_lower())
+			)
+			return
 		if modal_cnt > 0 and not modes_arr.is_empty():
+			var esc_c: String = str(parsed_face.get("escalate_cost", ""))
 			var entw_c: String = str(parsed_face.get("entwine_cost", ""))
-			if not entw_c.is_empty():
+			if not esc_c.is_empty() and modes_arr.size() >= 2:
+				var esc_opts: Array[String] = ["1 Mode (%s)" % mana_cost]
+				var esc_costs: Array[String] = [mana_cost]
+				var cur_ec := mana_cost
+				for m_i in range(2, modes_arr.size() + 1):
+					cur_ec = OracleParser.combine_mana_costs(cur_ec, esc_c)
+					esc_opts.append("Escalate to %d Modes (%s)" % [m_i, cur_ec])
+					esc_costs.append(cur_ec)
+				hud_manager.open_choice_popup("ESCALATE — " + face_name, esc_opts, func(es_i: int):
+					if es_i < 0 or es_i >= esc_costs.size(): return
+					var picked_cnt: int = es_i + 1
+					var picked_esc_cost: String = esc_costs[es_i]
+					if picked_cnt >= modes_arr.size():
+						var all_m_e := "\n".join(modes_arr)
+						card_node.set_meta("chosen_modal_text", all_m_e)
+						step_optional_additional_costs.call(picked_esc_cost, all_m_e.to_lower())
+					else:
+						hud_manager.open_modal_choice_popup(face_name, picked_cnt, false, modes_arr, func(chosen_modal_text: String):
+							card_node.set_meta("chosen_modal_text", chosen_modal_text)
+							step_optional_additional_costs.call(picked_esc_cost, chosen_modal_text.to_lower())
+						)
+				)
+			elif not entw_c.is_empty():
 				var entw_tot := OracleParser.combine_mana_costs(mana_cost, entw_c)
 				hud_manager.open_choice_popup("ENTWINE — " + face_name, ["Choose %d Mode(s) (%s)" % [modal_cnt, mana_cost], "Entwine All Modes (%s)" % entw_tot], func(e_idx: int):
 					if e_idx == 1:
@@ -4458,6 +5273,7 @@ func _solve_mana_payment(mana_cost_str: String, payer_id: int = local_player_id,
 		var cur_life: int = int(player_life.get(payer_id, 40))
 		for card in battlefield_lands + battlefield_non_lands:
 			if not is_instance_valid(card) or card.is_tapped: continue
+			if spell_context.get("exclude_source", null) == card: continue
 			if get_card_controller_id(card) != payer_id: continue
 			var type_line := MagicRules.get_card_type_line(card.card_data).to_lower()
 			var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
@@ -4582,6 +5398,9 @@ func preview_auto_tap_sources(mana_cost_str: String, payer_id: int = local_playe
 func can_pay_and_drain_cost(mana_cost_str: String, payer_id: int = local_player_id, spell_context: Dictionary = {}) -> bool:
 	var res := _solve_mana_payment(mana_cost_str, payer_id, spell_context)
 	if not bool(res.get("can_pay", false)): return false
+	last_mana_colors_spent.clear()
+	last_phyrexian_life_paid = 0
+	last_mana_spent_amount = 0
 	var e_need: int = int(res.get("e_need", 0))
 	if e_need > 0:
 		modify_player_counter(payer_id, "energy", -e_need)
@@ -4613,17 +5432,28 @@ func can_pay_and_drain_cost(mana_cost_str: String, payer_id: int = local_player_
 	for color in colored_required:
 		var need: int = mini(int(colored_required[color]), int(active_pool[color]))
 		active_pool[color] -= need
+		if need > 0 and color in ["W", "U", "B", "R", "G"] and not (color in last_mana_colors_spent):
+			last_mana_colors_spent.append(color)
 	for options in hybrid_requirements:
 		var drained_h := false
 		for opt in options:
 			if opt != "P" and int(active_pool.get(opt, 0)) > 0:
-				active_pool[opt] -= 1; drained_h = true; break
+				active_pool[opt] -= 1; drained_h = true
+				if opt in ["W", "U", "B", "R", "G"] and not (opt in last_mana_colors_spent):
+					last_mana_colors_spent.append(opt)
+				break
 		if not drained_h and ("P" in options):
 			modify_life(payer_id, -2)
+			last_phyrexian_life_paid += 2
 	for color in ["C", "W", "U", "B", "R", "G"]:
 		while remaining_to_pay > 0 and active_pool[color] > 0:
 			active_pool[color] -= 1; remaining_to_pay -= 1
+			if color in ["W", "U", "B", "R", "G"] and not (color in last_mana_colors_spent):
+				last_mana_colors_spent.append(color)
 
+	for col_k_amt in res.get("colored_required", {}).keys():
+		last_mana_spent_amount += int(res.get("colored_required", {})[col_k_amt])
+	last_mana_spent_amount += (res.get("hybrid_requirements", []) as Array).size() + int(res.get("remaining_generic", 0))
 	if payer_id == local_player_id:
 		_clear_mana_preview()
 		EventBus.notify_mana(mana_pool)
@@ -4684,7 +5514,12 @@ func _spawn_single_token_instance(token_data: Dictionary, owner_id_override: int
 	if start_plus > 0 and token.has_method("modify_counters"):
 		var eff_sp := RulesReplacementAndStatic.apply_counter_replacements(token, "+1/+1", start_plus, self)
 		if eff_sp > 0: token.modify_counters(eff_sp)
+	if bool(token_data.get("etb_tapped", false)):
+		token.is_tapped = true
+		token.rotation_degrees.y = -90.0
 	_apply_etb_tapped_replacement(token, 0)
+	if zone_manager and zone_manager.has_method("tag_etb_animation"):
+		zone_manager.tag_etb_animation(token, "token")
 
 	var token_id := token.get_instance_id()
 	var http := HTTPRequest.new()
@@ -5452,6 +6287,11 @@ func on_spell_cast_mechanics(card_node: Node3D) -> void:
 			for p in battlefield_non_lands:
 				if is_instance_valid(p) and get_card_controller_id(p) == c_owner and p.has_method("has_keyword") and bool(p.has_keyword("prowess")):
 					p.temp_power_modifier += 1; p.temp_toughness_modifier += 1; p.refresh_visual_status()
+		var spent_inc: int = int(card_node.get_meta("mana_spent_to_cast")) if card_node.has_meta("mana_spent_to_cast") else int(round(float(card_node.card_data.get("cmc", 0.0))))
+		for p_inc in battlefield_non_lands:
+			if is_instance_valid(p_inc) and p_inc.is_on_battlefield and get_card_controller_id(p_inc) == c_owner and MagicRules.is_creature(p_inc.card_data, 0, p_inc) and p_inc.has_method("has_keyword") and bool(p_inc.has_keyword("increment")):
+				if spent_inc > int(p_inc.dynamic_power) or spent_inc > int(p_inc.dynamic_toughness):
+					if p_inc.has_method("modify_counters"): p_inc.modify_counters(1)
 		for ep in battlefield_non_lands + battlefield_lands:
 			if is_instance_valid(ep) and get_card_controller_id(ep) == c_owner and ep.has_method("has_keyword") and bool(ep.has_keyword("extort")):
 				if c_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup") and can_player_potentially_afford("{W/B}", c_owner):
@@ -5498,6 +6338,33 @@ func on_spell_cast_mechanics(card_node: Node3D) -> void:
 		var t_req_r: String = str(card_node.get_meta("target_requirement")) if card_node.has_meta("target_requirement") else ""
 		for _r in range(rep_cnt):
 			_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_r, "target_requirement": t_req_r}, "Replicate Copy", tgt_r)
+	if card_node.has_method("has_keyword") and bool(card_node.has_keyword("conspire")) and not bool(card_node.get_meta("is_conspire_copy", false)):
+		var sp_cols: Array = card_node.card_data.get("colors", [])
+		var con_cands: Array[Node3D] = []
+		for cc_n in battlefield_non_lands:
+			if not is_instance_valid(cc_n) or not cc_n.is_on_battlefield or get_card_controller_id(cc_n) != owner_id or cc_n.is_tapped: continue
+			if not MagicRules.is_creature(cc_n.card_data, 0, cc_n): continue
+			var c_cols: Array = cc_n.card_data.get("colors", [])
+			var shares_c := false
+			for sc in sp_cols:
+				if sc in c_cols: shares_c = true; break
+			if shares_c: con_cands.append(cc_n)
+		if con_cands.size() >= 2:
+			var face_idx_cn: int = int(card_node.get("active_face_index")) if "active_face_index" in card_node else 0
+			var eff_cn := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx_cn))
+			var tgt_cn: Variant = card_node.get_meta("chosen_target") if card_node.has_meta("chosen_target") else null
+			var t_req_cn: String = str(card_node.get_meta("target_requirement")) if card_node.has_meta("target_requirement") else ""
+			if owner_id == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+				hud_manager.open_choice_popup("CONSPIRE — TAP 2 CREATURES TO COPY?", ["Tap %s & %s" % [str(con_cands[0].card_data.get("name", "Creature")), str(con_cands[1].card_data.get("name", "Creature"))], "Decline"], func(ci2: int):
+					if ci2 == 0 and is_instance_valid(con_cands[0]) and is_instance_valid(con_cands[1]):
+						con_cands[0].toggle_tap(); con_cands[1].toggle_tap()
+						zone_manager.update_battlefield_positions(true)
+						_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_cn, "target_requirement": t_req_cn}, "Conspire Copy", tgt_cn)
+				)
+			elif owner_id != local_player_id:
+				con_cands[0].toggle_tap(); con_cands[1].toggle_tap()
+				zone_manager.update_battlefield_positions(true)
+				_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_cn, "target_requirement": t_req_cn}, "Conspire Copy", tgt_cn)
 	if card_node.has_meta("casualty_copied") and bool(card_node.get_meta("casualty_copied")):
 		card_node.remove_meta("casualty_copied")
 		var face_idx_c: int = int(card_node.get("active_face_index")) if "active_face_index" in card_node else 0
@@ -5527,6 +6394,47 @@ func on_spell_cast_mechanics(card_node: Node3D) -> void:
 			else:
 				remaining_d.append(trig_d)
 		delayed_spell_copy_triggers[owner_id] = remaining_d
+	if card_node.has_method("has_keyword") and bool(card_node.has_keyword("gravestorm")) and permanents_put_into_graveyard_this_turn > 0:
+		var face_idx_g: int = int(card_node.get("active_face_index")) if "active_face_index" in card_node else 0
+		var eff_g := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx_g))
+		var tgt_g: Variant = card_node.get_meta("chosen_target") if card_node.has_meta("chosen_target") else null
+		var t_req_g: String = str(card_node.get_meta("target_requirement")) if card_node.has_meta("target_requirement") else ""
+		for _g in range(permanents_put_into_graveyard_this_turn):
+			_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_g, "target_requirement": t_req_g}, "Gravestorm Copy", tgt_g)
+	var rip_n: int = int(pa.get("kw_numbers", {}).get("ripple", 0))
+	if rip_n > 0 and not bool(card_node.get_meta("is_ripple_copy", false)):
+		var rip_lib: Array = library_stack if owner_id == local_player_id else player_libraries.get(owner_id, [])
+		var spell_n: String = str(card_node.card_data.get("name", ""))
+		var rip_bottom: Array[Node3D] = []
+		for _ri in range(mini(rip_n, rip_lib.size())):
+			var top_rc: Node3D = rip_lib.pop_back()
+			if not is_instance_valid(top_rc): continue
+			if str(top_rc.card_data.get("name", "")) == spell_n:
+				top_rc.set_meta("is_ripple_copy", true)
+				cast_revealed_spell_immediately(top_rc, owner_id, true)
+			else:
+				rip_bottom.append(top_rc)
+		for rb_c in rip_bottom:
+			zone_manager.move_to_bottom_library(rb_c)
+		zone_manager.update_zone_counters()
+	if card_node.has_method("has_keyword") and bool(card_node.has_keyword("demonstrate")) and not bool(card_node.get_meta("is_demonstrate_copy", false)):
+		var face_idx_dm: int = int(card_node.get("active_face_index")) if "active_face_index" in card_node else 0
+		var eff_dm := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx_dm))
+		var tgt_dm: Variant = card_node.get_meta("chosen_target") if card_node.has_meta("chosen_target") else null
+		var t_req_dm: String = str(card_node.get_meta("target_requirement")) if card_node.has_meta("target_requirement") else ""
+		var opp_dm: int = -1
+		for op_d in [1, 2, 3, 4]:
+			if op_d != owner_id and not is_player_eliminated(op_d): opp_dm = op_d; break
+		if opp_dm > 0:
+			if owner_id == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+				hud_manager.open_choice_popup("DEMONSTRATE — %s" % str(card_node.card_data.get("name", "Spell")).to_upper(), ["Copy + Let Opponent Copy", "Decline"], func(di: int):
+					if di == 0 and is_instance_valid(card_node):
+						_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_dm, "target_requirement": t_req_dm}, "Demonstrate Copy", tgt_dm)
+						AbilityResolver.execute_effect_text(eff_dm, card_node, tgt_dm, self, opp_dm)
+				)
+			else:
+				_finalize_push_ability_to_stack(card_node, {"effect_raw": eff_dm, "target_requirement": t_req_dm}, "Demonstrate Copy", tgt_dm)
+				AbilityResolver.execute_effect_text(eff_dm, card_node, tgt_dm, self, opp_dm)
 	if bool(pa.get("has_cascade", false)):
 		var cmc_val := int(float(card_node.card_data.get("cmc", 0.0)))
 		if cmc_val > 0:
@@ -5648,14 +6556,43 @@ func save_game_to_disk(path: String = SAVE_GAME_PATH) -> bool:
 	f.store_string(JSON.stringify(snap))
 	return true
 
+func _remove_corrupted_save_file(path: String) -> void:
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
 func load_game_from_disk(path: String = SAVE_GAME_PATH) -> bool:
 	if not FileAccess.file_exists(path): return false
 	var f := FileAccess.open(path, FileAccess.READ)
-	if not f: return false
+	if not f:
+		_remove_corrupted_save_file(path)
+		return false
+	var raw_txt := f.get_as_text()
+	f.close()
 	var json := JSON.new()
-	if json.parse(f.get_as_text()) == OK and json.get_data() is Dictionary:
+	if json.parse(raw_txt) == OK and json.get_data() is Dictionary:
+		var state_d: Dictionary = json.get_data()
+		var cards_arr: Variant = state_d.get("cards", [])
+		if not (cards_arr is Array) or (cards_arr as Array).is_empty():
+			_remove_corrupted_save_file(path)
+			return false
+		var cache: Dictionary = deck_loader._load_deck_cache() if deck_loader else {}
+		if cache.is_empty():
+			_remove_corrupted_save_file(path)
+			return false
+		var saved_dks: Variant = state_d.get("deck_keys", {})
+		if saved_dks is Dictionary and not (saved_dks as Dictionary).is_empty():
+			for dk in (saved_dks as Dictionary).values():
+				var dks := str(dk).strip_edges()
+				if not dks.is_empty() and not cache.has(dks):
+					_remove_corrupted_save_file(path)
+					return false
 		mulligan_phase_active = false
-		GameSerializer.restore_state(self, json.get_data())
+		GameSerializer.restore_state(self, state_d)
+		if saved_dks is Dictionary:
+			set_meta("selected_deck_keys", (saved_dks as Dictionary).duplicate())
+		if hand_cards.is_empty() and library_stack.is_empty() and battlefield_lands.is_empty() and battlefield_non_lands.is_empty() and command_zone_cards.is_empty():
+			_remove_corrupted_save_file(path)
+			return false
 		if hud_manager:
 			if hud_manager.has_method("set_game_setup_complete"):
 				hud_manager.set_game_setup_complete(true)
@@ -5677,6 +6614,7 @@ func load_game_from_disk(path: String = SAVE_GAME_PATH) -> bool:
 			EventBus.notify_priority(turn_manager.priority_player_id, turn_manager.priority_passes_count)
 		EventBus.notify_stack(active_stack.size())
 		return true
+	_remove_corrupted_save_file(path)
 	return false
 
 var _playable_glow_queued: bool = false
@@ -5715,6 +6653,14 @@ func _is_card_face_playable(card_node: Node3D, face_idx: int, is_commander_zone:
 	var tl := MagicRules.get_card_type_line(card_node.card_data, face_idx).to_lower()
 	if "land" in tl and not is_commander_zone:
 		return turn_manager.can_act_sorcery_speed(local_player_id) and not land_played_this_turn
+	if bool(player_epic_locked.get(local_player_id, false)):
+		return false
+	if not is_commander_zone and (card_node in hand_cards) and _can_activate_ninjutsu(card_node, local_player_id):
+		return true
+	if not is_commander_zone and (card_node in hand_cards) and "parsed_abilities" in card_node and turn_manager and turn_manager.current_turn_phase == TurnManager.TurnPhase.UPKEEP and turn_manager.active_player_id == local_player_id:
+		var fc_c_p: String = str(card_node.parsed_abilities.get("forecast_cost", ""))
+		if not fc_c_p.is_empty() and not card_node.has_meta("forecast_used_" + str(turn_manager.turn_number)) and can_player_potentially_afford(fc_c_p, local_player_id):
+			return true
 	var can_sneak_now: bool = _can_cast_via_sneak(card_node, face_idx, local_player_id)
 	var is_inst: bool = MagicRules.can_cast_at_instant_speed(card_node.card_data, face_idx, local_player_id, self) or can_sneak_now
 	if not is_inst and not turn_manager.can_act_sorcery_speed(local_player_id):
@@ -5958,6 +6904,7 @@ func _on_main_child_exiting_tree(_node: Node) -> void:
 		call_deferred("resume_gameplay_after_decision")
 
 func is_decision_popup_open() -> bool:
+	if not is_inside_tree(): return false
 	if hud_manager:
 		if hud_manager.active_target_callback.is_valid(): return true
 		if hud_manager.search_canvas and is_instance_valid(hud_manager.search_canvas) and not hud_manager.search_canvas.is_queued_for_deletion(): return true
@@ -5980,6 +6927,7 @@ func is_decision_popup_open() -> bool:
 	return false
 
 func resume_gameplay_after_decision() -> void:
+	if not is_inside_tree(): return
 	if not game_started or mulligan_phase_active or is_decision_popup_open() or turn_manager == null:
 		return
 	var pid := turn_manager.priority_player_id

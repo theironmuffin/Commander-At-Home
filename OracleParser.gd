@@ -34,7 +34,7 @@ static var KEYWORD_LIST: Array[String] = [
 	"compleated", "provoke", "ingest", "sunburst", "haunt", "umbra armor", "totem armor", "epic", "cipher",
 	"jump-start", "retrace", "harmonize", "gravestorm", "myriad",
 	"plainswalk", "islandwalk", "swampwalk", "mountainwalk", "forestwalk", "nonbasic landwalk", "artifact landwalk", "legendary landwalk",
-	"start your engines!", "station", "tiered"
+	"start your engines!", "station", "tiered", "hidden agenda", "aftermath", "assist", "space sculptor", "living metal", "increment", "paradigm", "storied"
 ]
 
 static func _static_init() -> void:
@@ -173,6 +173,13 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		"cycling_type": "",
 		"affinity_type": "",
 		"champion_type": "",
+		"level_tiers": [],
+		"tiered_modes": [],
+		"craft_material": "",
+		"case_to_solve": "",
+		"case_solved_effect": "",
+		"gift_type": "",
+		"infinity_effects": [],
 		"protection_from": [],
 		"hexproof_from": [],
 		"crew_cost": 0,
@@ -208,8 +215,25 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 	var current_class_level := 1
 	var class_lvl_rx := MagicRules.rx("^((?:\\{[^\\}]+\\}|[^:])+?):\\s*Level\\s+(\\d+)\\b")
 	var lines := clean_full.split("\n")
+	var active_level_tier: Dictionary = {}
 	for line in lines:
 		var clean_line := line.strip_edges()
+		var lv_hdr := MagicRules.rx("^LEVEL\\s+(\\d+)(?:-(\\d+)|(\\+))?$").search(clean_line)
+		if lv_hdr:
+			var min_l := lv_hdr.get_string(1).to_int()
+			var max_l := 999 if not lv_hdr.get_string(3).is_empty() else (lv_hdr.get_string(2).to_int() if not lv_hdr.get_string(2).is_empty() else min_l)
+			active_level_tier = {"min_lv": min_l, "max_lv": max_l, "pow": -999, "tou": -999, "oracle": ""}
+			parsed_data["level_tiers"].append(active_level_tier)
+			continue
+		if not active_level_tier.is_empty():
+			var lv_pt := MagicRules.rx("^(\\d+)/(\\d+)$").search(clean_line)
+			if lv_pt:
+				active_level_tier["pow"] = lv_pt.get_string(1).to_int()
+				active_level_tier["tou"] = lv_pt.get_string(2).to_int()
+				continue
+			else:
+				active_level_tier["oracle"] = (str(active_level_tier["oracle"]) + "\n" + clean_line).strip_edges()
+				continue
 		if clean_line.is_empty():
 			continue
 		var line_lower := clean_line.to_lower()
@@ -444,6 +468,42 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		var cas_rx := MagicRules.rx("^casualty\\s+(\\d+)")
 		var casm := cas_rx.search(line_lower)
 		if casm: parsed_data["casualty_power"] = casm.get_string(1).to_int()
+		var tier_rx := MagicRules.rx("^[•\\-\\*]?\\s*tier\\s+\\d+\\s*(?:\\(([^\\)]+)\\)|[—\\-]+\\s*((?:\\{[^\\}]+\\})+))\\s*[—\\-]+\\s*(.+)$")
+		var tm_mode := tier_rx.search(line_lower)
+		if tm_mode:
+			var t_c := tm_mode.get_string(1) if not tm_mode.get_string(1).is_empty() else tm_mode.get_string(2)
+			parsed_data["tiered_modes"].append({"cost": t_c.to_upper(), "effect_raw": tm_mode.get_string(3).strip_edges()})
+			continue
+		var cr_rx := MagicRules.rx("^craft\\s+with\\s+([a-z0-9\\s]+?)\\s+((?:\\{[^\\}]+\\})+)")
+		var crm := cr_rx.search(line_lower)
+		if crm:
+			parsed_data["craft_material"] = crm.get_string(1).strip_edges()
+			parsed_data["kw_costs"]["craft"] = crm.get_string(2).to_upper()
+			if not ("craft" in parsed_data["keywords"]): parsed_data["keywords"].append("craft")
+			continue
+		var sol_rx := MagicRules.rx("^to\\s+solve\\s*[—-]+\\s*(.+)$")
+		var solm := sol_rx.search(line_lower)
+		if solm:
+			parsed_data["case_to_solve"] = solm.get_string(1).strip_edges()
+			continue
+		var sol_eff_rx := MagicRules.rx("^solved\\s*[—-]+\\s*(.+)$")
+		var soem := sol_eff_rx.search(line_lower)
+		if soem:
+			parsed_data["case_solved_effect"] = soem.get_string(1).strip_edges()
+			if not ("solved" in parsed_data["keywords"]): parsed_data["keywords"].append("solved")
+			continue
+		var gift_rx := MagicRules.rx("^gift\\s+(?:a|an)\\s+(.+?)(?:$|\\.|\\()")
+		var gftm := gift_rx.search(line_lower)
+		if gftm:
+			parsed_data["gift_type"] = gftm.get_string(1).strip_edges()
+			if not ("gift" in parsed_data["keywords"]): parsed_data["keywords"].append("gift")
+			continue
+		var inf_rx := MagicRules.rx("^(?:∞|infinity)\\s*[—-]+\\s*(.+)$")
+		var infm := inf_rx.search(line_lower)
+		if infm:
+			parsed_data["infinity_effects"].append(infm.get_string(1).strip_edges())
+			if not ("infinity" in parsed_data["keywords"]): parsed_data["keywords"].append("infinity")
+			continue
 		var spree_rx := MagicRules.rx("^\\+\\s*((?:\\{[^\\}]+\\})+)\\s*[—\\-]\\s*(.+)$")
 		var spm_mode := spree_rx.search(clean_line)
 		if spm_mode:
@@ -509,7 +569,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			"rampage", "bushido", "afflict", "bloodthirst", "renown", "poisonous", "toxic",
 			"absorb", "modular", "graft", "devour", "tribute", "fabricate", "backup", "frenzy",
 			"mobilize", "afterlife", "soulshift", "annihilator", "dredge", "ripple", "hideaway",
-			"adapt", "monstrosity", "firebending"
+			"adapt", "monstrosity", "firebending", "amplify", "teamwork"
 		]:
 			var n_rx := MagicRules.rx("\\b" + num_kw + "\\s+(\\d+)")
 			var nm_k := n_rx.search(line_lower)
@@ -520,7 +580,7 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		for cost_kw in [
 			"cycling", "transmute", "outlast", "scavenge", "embalm", "eternalize", "encore",
 			"disturb", "ninjutsu", "reconfigure", "fortify", "morph", "disguise", "megamorph",
-			"miracle", "recover", "splice", "sneak", "warp", "mayhem", "web-slinging", "harmonize"
+			"miracle", "recover", "splice", "sneak", "warp", "mayhem", "web-slinging", "harmonize", "aura swap", "transfigure", "level up", "mutate", "more than meets the eye", "beam me up"
 		]:
 			var c_rx := MagicRules.rx("^(?:[a-z\\s]*?)?" + cost_kw + "(?:\\s+onto[^\\{]+)?[\\s—\\-]+((?:\\{[^\\}]+\\})+)")
 			var cm_k := c_rx.search(line_lower)
@@ -528,7 +588,17 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 				parsed_data["kw_costs"][cost_kw] = cm_k.get_string(1).to_upper()
 				if cost_kw == "cycling" and line_lower.find("cycling") > 0:
 					parsed_data["cycling_type"] = line_lower.substr(0, line_lower.find("cycling")).strip_edges()
+				elif cost_kw == "splice":
+					var sp_m := MagicRules.rx("splice\\s+onto\\s+([a-z\\s]+?)\\s+\\{").search(line_lower)
+					if sp_m:
+						parsed_data["splice_type"] = sp_m.get_string(1).strip_edges()
 				if not (cost_kw in parsed_data["keywords"]): parsed_data["keywords"].append(cost_kw)
+		var awk_rx := MagicRules.rx("^awaken\\s+(\\d+)[\\s—\\-]+((?:\\{[^\\}]+\\})+)")
+		var awkm := awk_rx.search(line_lower)
+		if awkm:
+			parsed_data["kw_numbers"]["awaken"] = awkm.get_string(1).to_int()
+			parsed_data["kw_costs"]["awaken"] = awkm.get_string(2).to_upper()
+			if not ("awaken" in parsed_data["keywords"]): parsed_data["keywords"].append("awaken")
 		var reinf_rx := MagicRules.rx("^reinforce\\s+(\\d+)[\\s—\\-]+((?:\\{[^\\}]+\\})+)")
 		var rfm := reinf_rx.search(line_lower)
 		if rfm:
@@ -537,6 +607,18 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		var aff_rx := MagicRules.rx("affinity for ([a-z\\s]+?)(?:$|\\(|,|\\.)")
 		var affm := aff_rx.search(line_lower)
 		if affm: parsed_data["affinity_type"] = affm.get_string(1).strip_edges()
+		var fc_rx := MagicRules.rx("^forecast\\s*[—-]+\\s*((?:\\{[^\\}]+\\})+),\\s*reveal\\s+[^:]+:\\s*(.+)$")
+		var fcm := fc_rx.search(clean_line)
+		if fcm:
+			parsed_data["forecast_cost"] = fcm.get_string(1).to_upper()
+			parsed_data["forecast_effect"] = fcm.get_string(2).strip_edges()
+			if not ("forecast" in parsed_data["keywords"]): parsed_data["keywords"].append("forecast")
+			continue
+		var off_rx := MagicRules.rx("^([a-z\\s]+?)\\s+offering(?:$|\\s|\\(|,|\\.)")
+		var offm := off_rx.search(line_lower)
+		if offm:
+			parsed_data["offering_type"] = offm.get_string(1).strip_edges()
+			if not ("offering" in parsed_data["keywords"]): parsed_data["keywords"].append("offering")
 		var chp_rx := MagicRules.rx("^champion (?:a |an )?([a-z\\s]+?)(?:$|\\(|,|\\.)")
 		var chpm := chp_rx.search(line_lower)
 		if chpm: parsed_data["champion_type"] = chpm.get_string(1).strip_edges()
@@ -588,6 +670,55 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 
 
 
+		var exh_rx := MagicRules.rx("^exhaust\\s*[—-]+\\s*((?:\\{[^\\}]+\\})+):\\s*(.+)$")
+		var e_m := exh_rx.search(line_lower)
+		if e_m:
+			var e_eff := clean_line.substr(clean_line.find(":") + 1).strip_edges()
+			parsed_data["activated_abilities"].append({
+				"cost_raw": e_m.get_string(1).to_upper(),
+				"effect_raw": e_eff,
+				"is_equip": false,
+				"is_exhaust": true,
+				"required_class_level": current_class_level,
+				"sorcery_only": false,
+				"is_optional": false,
+				"target_requirement": extract_target_requirement(e_eff)
+			})
+			if not ("exhaust" in parsed_data["keywords"]): parsed_data["keywords"].append("exhaust")
+			continue
+		var pwr_rx := MagicRules.rx("^power-up\\s*[—-]+\\s*((?:\\{[^\\}]+\\})+):\\s*(.+)$")
+		var pm_up := pwr_rx.search(line_lower)
+		if pm_up:
+			var p_eff := clean_line.substr(clean_line.find(":") + 1).strip_edges()
+			parsed_data["activated_abilities"].append({
+				"cost_raw": pm_up.get_string(1).to_upper(),
+				"effect_raw": p_eff,
+				"is_equip": false,
+				"is_power_up": true,
+				"required_class_level": current_class_level,
+				"sorcery_only": false,
+				"is_optional": false,
+				"target_requirement": extract_target_requirement(p_eff)
+			})
+			if not ("power-up" in parsed_data["keywords"]): parsed_data["keywords"].append("power-up")
+			continue
+		var boast_rx := MagicRules.rx("^boast\\s*[—-]+\\s*((?:\\{[^\\}]+\\})+):\\s*(.+)$")
+		var b_m := boast_rx.search(line_lower)
+		if b_m:
+			var b_eff := clean_line.substr(clean_line.find(":") + 1).strip_edges()
+			parsed_data["activated_abilities"].append({
+				"cost_raw": b_m.get_string(1).to_upper(),
+				"effect_raw": b_eff,
+				"is_equip": false,
+				"is_boast": true,
+				"required_class_level": current_class_level,
+				"sorcery_only": false,
+				"is_optional": false,
+				"target_requirement": extract_target_requirement(b_eff)
+			})
+			if not ("boast" in parsed_data["keywords"]): parsed_data["keywords"].append("boast")
+			continue
+
 		# 4. Activated Ability check ("Cost: Effect") — skip static grant lines like 'Creatures you control have "{T}: ..."'
 		var is_quoted_grant: bool = ('"' in clean_line) and (' have "' in line_lower or ' has "' in line_lower or clean_line.find('"') < clean_line.find(':'))
 		var act_match := null if is_quoted_grant else ACTIVATED_REGEX.search(clean_line)
@@ -607,10 +738,16 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 		# 5. Triggered Ability check ("When/Whenever/At ..., ...")
 		var trig_match := TRIGGERED_REGEX.search(clean_line)
 		if trig_match:
+			var ev_raw := trig_match.get_string(2).strip_edges()
 			var eff := trig_match.get_string(3).strip_edges()
+			var eff_low_chk := eff.to_lower()
+			if (eff_low_chk.begins_with("except ") or eff_low_chk.begins_with("other than ")) and "," in eff:
+				var exc_c_idx := eff.find(",")
+				ev_raw += ", " + eff.substr(0, exc_c_idx).strip_edges()
+				eff = eff.substr(exc_c_idx + 1).strip_edges()
 			parsed_data["triggered_abilities"].append({
 				"condition_type": trig_match.get_string(1).strip_edges(),
-				"trigger_event_raw": trig_match.get_string(2).strip_edges(),
+				"trigger_event_raw": ev_raw,
 				"effect_raw": eff,
 				"required_class_level": current_class_level,
 				"is_optional": "you may " in eff.to_lower(),
@@ -629,7 +766,8 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 static func get_active_oracle_text_for_permanent(card_node: Node3D) -> String:
 	if card_node == null or not is_instance_valid(card_node):
 		return ""
-	var raw_oracle := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", ""))
+	var f_idx: int = int(card_node.get("active_face_index")) if ("active_face_index" in card_node) else 0
+	var raw_oracle := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", f_idx))
 	if raw_oracle.is_empty():
 		return ""
 	var pa: Dictionary = card_node.get("parsed_abilities") if ("parsed_abilities" in card_node and card_node.get("parsed_abilities") is Dictionary) else {}
@@ -975,23 +1113,11 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 			"cost_raw": cost_part,
 			"restriction": restriction,
 			"restriction_text": restriction_text,
-			"chosen_type": chosen_type
+			"chosen_type": chosen_type,
+			"commander_identity": ("commander's color identity" in eff_lower or "commanders' color identities" in eff_lower),
+			"commander_etb_counters": ("spend this mana to cast your commander" in eff_lower and "additional +1/+1 counter" in eff_lower)
 		})
 
-	if out.is_empty() and "land" in tl:
-		for c in MagicRules.get_land_colors(card_data):
-			out.append({
-				"label": "{T}: Add {%s}" % c,
-				"colors": [c] as Array[String],
-				"amount": 1,
-				"fixed_combo": [] as Array[String],
-				"tap_cost": true,
-				"mana_cost": "",
-				"life_cost": 0,
-				"sac_cost": false,
-				"restriction": "",
-				"restriction_text": ""
-			})
 	if _PARSED_MANA_CACHE.size() > 2048:
 		_PARSED_MANA_CACHE.clear()
 	var to_store: Array = []

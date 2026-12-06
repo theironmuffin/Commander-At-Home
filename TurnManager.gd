@@ -156,6 +156,8 @@ func has_local_player_interaction() -> bool:
 func _schedule_paced_auto_pass() -> void:
 	if not engine or not engine.game_started or engine.mulligan_phase_active:
 		return
+	if engine.combat_manager and bool(engine.combat_manager.get("combat_lunge_resolving")):
+		return
 	if engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
 		return
 	var key := "%d|%d|%d|%d" % [priority_player_id, int(current_turn_phase), priority_passes_count, engine.active_stack.size()]
@@ -168,7 +170,12 @@ func _schedule_paced_auto_pass() -> void:
 	if tree == null:
 		_auto_pass_key = ""
 		return
-	var delay := 0.28 if (pass_until_my_turn or pass_until_end_step) else 0.45
+	var is_yielding: bool = pass_until_my_turn or pass_until_end_step
+	var delay := 0.45 if is_yielding else 0.70
+	if engine and not engine.active_stack.is_empty():
+		delay = 0.55 if is_yielding else 0.80
+	elif engine and engine.combat_manager and engine.combat_manager.has_attackers_declared() and current_turn_phase in [TurnPhase.COMBAT_DECLARE_ATTACKERS, TurnPhase.COMBAT_DECLARE_BLOCKERS, TurnPhase.COMBAT_DAMAGE, TurnPhase.COMBAT_END]:
+		delay = 0.70 if is_yielding else 0.95
 	tree.create_timer(delay).timeout.connect(func():
 		if my_seq != _auto_pass_seq: return
 		_auto_pass_key = ""
@@ -226,6 +233,8 @@ func get_active_player_count() -> int:
 func pass_priority(from_network: bool = false) -> void:
 	if not from_network and engine and (not engine.game_started or engine.mulligan_phase_active):
 		return
+	if not from_network and engine and engine.combat_manager and bool(engine.combat_manager.get("combat_lunge_resolving")):
+		return
 	if not from_network and engine and not engine.is_network_multiplayer() and engine.has_method("is_decision_popup_open") and engine.is_decision_popup_open():
 		return
 	if not from_network and engine and current_turn_phase == TurnPhase.COMBAT_DECLARE_ATTACKERS and priority_player_id == active_player_id and engine.active_stack.is_empty():
@@ -265,7 +274,7 @@ func pass_priority(from_network: bool = false) -> void:
 			var can_drive_ai: bool = (not engine.is_network_multiplayer()) or engine.network_manager.is_hosting
 			if not paused_by_ui:
 				if engine.ai_controller and engine.ai_controller.should_ai_act_on_priority(priority_player_id):
-					engine.ai_controller.schedule_ai_action(priority_player_id)
+					engine.ai_controller.schedule_ai_action(priority_player_id, 1.45)
 				elif (priority_player_id == engine.local_player_id and not has_local_player_interaction()) or (can_drive_ai and not engine.is_human_seat(priority_player_id)):
 					_schedule_paced_auto_pass()
 		else:
@@ -356,6 +365,11 @@ func _step_single_phase() -> void:
 	match current_turn_phase:
 		TurnPhase.UNTAP:
 			engine.empty_mana_pool()
+			if "draws_this_turn_by_player" in engine: engine.draws_this_turn_by_player.clear()
+			if "draw_step_draws_this_turn_by_player" in engine: engine.draw_step_draws_this_turn_by_player.clear()
+			if "permanents_put_into_graveyard_this_turn" in engine: engine.permanents_put_into_graveyard_this_turn = 0
+			if "combat_damage_subtypes_by_player" in engine: engine.combat_damage_subtypes_by_player.clear()
+			if "combat_damage_assassin_or_cmdr" in engine: engine.combat_damage_assassin_or_cmdr.clear()
 			if "players_damaged_this_turn" in engine: engine.players_damaged_this_turn.clear()
 			if "eot_mana_bonuses" in engine: engine.eot_mana_bonuses.clear()
 			for c in engine.battlefield_non_lands + engine.battlefield_lands:
@@ -599,6 +613,13 @@ func _step_single_phase() -> void:
 				engine.set_day_night("Night")
 			elif engine.battlefield_day_night == "Night" and engine.spells_cast_this_turn >= 2:
 				engine.set_day_night("Day")
+			if "last_turn_spells_cast" in engine:
+				engine.last_turn_spells_cast = engine.spells_cast_this_turn
+			if "last_turn_max_player_spells" in engine:
+				var max_p_sp := 0
+				for sp_v in engine.spells_cast_by_player_this_turn.values():
+					max_p_sp = maxi(max_p_sp, int(sp_v))
+				engine.last_turn_max_player_spells = max_p_sp
 			engine.spells_cast_this_turn = 0
 			engine.spells_cast_by_player_this_turn = {1: 0, 2: 0, 3: 0, 4: 0}
 			engine.draws_by_player_this_turn = {1: 0, 2: 0, 3: 0, 4: 0}
@@ -724,8 +745,10 @@ func _has_beginning_of_combat_trigger() -> bool:
 							boc_trigs.append(g_tr)
 		for trig in boc_trigs:
 			var ev := str(trig.get("trigger_event_raw", "")).to_lower()
-			if "beginning of combat" in ev:
+			if "beginning of" in ev and "combat" in ev:
 				if ("on your turn" in ev or "your combat" in ev) and perm_owner != active_player_id:
+					continue
+				if "opponent" in ev and perm_owner == active_player_id:
 					continue
 				return true
 	return false

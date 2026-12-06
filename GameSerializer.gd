@@ -152,6 +152,7 @@ static func serialize_state(engine: Node) -> Dictionary:
 		"mana_pool": engine.mana_pool.duplicate(true),
 		"restricted_mana": engine.restricted_mana.duplicate(true),
 		"stack_abilities": stack_abilities_out,
+		"deck_keys": (engine.get_meta("selected_deck_keys") as Dictionary).duplicate() if (engine.has_meta("selected_deck_keys") and engine.get_meta("selected_deck_keys") is Dictionary) else {},
 		"cards": cards_out
 	}
 

@@ -44,6 +44,11 @@ static func _ensure_regex() -> void:
 
 # Evaluate conditional MTG phrases ("you control a Forest or an Island", "you control two or more other lands", etc.)
 static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, owner_id: int) -> bool:
+	var cl_w := cond_raw.strip_edges().to_lower()
+	if "no spells were cast last turn" in cl_w and engine != null and "last_turn_spells_cast" in engine:
+		return int(engine.last_turn_spells_cast) == 0
+	if ("two or more spells" in cl_w and "last turn" in cl_w) and engine != null and "last_turn_max_player_spells" in engine:
+		return int(engine.last_turn_max_player_spells) >= 2
 	if not engine: return false
 	var cond := cond_raw.to_lower().strip_edges().trim_suffix(".")
 	if cond.is_empty(): return true
@@ -243,6 +248,34 @@ static func execute_effect_text(effect_text: String, source_card: Variant = null
 			engine_main.set_meta("last_target_controller_id", engine_main.get_card_controller_id(valid_target))
 		else:
 			engine_main.set_meta("last_target_controller_id", -1)
+	if ("the same is true for" in cl_low or "if a creature you control has " in cl_low) and ("gain " in cl_low or "gains " in cl_low) and engine_main:
+		var my_creats: Array[Node3D] = []
+		for bp in engine_main.battlefield_non_lands + engine_main.battlefield_lands:
+			if is_instance_valid(bp) and bp.is_on_battlefield and engine_main.get_card_controller_id(bp) == owner_id and MagicRules.is_creature(bp.card_data, 0, bp):
+				my_creats.append(bp)
+		var cand_kws: Array[String] = []
+		for kw in ContinuousEffectsEngine.GRANTABLE_KEYWORDS:
+			if kw in cl_low:
+				cand_kws.append(kw)
+		if "landwalk" in cl_low:
+			for lw in ["plainswalk", "islandwalk", "swampwalk", "mountainwalk", "forestwalk", "nonbasic landwalk", "artifact landwalk", "legendary landwalk"]:
+				if not (lw in cand_kws): cand_kws.append(lw)
+		var shared_kws: Array[String] = []
+		for kw in cand_kws:
+			for mc in my_creats:
+				if mc.has_method("has_keyword") and bool(mc.has_keyword(kw)):
+					shared_kws.append(kw)
+					break
+		if not shared_kws.is_empty():
+			for mc in my_creats:
+				var cur_tk: Array = mc.get_meta("temp_granted_keywords") if mc.has_meta("temp_granted_keywords") else []
+				for skw in shared_kws:
+					if not (skw in cur_tk): cur_tk.append(skw)
+				mc.set_meta("temp_granted_keywords", cur_tk)
+			if engine_main.has_method("run_state_based_actions"):
+				engine_main.run_state_based_actions()
+		return
+
 	var clauses := _split_clauses(cleaned)
 
 	_run_clause_chain(clauses, 0, valid_source, valid_target, engine_main, owner_id, true)
@@ -856,9 +889,37 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		if source and is_instance_valid(source) and target is Node3D and is_instance_valid(target):
 			engine.zone_manager.attach_card_to_creature(source, target, false)
 		return
+	if ("exile " in c and "return it to the battlefield transformed" in c) or ("exile it, then return it to the battlefield transformed" in c):
+		var rt_node: Node3D = (target as Node3D) if (target is Node3D and is_instance_valid(target) and "target" in c) else source
+		if rt_node and is_instance_valid(rt_node) and rt_node.has_method("transform_card"):
+			if rt_node.has_method("clear_counters"): rt_node.clear_counters()
+			rt_node.is_tapped = false
+			rt_node.rotation_degrees.y = 0.0
+			rt_node.has_summoning_sickness = true
+			rt_node.transform_card(1, false)
+			if MagicRules.is_planeswalker(rt_node.card_data, 1) and rt_node.has_method("modify_named_counter"):
+				var pw_loy := str(MagicRules.get_card_attribute(rt_node.card_data, "loyalty", "0", 1)).to_int()
+				if pw_loy > 0:
+					rt_node.modify_named_counter("loyalty", pw_loy)
+			if engine:
+				engine.check_and_queue_triggers("ETB", rt_node)
+				engine.run_state_based_actions()
+		return
+	if c.begins_with("transform all ") or " transform all " in c:
+		if engine:
+			var want_human := "human" in c
+			for p_tr in engine.battlefield_non_lands:
+				if not is_instance_valid(p_tr) or not p_tr.has_method("transform_card"): continue
+				var pf_i: int = int(p_tr.get("active_face_index")) if "active_face_index" in p_tr else 0
+				if want_human and not ("human" in MagicRules.get_effective_type_line(p_tr.card_data, pf_i, p_tr).to_lower()): continue
+				p_tr.transform_card()
+			engine.run_state_based_actions()
+		return
 	if c.begins_with("transform") or " transform " in c:
-		if source and is_instance_valid(source) and source.has_method("transform_card"):
-			source.transform_card()
+		var tr_tgt: Node3D = (target as Node3D) if (target is Node3D and is_instance_valid(target) and "target" in c) else source
+		if tr_tgt and is_instance_valid(tr_tgt) and tr_tgt.has_method("transform_card"):
+			tr_tgt.transform_card()
+			if engine: engine.run_state_based_actions()
 		return
 	if "add " in c and engine:
 		_handle_add_mana(clause, source, engine, owner_id)
@@ -1589,10 +1650,71 @@ static func _handle_create_tokens(c: String, engine: Node, owner_id: int = 1, ta
 			"power": pow_str,
 			"toughness": tou_str,
 			"oracle_text": tok_oracle,
+			"etb_tapped": ("tapped" in c and not ("untapped" in c)),
 			"query": " ".join(query_parts)
 		}
 		for p_dest in tok_pids:
 			for i in range(amount): engine._spawn_new_token(token_dict, 1, p_dest)
+	elif "token" in c:
+		var c_q := c.replace("“", "\"").replace("”", "\"")
+		var named_rx2 := MagicRules.rx("\\bnamed\\s+([a-z0-9'\\-\\s]+?)(?:\\s+with\\b|\\.|,|$)")
+		var named_m2 := named_rx2.search(c_q)
+		var tok_name2 := "Token"
+		var exp_name2 := ""
+		if named_m2:
+			var nw2: Array[String] = []
+			for w in named_m2.get_string(1).strip_edges().split(" ", false):
+				nw2.append(w.capitalize())
+			if not nw2.is_empty():
+				tok_name2 = " ".join(nw2)
+				exp_name2 = tok_name2.to_lower()
+		var card_types2: Array[String] = ["Token"]
+		if "legendary" in c_q: card_types2.append("Legendary")
+		if "snow" in c_q: card_types2.append("Snow")
+		if "artifact" in c_q or "equipment" in c_q or "vehicle" in c_q: card_types2.append("Artifact")
+		if "enchantment" in c_q or "aura" in c_q or "role" in c_q: card_types2.append("Enchantment")
+		var subtypes2: Array[String] = []
+		for st_cand in ["equipment", "aura", "vehicle", "shard", "junk", "gold", "lander", "role"]:
+			if st_cand in c_q:
+				subtypes2.append(st_cand.capitalize())
+		if tok_name2 == "Token" and not subtypes2.is_empty():
+			tok_name2 = subtypes2[0]
+			exp_name2 = tok_name2.to_lower()
+		var tl2 := " ".join(card_types2)
+		if not subtypes2.is_empty():
+			tl2 += " — " + " ".join(subtypes2)
+		var or_parts2: Array[String] = []
+		var q_s2 := c_q.find("\"")
+		while q_s2 != -1:
+			var q_e2 := c_q.find("\"", q_s2 + 1)
+			if q_e2 == -1: break
+			var q_t2 := c_q.substr(q_s2 + 1, q_e2 - q_s2 - 1).strip_edges()
+			if not q_t2.is_empty():
+				or_parts2.append(q_t2.substr(0, 1).to_upper() + q_t2.substr(1))
+			q_s2 = c_q.find("\"", q_e2 + 1)
+		var eq_rx := MagicRules.rx("\\bequip\\s+(\\{[^\\}]+\\}|\\d+)")
+		var eq_m := eq_rx.search(c_q)
+		if eq_m:
+			var eq_cost := eq_m.get_string(1).to_upper()
+			if not eq_cost.begins_with("{"): eq_cost = "{" + eq_cost + "}"
+			var eq_line := "Equip " + eq_cost
+			if not (eq_line in or_parts2): or_parts2.append(eq_line)
+		var q_parts2: Array[String] = ["t:token"]
+		for st2 in subtypes2: q_parts2.append("t:" + st2.to_lower())
+		if "Artifact" in card_types2 and subtypes2.is_empty(): q_parts2.append("t:artifact")
+		if "Enchantment" in card_types2 and subtypes2.is_empty(): q_parts2.append("t:enchantment")
+		if not exp_name2.is_empty(): q_parts2.append('name:"%s"' % tok_name2)
+		q_parts2.append("-is:dfc")
+		var token_dict2 := {
+			"name": tok_name2,
+			"expected_token_name": exp_name2,
+			"type_line": tl2,
+			"oracle_text": "\n".join(or_parts2),
+			"etb_tapped": ("tapped" in c_q and not ("untapped" in c_q)),
+			"query": " ".join(q_parts2)
+		}
+		for p_dest in tok_pids:
+			for i in range(amount): engine._spawn_new_token(token_dict2, 1, p_dest)
 
 static func _handle_add_mana(clause: String, source: Node3D, engine: Node, owner_id: int = 1) -> void:
 	var dest_pid: int = engine.get_card_controller_id(source) if (source != null and is_instance_valid(source)) else owner_id
@@ -1734,9 +1856,17 @@ static func _resolve_affected_players(c: String, _engine: Node, owner_id: int, t
 		for pid in [1, 2, 3, 4]:
 			if pid != owner_id and is_living.call(pid): pids.append(pid)
 		return pids
-	if "that player" in c and target is int and int(target) > 0:
-		if is_living.call(int(target)): pids.append(int(target))
-		return pids
+	if "that player" in c:
+		var tp_id: int = -1
+		if target is int and int(target) > 0:
+			tp_id = int(target)
+		elif target is Node3D and is_instance_valid(target) and _engine:
+			tp_id = _engine.get_card_controller_id(target) if bool(target.get("is_on_battlefield")) else _engine.get_card_owner_id(target)
+		elif _engine and _engine.has_meta("last_target_controller_id"):
+			tp_id = int(_engine.get_meta("last_target_controller_id"))
+		if tp_id > 0:
+			if is_living.call(tp_id): pids.append(tp_id)
+			return pids
 	if "target opponent" in c or "target player" in c:
 		var tgt_pid: int = int(target) if target is int else ((owner_id % 4) + 1)
 		if includes_you and is_living.call(owner_id):
@@ -1755,9 +1885,15 @@ static func _resolve_affected_players(c: String, _engine: Node, owner_id: int, t
 		if ctrl_pid > 0 and is_living.call(ctrl_pid):
 			pids.append(ctrl_pid)
 			return pids
-	if ("that player" in c or "they " in c) and target is int:
-		var t_p: int = int(target)
-		if is_living.call(t_p):
+	if "that player" in c or "they " in c:
+		var t_p: int = -1
+		if target is int and int(target) > 0:
+			t_p = int(target)
+		elif target is Node3D and is_instance_valid(target) and _engine:
+			t_p = _engine.get_card_controller_id(target) if bool(target.get("is_on_battlefield")) else _engine.get_card_owner_id(target)
+		elif _engine and _engine.has_meta("last_target_controller_id"):
+			t_p = int(_engine.get_meta("last_target_controller_id"))
+		if t_p > 0 and is_living.call(t_p):
 			return [t_p]
 	return [owner_id]
 

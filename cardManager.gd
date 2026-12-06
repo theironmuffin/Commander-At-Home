@@ -11,20 +11,18 @@ func _ready() -> void:
 
 func load_cache_from_disk() -> Dictionary:
 	var cache := {}
+	if FileAccess.file_exists(DECK_CACHE_PATH):
+		var uf := FileAccess.open(DECK_CACHE_PATH, FileAccess.READ)
+		if uf:
+			var ujson := JSON.new()
+			if ujson.parse(uf.get_as_text()) == OK and ujson.get_data() is Dictionary:
+				return (ujson.get_data() as Dictionary).duplicate(true)
 	if FileAccess.file_exists(BUNDLED_DECK_CACHE_PATH):
 		var bf := FileAccess.open(BUNDLED_DECK_CACHE_PATH, FileAccess.READ)
 		if bf:
 			var bjson := JSON.new()
 			if bjson.parse(bf.get_as_text()) == OK and bjson.get_data() is Dictionary:
 				cache = bjson.get_data()
-	if FileAccess.file_exists(DECK_CACHE_PATH):
-		var uf := FileAccess.open(DECK_CACHE_PATH, FileAccess.READ)
-		if uf:
-			var ujson := JSON.new()
-			if ujson.parse(uf.get_as_text()) == OK and ujson.get_data() is Dictionary:
-				var u_data: Dictionary = ujson.get_data()
-				for k in u_data.keys():
-					cache[k] = u_data[k]
 	return cache
 
 func save_cache_to_disk(cache: Dictionary) -> void:
