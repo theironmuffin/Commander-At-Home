@@ -46,6 +46,7 @@ var plus_counters: int = 0
 var custom_counters: Dictionary = {}
 var marked_damage: int = 0
 var has_deathtouch_damage: bool = false
+var regeneration_shields: int = 0
 var dynamic_power: int = 0
 var dynamic_toughness: int = 0
 var is_attacking: bool = false
@@ -189,6 +190,7 @@ func _attach_bezier_backdrop(lbl: Label3D, quad_w: float, quad_h: float, is_bill
 	mi.material_override = _get_bezier_badge_mat(is_billboard)
 	mi.position = Vector3(0.0, 0.0, -0.004)
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visible = false
 	lbl.add_child(mi)
 
 func _sync_badge_backdrop(lbl: Label3D, base_w: float) -> void:
@@ -226,6 +228,7 @@ func _setup_pt_badge() -> void:
 	pt_badge_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	pt_badge_label.pixel_size = 0.0025
 	pt_badge_label.modulate = Color(1, 1, 0.8, 1)
+	pt_badge_label.visible = false
 	if BELEREN_FONT:
 		pt_badge_label.font = BELEREN_FONT
 	front_face.add_child(pt_badge_label)
@@ -315,6 +318,8 @@ func has_keyword(kw: String) -> bool:
 	var lower_kw := kw.to_lower()
 	if lower_kw == "indestructible" and has_meta("lost_indestructible_until_eot") and bool(get_meta("lost_indestructible_until_eot")):
 		return false
+	if lower_kw == "menace" and has_custom_status("Suspected"):
+		return true
 	if lower_kw in layer_granted_keywords:
 		return true
 	if abilities_removed:
@@ -370,7 +375,7 @@ func refresh_visual_status() -> void:
 	_refresh_keyword_flairs()
 	reset_dynamic_stats()
 	var is_creat := MagicRules.is_creature(card_data, active_face_index, self)
-	if is_creat and is_on_battlefield:
+	if is_creat and is_on_battlefield and not in_library:
 		pt_badge_label.visible = true
 		pt_badge_label.text = "%d/%d" % [dynamic_power, dynamic_toughness]
 		var base_p_cmp: int = MagicRules.get_base_power(card_data, active_face_index)
@@ -392,6 +397,15 @@ func refresh_visual_status() -> void:
 		if is_on_battlefield and bool(parsed_abilities.get("is_class", false)):
 			status_badge_label.visible = true
 			status_badge_label.text = "Lv.%d" % class_level
+			MagicRules.sync_label3d_shadow(status_badge_label)
+		elif is_on_battlefield and not card_data.is_empty() and MagicRules.is_room(card_data):
+			status_badge_label.visible = true
+			if unlocked_rooms.size() >= 2:
+				status_badge_label.text = "Doors 1+2"
+			elif unlocked_rooms.size() == 1:
+				status_badge_label.text = "Door %d" % (int(unlocked_rooms[0]) + 1)
+			else:
+				status_badge_label.text = "Locked"
 			MagicRules.sync_label3d_shadow(status_badge_label)
 		else:
 			status_badge_label.visible = false
@@ -466,27 +480,54 @@ func _input(event: InputEvent) -> void:
 		var swipe_up: float = _touch_down_pos.y - d_ev.position.y
 		var dx_t: float = d_ev.position.x - _touch_down_pos.x
 		var swipe_x: float = absf(dx_t)
+		var main_n := get_tree().current_scene if get_tree() else null
+		var in_hand_d: bool = main_n != null and "hand_cards" in main_n and (self in main_n.hand_cards)
+		if in_hand_d and (swipe_x > 6.0 or _hand_reordered) and swipe_x > absf(swipe_up) * 0.85:
+			_hand_reordered = true
+			_long_press_fired = true
+			set_meta("_dragging_in_hand", true)
+			if active_tween and active_tween.is_valid():
+				active_tween.kill()
+			var cam := get_viewport().get_camera_3d()
+			if cam:
+				var drag_plane := Plane(-cam.global_basis.z, _drag_start_world_pos)
+				var hit0: Variant = drag_plane.intersects_ray(cam.project_ray_origin(_drag_start_screen_pos), cam.project_ray_normal(_drag_start_screen_pos))
+				var hit1: Variant = drag_plane.intersects_ray(cam.project_ray_origin(d_ev.position), cam.project_ray_normal(d_ev.position))
+				if hit0 is Vector3 and hit1 is Vector3:
+					var world_dx: float = (hit1 as Vector3).x - (hit0 as Vector3).x
+					global_position.x = _drag_start_world_pos.x + world_dx
+					position.y = 0.06
+					position.z = 0.08
+			var hc_arr: Array = main_n.hand_cards
+			var my_i := hc_arr.find(self)
+			if my_i > 0 and is_instance_valid(hc_arr[my_i - 1]) and position.x < (hc_arr[my_i - 1] as Node3D).position.x:
+				card_reordered.emit(self, -1)
+			elif my_i >= 0 and my_i < hc_arr.size() - 1 and is_instance_valid(hc_arr[my_i + 1]) and position.x > (hc_arr[my_i + 1] as Node3D).position.x:
+				card_reordered.emit(self, 1)
+			get_viewport().set_input_as_handled()
+			return
 		if front_face and swipe_up > 0.0:
 			front_face.position.y = front_face_rest_pos.y + clampf(swipe_up * 0.0025, 0.0, 0.4)
 		if swipe_up >= 75.0 and swipe_up > swipe_x * 0.9:
 			_touch_active = false
 			_long_press_fired = true
+			if has_meta("_dragging_in_hand"): remove_meta("_dragging_in_hand")
 			if front_face: front_face.position.y = front_face_rest_pos.y
 			card_played.emit(self)
-			get_viewport().set_input_as_handled()
-		elif swipe_x >= 46.0 and swipe_x > absf(swipe_up) * 1.15:
-			_hand_reordered = true
-			_long_press_fired = true
-			_touch_down_pos.x = d_ev.position.x
-			card_reordered.emit(self, -1 if dx_t < 0.0 else 1)
 			get_viewport().set_input_as_handled()
 	elif event is InputEventScreenTouch:
 		var t_ev := event as InputEventScreenTouch
 		if not t_ev.pressed and t_ev.index == _touch_index:
 			var swipe_up: float = _touch_down_pos.y - t_ev.position.y
+			var was_reordered := _hand_reordered
 			_touch_active = false
+			if has_meta("_dragging_in_hand"): remove_meta("_dragging_in_hand")
 			if front_face: front_face.position.y = front_face_rest_pos.y
-			if not _long_press_fired and not _hand_reordered and swipe_up >= 75.0:
+			var main_node := get_tree().current_scene if get_tree() else null
+			if was_reordered and main_node and main_node.get("zone_manager"):
+				main_node.zone_manager.update_hand_positions(true)
+				get_viewport().set_input_as_handled()
+			elif not _long_press_fired and not was_reordered and swipe_up >= 75.0:
 				card_played.emit(self)
 				get_viewport().set_input_as_handled()
 
@@ -500,6 +541,8 @@ func _input_event(_camera: Camera3D, event: InputEvent, _position: Vector3, _nor
 			_hand_reordered = false
 			_touch_index = t_ev.index
 			_touch_down_pos = t_ev.position
+			_drag_start_screen_pos = t_ev.position
+			_drag_start_world_pos = global_position
 			_touch_down_time_ms = Time.get_ticks_msec()
 			card_hovered.emit(self)
 		elif _touch_active and t_ev.index == _touch_index:
@@ -760,6 +803,17 @@ func setup_library() -> void:
 	set_playable_glow(false)
 	set_target_highlight(false)
 	set_combat_status("")
+	if pt_badge_label:
+		pt_badge_label.visible = false
+		_sync_badge_backdrop(pt_badge_label, 0.24)
+	if loyalty_badge_label:
+		loyalty_badge_label.visible = false
+		_sync_badge_backdrop(loyalty_badge_label, 0.24)
+	if status_badge_label:
+		status_badge_label.visible = false
+		_sync_badge_backdrop(status_badge_label, 0.28)
+	if counter_label:
+		counter_label.visible = false
 	if _flair_root:
 		_flair_root.visible = false
 		_flair_signature = ""
@@ -837,26 +891,34 @@ func modify_named_counter(counter_type: String, delta: int) -> void:
 		custom_counters.erase(key)
 	else:
 		custom_counters[key] = next_val
-	if key == "loyalty" and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("refresh_playable_card_glows"):
+	if (key == "loyalty" or key == "defense") and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("refresh_playable_card_glows"):
 		get_tree().current_scene.call_deferred("refresh_playable_card_glows")
 	_refresh_counter_label()
 
 func get_named_counter(counter_type: String) -> int:
-	return int(custom_counters.get(counter_type.strip_edges().to_lower(), 0))
+	var key := counter_type.strip_edges().to_lower()
+	if key == "+1/+1":
+		return maxi(0, counter_amount) + int(custom_counters.get("+1/+1", 0))
+	if key == "-1/-1":
+		return maxi(0, -counter_amount) + int(custom_counters.get("-1/-1", 0))
+	return int(custom_counters.get(key, 0))
 
 func _refresh_counter_label() -> void:
 	if not counter_label: return
 	var lines: Array[String] = []
+	if regeneration_shields > 0:
+		lines.append("Regen x%d" % regeneration_shields)
 	if counter_amount != 0:
 		lines.append("%+d/%+d" % [counter_amount, counter_amount])
 	for k in custom_counters.keys():
-		if str(k) == "loyalty": continue
+		if str(k) == "loyalty" or str(k) == "defense": continue
 		lines.append("%s: %d" % [str(k).capitalize(), int(custom_counters[k])])
 	counter_label.text = "\n".join(lines)
 	MagicRules.sync_label3d_shadow(counter_label)
 	if loyalty_badge_label and is_instance_valid(loyalty_badge_label):
-		var loy_val: int = int(custom_counters.get("loyalty", 0))
-		if custom_counters.has("loyalty") or (not card_data.is_empty() and MagicRules.is_planeswalker(card_data) and is_on_battlefield):
+		var has_def: bool = custom_counters.has("defense") or (not card_data.is_empty() and MagicRules.is_battle(card_data, active_face_index) and is_on_battlefield)
+		var loy_val: int = int(custom_counters.get("defense", 0)) if has_def else int(custom_counters.get("loyalty", 0))
+		if has_def or custom_counters.has("loyalty") or (not card_data.is_empty() and MagicRules.is_planeswalker(card_data, active_face_index) and is_on_battlefield):
 			loyalty_badge_label.text = "🛡 %d" % loy_val
 			loyalty_badge_label.visible = true
 			MagicRules.sync_label3d_shadow(loyalty_badge_label)
@@ -876,7 +938,7 @@ func _refresh_counter_label() -> void:
 		counter_label.modulate = Color(0.98, 0.84, 0.36, 1)
 
 func clear_counters() -> void:
-	counter_amount = 0; plus_counters = 0; marked_damage = 0; has_deathtouch_damage = false
+	counter_amount = 0; plus_counters = 0; marked_damage = 0; has_deathtouch_damage = false; regeneration_shields = 0
 	temp_power_modifier = 0; temp_toughness_modifier = 0
 	custom_counters.clear()
 	_refresh_counter_label()
@@ -1111,6 +1173,14 @@ static var _MOTE_SHADER: Shader = null
 static var _TRAMPLE_SHADER: Shader = null
 static var _STAR_GLYPH_SHADER: Shader = null
 static var _SHEEN_SHADER: Shader = null
+static var _SHIELD_SHADER: Shader = null
+static var _CROSS_SHADER: Shader = null
+static var _RAIN_SHADER: Shader = null
+static var _SHADOW_HAZE_SHADER: Shader = null
+static var _SPEEDLINES_SHADER: Shader = null
+static var _FLASH_LIGHTNING_SHADER: Shader = null
+static var _MENACE_EYES_SHADER: Shader = null
+static var _VIGILANCE_EYE_SHADER: Shader = null
 
 static func _get_trample_shader() -> Shader:
 	if _TRAMPLE_SHADER == null:
@@ -1244,19 +1314,57 @@ func _add_flair_ring(col: Color, size: Vector2, y: float, mode: String, speed: f
 	_flair_root.add_child(mi)
 	_flair_items.append({"node": mi, "mode": mode, "speed": speed, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": y, "amp": amp})
 
-func _add_flair_blade(col: Color, offset: float) -> void:
-	var mi := MeshInstance3D.new()
+func _add_flair_blade(col: Color, offset: float, y: float = 0.21) -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, y, -0.06)
+	root.rotation_degrees = Vector3(-18.0, 0.0, -34.0 if offset == 0.0 else 34.0)
+	var blade_mat := StandardMaterial3D.new()
+	blade_mat.albedo_color = col
+	blade_mat.emission_enabled = true
+	blade_mat.emission = col
+	blade_mat.emission_energy_multiplier = 0.65
+	blade_mat.metallic = 0.90
+	blade_mat.roughness = 0.16
+	var hilt_mat := StandardMaterial3D.new()
+	hilt_mat.albedo_color = Color(0.38, 0.30, 0.16, 1.0)
+	hilt_mat.metallic = 0.80
+	hilt_mat.roughness = 0.28
+	# Tapered blade body
+	var blade := MeshInstance3D.new()
 	var bm := BoxMesh.new()
-	bm.size = Vector3(0.11, 0.015, 0.03)
-	mi.mesh = bm
-	mi.position = Vector3(0.0, 0.045, -0.44)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = col
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mi.material_override = mat
-	_flair_root.add_child(mi)
-	_flair_items.append({"node": mi, "mode": "slash", "speed": 1.6, "offset": offset, "rx": 0.0, "rz": 0.0, "y": 0.045, "amp": 0.0})
+	bm.size = Vector3(0.028, 0.24, 0.008)
+	blade.mesh = bm
+	blade.position = Vector3(0.0, 0.04, 0.0)
+	blade.material_override = blade_mat
+	root.add_child(blade)
+	# Pointed blade tip
+	var tip := MeshInstance3D.new()
+	var pm := CylinderMesh.new()
+	pm.top_radius = 0.001
+	pm.bottom_radius = 0.016
+	pm.height = 0.065
+	tip.mesh = pm
+	tip.position = Vector3(0.0, 0.19, 0.0)
+	tip.material_override = blade_mat
+	root.add_child(tip)
+	# Crossguard
+	var guard := MeshInstance3D.new()
+	var gm := BoxMesh.new()
+	gm.size = Vector3(0.105, 0.016, 0.016)
+	guard.mesh = gm
+	guard.position = Vector3(0.0, -0.085, 0.0)
+	guard.material_override = hilt_mat
+	root.add_child(guard)
+	# Grip
+	var grip := MeshInstance3D.new()
+	var grm := BoxMesh.new()
+	grm.size = Vector3(0.018, 0.065, 0.012)
+	grip.mesh = grm
+	grip.position = Vector3(0.0, -0.125, 0.0)
+	grip.material_override = hilt_mat
+	root.add_child(grip)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "slash", "speed": 1.6, "offset": offset, "rx": 0.0, "rz": 0.0, "y": y, "amp": 0.0})
 
 func _add_trample_cracks(col: Color) -> void:
 	var mi := MeshInstance3D.new()
@@ -1299,19 +1407,557 @@ func _add_indestructible_sheen() -> void:
 	mi.material_override = mat
 	_flair_root.add_child(mi)
 
+static func _get_shield_shader() -> Shader:
+	if _SHIELD_SHADER == null:
+		_SHIELD_SHADER = Shader.new()
+		_SHIELD_SHADER.code = """shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 shield_color : source_color = vec4(0.62, 0.66, 0.72, 0.46);
+uniform vec4 rim_color : source_color = vec4(0.84, 0.88, 0.94, 0.82);
+void fragment() {
+	vec2 p = (UV - vec2(0.5, 0.46)) * 2.0;
+	// Heater shield silhouette: flat/curved top, tapering to a point at bottom (UV.y = 1)
+	float y_t = clamp((p.y + 0.85) / 1.75, 0.0, 1.0);
+	float half_w = mix(0.76, 0.05, pow(y_t, 1.85));
+	float top_cap = smoothstep(-0.92, -0.78, p.y);
+	float bot_cap = 1.0 - smoothstep(0.84, 0.94, p.y);
+	float edge_x = 1.0 - smoothstep(half_w - 0.10, half_w, abs(p.x));
+	float fill = edge_x * top_cap * bot_cap;
+	float rim_x = smoothstep(half_w - 0.14, half_w - 0.04, abs(p.x)) * (1.0 - smoothstep(half_w - 0.02, half_w + 0.03, abs(p.x)));
+	float rim_top = smoothstep(-0.92, -0.84, p.y) * (1.0 - smoothstep(-0.80, -0.72, p.y)) * step(abs(p.x), half_w);
+	float rim = max(rim_x * top_cap * bot_cap, rim_top);
+	float pulse = 0.88 + 0.12 * sin(TIME * 1.8);
+	vec3 col = mix(shield_color.rgb, rim_color.rgb, clamp(rim * 1.4, 0.0, 1.0));
+	float a = max(fill * shield_color.a, rim * rim_color.a) * pulse;
+	ALBEDO = col;
+	ALPHA = clamp(a, 0.0, 1.0);
+}"""
+	return _SHIELD_SHADER
+
+static func _get_cross_shader() -> Shader:
+	if _CROSS_SHADER == null:
+		_CROSS_SHADER = Shader.new()
+		_CROSS_SHADER.code = """shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 purple_col : source_color = vec4(0.36, 0.05, 0.56, 0.95);
+uniform vec4 green_col : source_color = vec4(0.18, 0.94, 0.34, 0.98);
+void fragment() {
+	vec2 p = abs(UV - vec2(0.5)) * 2.0;
+	// Cross arms
+	float v_arm = (1.0 - smoothstep(0.15, 0.22, p.x)) * (1.0 - smoothstep(0.76, 0.86, p.y));
+	float h_arm = (1.0 - smoothstep(0.15, 0.22, p.y)) * (1.0 - smoothstep(0.76, 0.86, p.x));
+	float outer_cross = max(v_arm, h_arm);
+	float v_core = (1.0 - smoothstep(0.06, 0.11, p.x)) * (1.0 - smoothstep(0.66, 0.76, p.y));
+	float h_core = (1.0 - smoothstep(0.06, 0.11, p.y)) * (1.0 - smoothstep(0.66, 0.76, p.x));
+	float inner_cross = max(v_core, h_core);
+	float glow = exp(-length(p) * 2.6) * 0.45;
+	float pulse = 0.86 + 0.14 * sin(TIME * 2.6);
+	vec3 col = mix(purple_col.rgb * 1.15, green_col.rgb * 1.25, clamp(inner_cross, 0.0, 1.0));
+	ALBEDO = col;
+	ALPHA = clamp((outer_cross * 0.94 + glow) * pulse, 0.0, 1.0);
+}"""
+	return _CROSS_SHADER
+
+static func _get_rain_shader() -> Shader:
+	if _RAIN_SHADER == null:
+		_RAIN_SHADER = Shader.new()
+		_RAIN_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 rain_color : source_color = vec4(0.48, 0.88, 0.14, 0.90);
+void fragment() {
+	float cols = 9.0;
+	float col_id = floor(UV.x * cols);
+	float lx = fract(UV.x * cols) - 0.5;
+	float h = fract(sin(col_id * 127.1 + 31.7) * 43758.5453);
+	float spd = 1.4 + h * 1.1;
+	float y_scroll = fract(UV.y * 2.4 - TIME * spd + h * 4.0);
+	float streak = smoothstep(0.18, 0.82, y_scroll) * (1.0 - smoothstep(0.84, 0.98, y_scroll));
+	float width = 1.0 - smoothstep(0.08, 0.24, abs(lx));
+	float v_fade = smoothstep(0.0, 0.22, UV.y) * (1.0 - smoothstep(0.75, 1.0, UV.y));
+	float h_fade = smoothstep(0.0, 0.15, UV.x) * (1.0 - smoothstep(0.85, 1.0, UV.x));
+	float a = streak * width * v_fade * h_fade * rain_color.a;
+	ALBEDO = rain_color.rgb * 1.35;
+	ALPHA = clamp(a, 0.0, 1.0);
+}"""
+	return _RAIN_SHADER
+
+static func _get_shadow_haze_shader() -> Shader:
+	if _SHADOW_HAZE_SHADER == null:
+		_SHADOW_HAZE_SHADER = Shader.new()
+		_SHADOW_HAZE_SHADER.code = """shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
+void fragment() {
+	vec2 p = abs(UV - vec2(0.5)) * 2.0;
+	float box_d = max(p.x, p.y);
+	float outer_fade = 1.0 - smoothstep(0.74, 1.0, box_d);
+	float inner_fade = smoothstep(0.48, 0.82, box_d);
+	float ang = atan(UV.y - 0.5, UV.x - 0.5);
+	float wisp = 0.68 + 0.32 * sin(ang * 5.0 + TIME * 1.7) * cos(ang * 3.0 - TIME * 1.2);
+	float breathe = 0.82 + 0.18 * sin(TIME * 1.4);
+	ALBEDO = vec3(0.02, 0.02, 0.04);
+	ALPHA = clamp(outer_fade * inner_fade * wisp * breathe * 0.82, 0.0, 1.0);
+}"""
+	return _SHADOW_HAZE_SHADER
+
 func _add_defender_wall() -> void:
 	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.56, 0.045, 0.035)
-	mi.mesh = bm
-	mi.position = Vector3(0.0, 0.032, -0.45)
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.46, 0.36)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, 0.12, -0.47)
+	mi.rotation_degrees = Vector3(-18.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_shield_shader()
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+	_flair_items.append({"node": mi, "mode": "pulse", "speed": 1.4, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.12, "amp": 0.03})
+
+func _add_lifelink_halo() -> void:
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.14
+	tm.outer_radius = 0.175
+	tm.rings = 24
+	tm.ring_segments = 12
+	mi.mesh = tm
+	mi.position = Vector3(0.0, 0.22, -0.10)
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.56, 0.66, 0.80, 0.90)
+	mat.albedo_color = Color(1.0, 0.86, 0.28, 0.96)
 	mat.emission_enabled = true
-	mat.emission = Color(0.45, 0.58, 0.78)
-	mat.emission_energy_multiplier = 0.45
-	mat.metallic = 0.45
-	mat.roughness = 0.35
+	mat.emission = Color(1.0, 0.80, 0.20)
+	mat.emission_energy_multiplier = 0.95
+	mat.metallic = 0.70
+	mat.roughness = 0.18
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+	_flair_items.append({"node": mi, "mode": "spin", "speed": 1.1, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.22, "amp": 0.0})
+
+func _add_deathtouch_horns() -> void:
+	var horn_mat := StandardMaterial3D.new()
+	horn_mat.albedo_color = Color(0.28, 0.04, 0.48, 1.0)
+	horn_mat.emission_enabled = true
+	horn_mat.emission = Color(0.36, 0.06, 0.62)
+	horn_mat.emission_energy_multiplier = 0.65
+	horn_mat.metallic = 0.35
+	horn_mat.roughness = 0.30
+	for side in [-1.0, 1.0]:
+		var h_root := Node3D.new()
+		h_root.position = Vector3(side * 0.16, 0.05, -0.34)
+		h_root.rotation_degrees = Vector3(12.0, 0.0, -side * 16.0)
+		# Lower horn segment
+		var base_seg := MeshInstance3D.new()
+		var cm1 := CylinderMesh.new()
+		cm1.top_radius = 0.022
+		cm1.bottom_radius = 0.036
+		cm1.height = 0.12
+		base_seg.mesh = cm1
+		base_seg.position = Vector3(0.0, 0.06, 0.0)
+		base_seg.material_override = horn_mat
+		h_root.add_child(base_seg)
+		# Curved upper tip curving inward & forward
+		var tip_seg := MeshInstance3D.new()
+		var cm2 := CylinderMesh.new()
+		cm2.top_radius = 0.002
+		cm2.bottom_radius = 0.022
+		cm2.height = 0.13
+		tip_seg.mesh = cm2
+		tip_seg.position = Vector3(-side * 0.022, 0.165, -0.015)
+		tip_seg.rotation_degrees = Vector3(-14.0, 0.0, side * 24.0)
+		tip_seg.material_override = horn_mat
+		h_root.add_child(tip_seg)
+		_flair_root.add_child(h_root)
+
+func _add_toxic_rain() -> void:
+	for ang_y in [-25.0, 25.0]:
+		var mi := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.56, 0.30)
+		mi.mesh = qm
+		mi.position = Vector3(0.0, 0.21, 0.0)
+		mi.rotation_degrees = Vector3(-15.0, ang_y, 0.0)
+		var mat := ShaderMaterial.new()
+		mat.shader = _get_rain_shader()
+		mi.material_override = mat
+		_flair_root.add_child(mi)
+
+static func _get_speedlines_shader() -> Shader:
+	if _SPEEDLINES_SHADER == null:
+		_SPEEDLINES_SHADER = Shader.new()
+		_SPEEDLINES_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 line_color : source_color = vec4(1.0, 0.16, 0.12, 0.92);
+void fragment() {
+	vec2 p = (UV - vec2(0.5)) * 2.0;
+	float r = length(p);
+	float ang = atan(p.y, p.x);
+	float sector = floor(ang * 14.0);
+	float h = fract(sin(sector * 91.7 + 17.3) * 43758.5453);
+	float ray = pow(max(0.0, sin(ang * 28.0 + h * 6.283)), 6.0);
+	float streak = fract(r * 2.2 - TIME * (3.6 + h * 2.4) + h * 3.0);
+	float dash = smoothstep(0.15, 0.55, streak) * (1.0 - smoothstep(0.75, 0.98, streak));
+	float outer_mask = smoothstep(0.45, 0.72, r) * (1.0 - smoothstep(0.86, 1.08, r));
+	float a = ray * (0.45 + 0.55 * dash) * outer_mask * line_color.a;
+	ALBEDO = mix(line_color.rgb, vec3(1.0, 0.55, 0.25), dash * 0.45) * 1.35;
+	ALPHA = clamp(a, 0.0, 1.0);
+}"""
+	return _SPEEDLINES_SHADER
+
+func _add_silver_sword() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, 0.22, -0.04)
+	root.rotation_degrees = Vector3(-16.0, 0.0, -32.0)
+	var silver := StandardMaterial3D.new()
+	silver.albedo_color = Color(0.88, 0.92, 0.98, 1.0)
+	silver.emission_enabled = true
+	silver.emission = Color(0.70, 0.80, 0.95)
+	silver.emission_energy_multiplier = 0.55
+	silver.metallic = 0.92
+	silver.roughness = 0.16
+	var hilt_mat := StandardMaterial3D.new()
+	hilt_mat.albedo_color = Color(0.42, 0.46, 0.54, 1.0)
+	hilt_mat.metallic = 0.85
+	hilt_mat.roughness = 0.28
+	# Blade
+	var blade := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.032, 0.30, 0.010)
+	blade.mesh = bm
+	blade.position = Vector3(0.0, 0.06, 0.0)
+	blade.material_override = silver
+	root.add_child(blade)
+	# Crossguard
+	var guard := MeshInstance3D.new()
+	var gm := BoxMesh.new()
+	gm.size = Vector3(0.11, 0.018, 0.018)
+	guard.mesh = gm
+	guard.position = Vector3(0.0, -0.09, 0.0)
+	guard.material_override = hilt_mat
+	root.add_child(guard)
+	# Grip + pommel
+	var grip := MeshInstance3D.new()
+	var grm := BoxMesh.new()
+	grm.size = Vector3(0.020, 0.075, 0.014)
+	grip.mesh = grm
+	grip.position = Vector3(0.0, -0.135, 0.0)
+	grip.material_override = hilt_mat
+	root.add_child(grip)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "spin", "speed": 1.0, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.22, "amp": 0.0})
+
+func _add_red_crown() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, 0.23, -0.08)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.14, 0.16, 1.0)
+	mat.emission_enabled = true
+	mat.emission = Color(0.92, 0.10, 0.14)
+	mat.emission_energy_multiplier = 0.85
+	mat.metallic = 0.65
+	mat.roughness = 0.22
+	# Crown base ring
+	var band := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.085
+	tm.outer_radius = 0.108
+	tm.rings = 20
+	tm.ring_segments = 8
+	band.mesh = tm
+	band.material_override = mat
+	root.add_child(band)
+	# 5 crown points
+	for i in range(5):
+		var ang := float(i) * TAU / 5.0
+		var spike := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.002
+		pm.bottom_radius = 0.020
+		pm.height = 0.065
+		spike.mesh = pm
+		spike.position = Vector3(cos(ang) * 0.095, 0.036, sin(ang) * 0.095)
+		spike.material_override = mat
+		root.add_child(spike)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "spin", "speed": 1.2, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.23, "amp": 0.0})
+
+func _add_haste_speedlines() -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.92, 1.20)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, 0.008, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_speedlines_shader()
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+
+static func _get_flash_lightning_shader() -> Shader:
+	if _FLASH_LIGHTNING_SHADER == null:
+		_FLASH_LIGHTNING_SHADER = Shader.new()
+		_FLASH_LIGHTNING_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 bolt_color : source_color = vec4(0.42, 0.90, 1.0, 0.78);
+void fragment() {
+	vec2 uv = UV;
+	float t = floor(TIME * 7.0);
+	float burst = step(0.52, fract(sin(t * 43.17) * 43758.5453));
+	float seed = fract(sin(t * 19.31 + 5.7) * 19283.41);
+	// Primary diagonal bolt across card
+	float jag1 = sin(uv.y * 22.0 + seed * 18.0) * 0.06 + sin(uv.y * 47.0 - t * 3.1) * 0.025;
+	float d1 = abs((uv.x - (0.25 + 0.50 * uv.y + jag1)) - (seed - 0.5) * 0.25);
+	float b1 = exp(-d1 * 55.0) * 0.95;
+	// Secondary cross-arc
+	float jag2 = sin(uv.x * 26.0 - seed * 14.0) * 0.05 + cos(uv.x * 53.0 + t * 2.7) * 0.02;
+	float d2 = abs((uv.y - (0.68 - 0.35 * uv.x + jag2)) + (seed - 0.5) * 0.20);
+	float b2 = exp(-d2 * 60.0) * 0.65;
+	float edge_fade = smoothstep(0.0, 0.08, uv.x) * (1.0 - smoothstep(0.92, 1.0, uv.x)) * smoothstep(0.0, 0.08, uv.y) * (1.0 - smoothstep(0.92, 1.0, uv.y));
+	float intensity = (b1 + b2) * edge_fade * (0.22 + 0.78 * burst);
+	ALBEDO = mix(bolt_color.rgb, vec3(0.95, 0.98, 1.0), clamp(intensity, 0.0, 1.0)) * 1.25;
+	ALPHA = clamp(intensity * bolt_color.a, 0.0, 1.0);
+}"""
+	return _FLASH_LIGHTNING_SHADER
+
+static func _get_menace_eyes_shader() -> Shader:
+	if _MENACE_EYES_SHADER == null:
+		_MENACE_EYES_SHADER = Shader.new()
+		_MENACE_EYES_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 eye_color : source_color = vec4(1.0, 0.14, 0.10, 0.96);
+void fragment() {
+	vec2 p = (UV - vec2(0.5)) * 2.0;
+	// Mirror X to draw twin slanted menacing eyes
+	vec2 ep = vec2(abs(p.x) - 0.36, p.y);
+	// Slant inward toward center
+	float ang = -0.36;
+	vec2 rot_p = vec2(ep.x * cos(ang) - ep.y * sin(ang), ep.x * sin(ang) + ep.y * cos(ang));
+	float eye_shape = length(vec2(rot_p.x / 0.24, rot_p.y / 0.095));
+	float core = 1.0 - smoothstep(0.55, 0.95, eye_shape);
+	float glow = exp(-eye_shape * eye_shape * 1.8) * 0.65;
+	float slit = 1.0 - smoothstep(0.04, 0.09, abs(rot_p.x)) * (1.0 - step(0.18, abs(rot_p.y)));
+	float pulse = 0.80 + 0.20 * sin(TIME * 2.8);
+	vec3 col = mix(eye_color.rgb, vec3(1.0, 0.55, 0.20), core * 0.6);
+	ALBEDO = col * (1.3 - slit * 0.35);
+	ALPHA = clamp((core + glow) * pulse * eye_color.a, 0.0, 1.0);
+}"""
+	return _MENACE_EYES_SHADER
+
+static func _get_vigilance_eye_shader() -> Shader:
+	if _VIGILANCE_EYE_SHADER == null:
+		_VIGILANCE_EYE_SHADER = Shader.new()
+		_VIGILANCE_EYE_SHADER.code = """shader_type spatial;
+render_mode blend_add, depth_draw_never, cull_disabled, unshaded;
+uniform vec4 silver_col : source_color = vec4(0.86, 0.92, 1.0, 0.95);
+uniform vec4 gold_col : source_color = vec4(1.0, 0.88, 0.42, 0.95);
+void fragment() {
+	vec2 p = (UV - vec2(0.5)) * 2.0;
+	// Almond eye outline
+	float top_arc = 0.42 * (1.0 - p.x * p.x * 1.35);
+	float in_eye = step(abs(p.x), 0.86) * smoothstep(top_arc + 0.06, top_arc - 0.02, abs(p.y));
+	float rim = step(abs(p.x), 0.88) * exp(-abs(abs(p.y) - max(0.0, top_arc)) * 16.0);
+	// Iris & pupil
+	float r = length(p);
+	float iris = exp(-abs(r - 0.22) * 14.0) * in_eye;
+	float pupil = (1.0 - smoothstep(0.07, 0.12, r)) * in_eye;
+	float gleam = exp(-length(p - vec2(-0.08, -0.07)) * 24.0) * in_eye;
+	float pulse = 0.86 + 0.14 * sin(TIME * 1.9);
+	vec3 col = mix(silver_col.rgb, gold_col.rgb, clamp(iris + gleam, 0.0, 1.0));
+	float a = max(rim * 0.92, max(iris * 0.95, max(pupil * 0.70, gleam))) * pulse;
+	ALBEDO = col * 1.25;
+	ALPHA = clamp(a * silver_col.a, 0.0, 1.0);
+}"""
+	return _VIGILANCE_EYE_SHADER
+
+func _add_vigilance_eye() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, 0.22, -0.06)
+	var sclera_mat := StandardMaterial3D.new()
+	sclera_mat.albedo_color = Color(0.96, 0.97, 1.0, 1.0)
+	sclera_mat.emission_enabled = true
+	sclera_mat.emission = Color(0.75, 0.82, 0.95)
+	sclera_mat.emission_energy_multiplier = 0.25
+	sclera_mat.roughness = 0.18
+	var iris_mat := StandardMaterial3D.new()
+	iris_mat.albedo_color = Color(0.96, 0.78, 0.24, 1.0)
+	iris_mat.emission_enabled = true
+	iris_mat.emission = Color(1.0, 0.82, 0.30)
+	iris_mat.emission_energy_multiplier = 0.65
+	iris_mat.metallic = 0.35
+	iris_mat.roughness = 0.15
+	var pupil_mat := StandardMaterial3D.new()
+	pupil_mat.albedo_color = Color(0.03, 0.03, 0.05, 1.0)
+	pupil_mat.roughness = 0.10
+	# Eyeball
+	var ball := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = 0.068
+	sm.height = 0.136
+	ball.mesh = sm
+	ball.scale = Vector3(1.12, 0.92, 0.95)
+	ball.material_override = sclera_mat
+	root.add_child(ball)
+	# Iris (facing forward/up toward camera)
+	var iris := MeshInstance3D.new()
+	var im := SphereMesh.new()
+	im.radius = 0.038
+	im.height = 0.076
+	iris.mesh = im
+	iris.scale = Vector3(1.0, 1.0, 0.35)
+	iris.position = Vector3(0.0, 0.015, 0.056)
+	iris.material_override = iris_mat
+	root.add_child(iris)
+	# Pupil
+	var pupil := MeshInstance3D.new()
+	var pm := SphereMesh.new()
+	pm.radius = 0.018
+	pm.height = 0.036
+	pupil.mesh = pm
+	pupil.scale = Vector3(1.0, 1.0, 0.35)
+	pupil.position = Vector3(0.0, 0.018, 0.068)
+	pupil.material_override = pupil_mat
+	root.add_child(pupil)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "spin", "speed": 0.9, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.22, "amp": 0.0})
+
+func _add_menace_eyes() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, 0.20, -0.22)
+	var sclera_mat := StandardMaterial3D.new()
+	sclera_mat.albedo_color = Color(0.95, 0.78, 0.78, 1.0)
+	sclera_mat.emission_enabled = true
+	sclera_mat.emission = Color(0.55, 0.08, 0.08)
+	sclera_mat.emission_energy_multiplier = 0.35
+	sclera_mat.roughness = 0.22
+	var iris_mat := StandardMaterial3D.new()
+	iris_mat.albedo_color = Color(1.0, 0.16, 0.10, 1.0)
+	iris_mat.emission_enabled = true
+	iris_mat.emission = Color(1.0, 0.14, 0.08)
+	iris_mat.emission_energy_multiplier = 0.95
+	iris_mat.roughness = 0.15
+	var pupil_mat := StandardMaterial3D.new()
+	pupil_mat.albedo_color = Color(0.02, 0.01, 0.02, 1.0)
+	var brow_mat := StandardMaterial3D.new()
+	brow_mat.albedo_color = Color(0.18, 0.02, 0.03, 1.0)
+	brow_mat.roughness = 0.45
+	for side in [-1.0, 1.0]:
+		var eye := Node3D.new()
+		eye.position = Vector3(side * 0.095, 0.0, 0.0)
+		# Eyeball
+		var ball := MeshInstance3D.new()
+		var sm := SphereMesh.new()
+		sm.radius = 0.048
+		sm.height = 0.096
+		ball.mesh = sm
+		ball.scale = Vector3(1.15, 0.88, 0.92)
+		ball.material_override = sclera_mat
+		eye.add_child(ball)
+		# Crimson Iris
+		var iris := MeshInstance3D.new()
+		var im := SphereMesh.new()
+		im.radius = 0.029
+		im.height = 0.058
+		iris.mesh = im
+		iris.scale = Vector3(1.0, 1.0, 0.35)
+		iris.position = Vector3(0.0, 0.008, 0.040)
+		iris.material_override = iris_mat
+		eye.add_child(iris)
+		# Vertical slit pupil
+		var slit := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.010, 0.042, 0.014)
+		slit.mesh = bm
+		slit.position = Vector3(0.0, 0.008, 0.048)
+		slit.material_override = pupil_mat
+		eye.add_child(slit)
+		# Scowling brow
+		var brow := MeshInstance3D.new()
+		var brm := BoxMesh.new()
+		brm.size = Vector3(0.11, 0.018, 0.035)
+		brow.mesh = brm
+		brow.position = Vector3(0.0, 0.038, 0.026)
+		brow.rotation_degrees = Vector3(0.0, 0.0, -side * 22.0)
+		brow.material_override = brow_mat
+		eye.add_child(brow)
+		root.add_child(eye)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "pulse", "speed": 2.0, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.20, "amp": 0.06})
+
+func _add_reach_bow() -> void:
+	var root := Node3D.new()
+	root.position = Vector3(0.0, 0.22, -0.04)
+	root.rotation_degrees = Vector3(-16.0, 0.0, -25.0)
+	var bow_mat := StandardMaterial3D.new()
+	bow_mat.albedo_color = Color(0.24, 0.78, 0.44, 1.0)
+	bow_mat.emission_enabled = true
+	bow_mat.emission = Color(0.18, 0.72, 0.38)
+	bow_mat.emission_energy_multiplier = 0.55
+	bow_mat.metallic = 0.55
+	bow_mat.roughness = 0.28
+	var str_mat := StandardMaterial3D.new()
+	str_mat.albedo_color = Color(0.88, 0.96, 0.92, 0.95)
+	str_mat.emission_enabled = true
+	str_mat.emission = Color(0.75, 0.95, 0.85)
+	str_mat.emission_energy_multiplier = 0.45
+	# Curved bow stave (5 angled segments forming a D-arc)
+	for i in range(5):
+		var t := float(i - 2) / 2.0
+		var seg := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.016, 0.072, 0.014)
+		seg.mesh = bm
+		seg.position = Vector3(-t * t * 0.045 + 0.03, t * 0.125, 0.0)
+		seg.rotation_degrees = Vector3(0.0, 0.0, t * 28.0)
+		seg.material_override = bow_mat
+		root.add_child(seg)
+	# Bowstring
+	var bstr := MeshInstance3D.new()
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.005, 0.30, 0.005)
+	bstr.mesh = sm
+	bstr.position = Vector3(-0.045, 0.0, 0.0)
+	bstr.material_override = str_mat
+	root.add_child(bstr)
+	# Nocked arrow pointing forward/up
+	var shaft := MeshInstance3D.new()
+	var am := BoxMesh.new()
+	am.size = Vector3(0.28, 0.010, 0.010)
+	shaft.mesh = am
+	shaft.position = Vector3(0.04, 0.0, 0.0)
+	shaft.material_override = str_mat
+	root.add_child(shaft)
+	var head := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.001
+	hm.bottom_radius = 0.018
+	hm.height = 0.045
+	head.mesh = hm
+	head.position = Vector3(0.19, 0.0, 0.0)
+	head.rotation_degrees = Vector3(0.0, 0.0, -90.0)
+	head.material_override = bow_mat
+	root.add_child(head)
+	_flair_root.add_child(root)
+	_flair_items.append({"node": root, "mode": "spin", "speed": 1.05, "offset": 0.0, "rx": 0.0, "rz": 0.0, "y": 0.22, "amp": 0.0})
+
+func _add_flash_lightning() -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.64, 0.89)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, 0.024, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_flash_lightning_shader()
+	mi.material_override = mat
+	_flair_root.add_child(mi)
+
+func _add_shadow_haze() -> void:
+	var mi := MeshInstance3D.new()
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.84, 1.12)
+	mi.mesh = qm
+	mi.position = Vector3(0.0, 0.006, 0.0)
+	mi.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = _get_shadow_haze_shader()
 	mi.material_override = mat
 	_flair_root.add_child(mi)
 
@@ -1352,12 +1998,19 @@ func _refresh_keyword_flairs() -> void:
 	if not active: return
 
 	var kws: Array[String] = []
-	for kw in ["flying", "first strike", "double strike", "deathtouch", "trample", "vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof", "shroud", "ward", "menace", "flash", "defender"]:
+	for kw in ["flying", "first strike", "double strike", "deathtouch", "trample", "vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof", "shroud", "ward", "menace", "flash", "defender", "infect", "wither", "toxic", "poisonous", "shadow"]:
 		if has_keyword(kw):
 			kws.append(kw)
+	if not ("toxic" in kws):
+		for pk in parsed_abilities.get("keywords", []) + layer_granted_keywords:
+			var pk_l := str(pk).to_lower()
+			if pk_l.begins_with("toxic") or pk_l.begins_with("poisonous"):
+				kws.append("toxic")
+				break
 	var is_creat := MagicRules.is_creature(card_data, active_face_index, self)
 	var is_sick := is_on_battlefield and is_creat and has_summoning_sickness and not has_keyword("haste")
-	var is_goaded := is_on_battlefield and goaded_by_player_id > 0
+	var low_ol_f := get_active_oracle_text().to_lower() if is_on_battlefield else ""
+	var is_goaded := is_on_battlefield and (goaded_by_player_id > 0 or (is_creat and ("attacks each combat if able" in low_ol_f or "attacks each turn if able" in low_ol_f)) or (has_meta("must_attack") and bool(get_meta("must_attack"))))
 	var prot_arr: Array = parsed_abilities.get("protection_from", [])
 	var has_prot := is_on_battlefield and not prot_arr.is_empty()
 	var c_stats := custom_statuses.duplicate()
@@ -1384,7 +2037,7 @@ func _refresh_keyword_flairs() -> void:
 	if "ward" in kws:
 		_add_flair_ring(Color(0.28, 0.86, 1.0, 0.62), Vector2(0.75, 1.00), -0.005, "pulse", 1.6, 0.025, 8.0)
 	if "vigilance" in kws:
-		_add_star_glyph(Color(1.0, 0.95, 0.68, 0.72), 4, 0.055, 0.34)
+		_add_vigilance_eye()
 	if "defender" in kws:
 		_add_defender_wall()
 	# Flying uses floating/bobbing animation in _process only (no underglow)
@@ -1392,34 +2045,33 @@ func _refresh_keyword_flairs() -> void:
 		_add_trample_cracks(Color(0.80, 0.32, 0.10, 0.90))
 
 	if "haste" in kws:
-		_add_flair_mote(Color(1.0, 0.42, 0.12, 0.95), 0.046, "orbit", 3.0, 0.0, 0.36, 0.48, 0.045)
-		_add_flair_mote(Color(1.0, 0.72, 0.22, 0.90), 0.038, "orbit", 3.0, PI * 0.66, 0.36, 0.48, 0.045)
-		_add_flair_mote(Color(1.0, 0.52, 0.16, 0.88), 0.032, "orbit", 3.0, PI * 1.33, 0.36, 0.48, 0.045)
+		_add_haste_speedlines()
 	if "deathtouch" in kws:
-		_add_flair_mote(Color(0.25, 0.96, 0.38, 0.92), 0.036, "orbit", 1.25, 0.5, 0.34, 0.46, 0.04)
-		_add_flair_mote(Color(0.68, 0.25, 0.96, 0.90), 0.030, "orbit", 1.25, 0.5 + PI, 0.34, 0.46, 0.04)
+		_add_deathtouch_horns()
 	if "lifelink" in kws:
-		_add_flair_mote(Color(1.0, 0.76, 0.88, 0.92), 0.034, "orbit", 1.35, 1.0, 0.32, 0.44, 0.06)
-		_add_flair_mote(Color(1.0, 0.94, 0.62, 0.90), 0.028, "orbit", 1.35, 1.0 + PI, 0.32, 0.44, 0.06)
+		_add_lifelink_halo()
+	if "infect" in kws or "wither" in kws or "toxic" in kws or "poisonous" in kws:
+		_add_toxic_rain()
+	if "shadow" in kws:
+		_add_shadow_haze()
 	if "double strike" in kws:
-		_add_flair_blade(Color(1.0, 0.85, 0.25, 0.95), 0.0)
-		_add_flair_blade(Color(1.0, 0.96, 0.65, 0.95), PI)
+		_add_flair_blade(Color(1.0, 0.85, 0.25, 0.98), 0.0, 0.20)
+		_add_flair_blade(Color(1.0, 0.96, 0.70, 0.98), PI, 0.25)
 	elif "first strike" in kws:
-		_add_flair_blade(Color(1.0, 0.82, 0.25, 0.92), 0.0)
+		_add_flair_blade(Color(1.0, 0.84, 0.28, 0.96), 0.0, 0.21)
 	if "menace" in kws:
-		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.95), 0.042, "glint", 2.0, 0.0, 0.31, 0.43, 0.05)
-		_add_flair_mote(Color(1.0, 0.14, 0.18, 0.95), 0.042, "glint", 2.0, PI, -0.31, 0.43, 0.05)
+		_add_menace_eyes()
 	if "reach" in kws:
-		_add_flair_mote(Color(0.28, 0.94, 0.68, 0.92), 0.038, "glint", 1.6, 0.7, 0.0, -0.46, 0.09)
+		_add_reach_bow()
 	if "flash" in kws:
-		_add_flair_mote(Color(0.38, 0.94, 1.0, 0.95), 0.048, "glint", 3.4, 0.0, 0.28, -0.42, 0.065)
+		_add_flash_lightning()
 
 	# Creature Status Animations
 	if is_sick:
 		_add_flair_mote(Color(0.68, 0.70, 0.75, 0.78), 0.040, "orbit", 0.65, 0.0, 0.24, 0.34, 0.085)
 		_add_flair_mote(Color(0.52, 0.55, 0.60, 0.68), 0.032, "orbit", 0.65, PI, 0.24, 0.34, 0.115)
 	if is_goaded:
-		_add_flair_ring(Color(1.0, 0.18, 0.12, 0.68), Vector2(0.76, 1.01), -0.004, "pulse", 3.2, 0.04, 6.0)
+		_add_red_crown()
 	if has_prot:
 		_add_flair_ring(Color(0.88, 0.96, 1.0, 0.58), Vector2(0.75, 1.00), -0.003, "pulse", 1.5, 0.02, 5.0)
 	if has_custom_status("Ring-bearer"):

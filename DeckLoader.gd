@@ -551,6 +551,93 @@ void fragment() {
 		if engine.sound_manager: engine.sound_manager.set_music_volume(v)
 	))
 
+	var ad_row := HBoxContainer.new()
+	ad_row.add_theme_constant_override("separation", 14)
+	var ad_lbl := Label.new()
+	ad_lbl.text = "Action Delay"
+	ad_lbl.custom_minimum_size = Vector2(120, 0)
+	ad_lbl.add_theme_font_size_override("font_size", 17)
+	ad_lbl.add_theme_color_override("font_color", aaa_gold_col)
+	ad_row.add_child(ad_lbl)
+	var ad_init: float = float(engine.action_delay_seconds) if "action_delay_seconds" in engine else 1.0
+	var ad_sl := HSlider.new()
+	ad_sl.min_value = 0.5; ad_sl.max_value = 5.0; ad_sl.step = 0.25
+	ad_sl.value = ad_init
+	ad_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ad_sl.custom_minimum_size = Vector2(0, 32)
+	ad_row.add_child(ad_sl)
+	var ad_val_lbl := Label.new()
+	ad_val_lbl.text = "%.2fs" % ad_init
+	ad_val_lbl.custom_minimum_size = Vector2(54, 0)
+	ad_val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ad_val_lbl.add_theme_font_size_override("font_size", 16)
+	ad_val_lbl.add_theme_color_override("font_color", Color(0.85, 0.90, 0.98, 0.95))
+	ad_row.add_child(ad_val_lbl)
+	ad_sl.value_changed.connect(func(v: float):
+		ad_val_lbl.text = "%.2fs" % v
+		if engine.has_method("set_action_delay_seconds"): engine.set_action_delay_seconds(v)
+	)
+	page_table.add_child(ad_row)
+
+	var mus_mode_row := HBoxContainer.new()
+	mus_mode_row.add_theme_constant_override("separation", 14)
+	var mus_mode_lbl := Label.new()
+	mus_mode_lbl.text = "Music Mode"
+	mus_mode_lbl.custom_minimum_size = Vector2(120, 0)
+	mus_mode_lbl.add_theme_font_size_override("font_size", 17)
+	mus_mode_lbl.add_theme_color_override("font_color", aaa_gold_col)
+	mus_mode_row.add_child(mus_mode_lbl)
+
+	var mus_mode_opt := OptionButton.new()
+	mus_mode_opt.add_item("Random Playlist", 0)
+	mus_mode_opt.set_item_metadata(0, "random")
+	mus_mode_opt.add_item("Repeat One Song", 1)
+	mus_mode_opt.set_item_metadata(1, "repeat_one")
+	mus_mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mus_mode_opt.custom_minimum_size = Vector2(0, 38)
+	var cur_m_mode: String = str(engine.sound_manager.music_mode) if (engine.sound_manager and "music_mode" in engine.sound_manager) else "random"
+	mus_mode_opt.selected = 1 if cur_m_mode == "repeat_one" else 0
+	mus_mode_row.add_child(mus_mode_opt)
+	page_table.add_child(mus_mode_row)
+
+	var song_row := HBoxContainer.new()
+	song_row.add_theme_constant_override("separation", 14)
+	var song_lbl := Label.new()
+	song_lbl.text = "Repeat Song"
+	song_lbl.custom_minimum_size = Vector2(120, 0)
+	song_lbl.add_theme_font_size_override("font_size", 17)
+	song_lbl.add_theme_color_override("font_color", aaa_gold_col)
+	song_row.add_child(song_lbl)
+
+	var song_opt := OptionButton.new()
+	song_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	song_opt.custom_minimum_size = Vector2(0, 38)
+	var dl_tracks: Array[String] = engine.sound_manager.get_music_tracks() if (engine.sound_manager and engine.sound_manager.has_method("get_music_tracks")) else SoundManager.GAME_MUSIC_TRACKS
+	var cur_dl_track: String = str(engine.sound_manager.selected_music_track) if (engine.sound_manager and "selected_music_track" in engine.sound_manager) else dl_tracks[0]
+	for ti in range(dl_tracks.size()):
+		var tp: String = dl_tracks[ti]
+		song_opt.add_item(SoundManager.get_track_display_name(tp), ti)
+		song_opt.set_item_metadata(ti, tp)
+		if tp == cur_dl_track:
+			song_opt.selected = ti
+	song_opt.disabled = (cur_m_mode != "repeat_one")
+	song_row.modulate = Color(1, 1, 1, 1.0 if cur_m_mode == "repeat_one" else 0.5)
+	song_row.add_child(song_opt)
+	page_table.add_child(song_row)
+
+	mus_mode_opt.item_selected.connect(func(idx: int):
+		var m_val: String = str(mus_mode_opt.get_item_metadata(idx))
+		song_opt.disabled = (m_val != "repeat_one")
+		song_row.modulate = Color(1, 1, 1, 1.0 if m_val == "repeat_one" else 0.5)
+		if engine.sound_manager and engine.sound_manager.has_method("set_music_mode"):
+			engine.sound_manager.set_music_mode(m_val)
+	)
+	song_opt.item_selected.connect(func(idx: int):
+		var t_val: String = str(song_opt.get_item_metadata(idx))
+		if engine.sound_manager and engine.sound_manager.has_method("set_selected_music_track"):
+			engine.sound_manager.set_selected_music_track(t_val)
+	)
+
 	# ==========================================================
 	# PAGE 3: PLAYER SETUP & LAUNCH
 	# ==========================================================
@@ -809,6 +896,7 @@ void fragment() {
 	var deck_banner_hover := HUDManager._make_bezier_stylebox(18, 18, 6, 6, Color(1.35, 1.40, 1.55, 1.0))
 
 	var option_btn := HUDManager.ScrollableSelectButton.new(engine.hud_manager, "CHOOSE YOUR DECK")
+	option_btn.show_arrow = false
 	option_btn.custom_minimum_size = Vector2(260 if is_compact else 440, 48)
 	option_btn.clip_text = false
 	option_btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1374,8 +1462,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func import_deck_from_url_multi(url: String, line_edit: LineEdit, import_btn: Button, refresh_callback: Callable) -> void:
 	storage_importer.import_deck_from_url_multi(url, line_edit, import_btn, refresh_callback)
-func _save_deck_entry_with_status(cache_key: String, deck_name: String, commander: String, cards_array: Array, updated_at: String) -> Dictionary:
-	return storage_importer._save_deck_entry_with_status(cache_key, deck_name, commander, cards_array, updated_at)
+func _save_deck_entry_with_status(cache_key: String, deck_name: String, commander: String, cards_array: Array, updated_at: String, attractions_array: Array = []) -> Dictionary:
+	return storage_importer._save_deck_entry_with_status(cache_key, deck_name, commander, cards_array, updated_at, attractions_array)
 func _is_allowed_archidekt_format(data: Dictionary) -> bool:
 	return storage_importer._is_allowed_archidekt_format(data)
 func _is_allowed_moxfield_format(data: Dictionary) -> bool:
@@ -1505,15 +1593,22 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 		var clean_p := part.strip_edges().to_lower()
 		if not clean_p.is_empty(): target_commanders.append(clean_p)
 
+	var target_companion: String = str(_deck_info.get("companion", "")).strip_edges().to_lower()
 	var extracted_commanders := []
+	var extracted_companion: Dictionary = {}
 	var matched_cmd_names: Array[String] = []
 	var remaining_cards := []
+	var attraction_cards := []
 
 	for card_data in cards_array:
 		var c_name_check := str(card_data.get("name", "")).strip_edges().to_lower()
 		if c_name_check in target_commanders and not (c_name_check in matched_cmd_names):
 			extracted_commanders.append(card_data)
 			matched_cmd_names.append(c_name_check)
+		elif not target_companion.is_empty() and c_name_check == target_companion and extracted_companion.is_empty():
+			extracted_companion = card_data
+		elif MagicRules.is_attraction(card_data):
+			attraction_cards.append(card_data)
 		else:
 			remaining_cards.append(card_data)
 
@@ -1559,6 +1654,23 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 
 		engine.player_command_zones[pid].append(cmd_card)
 
+	if not extracted_companion.is_empty():
+		var comp_card: Node3D = engine._instantiate_card()
+		comp_card.card_data = extracted_companion
+		comp_card.set_meta("owner_id", pid)
+		comp_card.set_meta("is_companion", true)
+		if sleeve_tex and comp_card.has_method("set_sleeve_texture"): comp_card.set_sleeve_texture(sleeve_tex)
+		engine.connect_card_signals(comp_card)
+		cmd_anchor.add_child(comp_card)
+		comp_card.position = Vector3(extracted_commanders.size() * 0.7, 0.0, 0.0)
+		comp_card.rotation = Vector3.ZERO
+		if comp_card.has_method("make_active"): comp_card.make_active(extracted_companion)
+		if pid == engine.local_player_id:
+			engine.command_zone_cards.append(comp_card)
+		engine.player_command_zones[pid].append(comp_card)
+		if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+			engine.hud_manager.show_toast("CR 103.2b: %s revealed companion %s" % [engine.get_player_display_name(pid), str(extracted_companion.get("name", "Companion"))], Color(0.70, 0.90, 1.0, 1.0))
+
 	if pid == engine.local_player_id:
 		engine.zone_manager.update_commander_tax_counter()
 
@@ -1603,6 +1715,23 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 
 		if pid == engine.local_player_id: engine.library_stack.append(card_inst)
 		engine.player_libraries[pid].append(card_inst)
+
+	if "player_attraction_decks" in engine:
+		attraction_cards.shuffle()
+		if not engine.player_attraction_decks.has(pid): engine.player_attraction_decks[pid] = []
+		if not engine.player_junkyards.has(pid): engine.player_junkyards[pid] = []
+		for a_idx in range(attraction_cards.size()):
+			var attr_inst: Node3D = engine._instantiate_card()
+			attr_inst.card_data = attraction_cards[a_idx]
+			attr_inst.set_meta("owner_id", pid)
+			if sleeve_tex and attr_inst.has_method("set_sleeve_texture"): attr_inst.set_sleeve_texture(sleeve_tex)
+			engine.connect_card_signals(attr_inst)
+			lib_anchor.add_child(attr_inst)
+			attr_inst.position = Vector3(-0.95, a_idx * engine.card_thickness, 0.0)
+			attr_inst.rotation = Vector3.ZERO
+			attr_inst.setup_library()
+			attr_inst.visible = false
+			engine.player_attraction_decks[pid].append(attr_inst)
 
 	engine.zone_manager.update_zone_counters()
 	_enqueue_deck_prefetch(cards_array)

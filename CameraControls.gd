@@ -19,9 +19,9 @@ extends Camera3D
 @export var stick_look_speed: float = 1.8
 
 @export_category("Home Settings")
-@export var home_position: Vector3 = Vector3(0.0, 3.0, 7.0)
-@export var home_pitch_degrees: float = -48.5
-@export var home_rotation: Vector3 = Vector3(deg_to_rad(-48.5), 0.0, 0.0)
+@export var home_position: Vector3 = Vector3(0.0, 3.35, 8.30)
+@export var home_pitch_degrees: float = -33.5
+@export var home_rotation: Vector3 = Vector3(deg_to_rad(-33.5), 0.0, 0.0)
 
 @onready var target_y: float = home_position.y
 
@@ -131,7 +131,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		rotate_object_local(Vector3.RIGHT, -event.relative.y * mouse_sensitivity)
 		rotation.x = clampf(rotation.x, deg_to_rad(-89.0), deg_to_rad(89.0))
 
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_HOME:
+	elif event is InputEventKey and event.pressed and event.keycode == (get_parent().get_keybind("reset_camera") if (get_parent() != null and get_parent().has_method("get_keybind")) else KEY_HOME):
 		if not parent_modal:
 			reset_to_home()
 	elif event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_RIGHT_STICK:

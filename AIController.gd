@@ -235,11 +235,12 @@ func schedule_ai_action(pid: int, delay_override: float = -1.0) -> void:
 	if tree == null:
 		_is_thinking = false
 		return
-	var wait_sec: float = delay_override if delay_override > 0.0 else 1.15
+	var cfg_delay: float = clampf(float(engine.action_delay_seconds), 0.5, 5.0) if (engine and "action_delay_seconds" in engine) else 1.0
+	var wait_sec: float = delay_override if delay_override > 0.0 else cfg_delay
 	if delay_override <= 0.0 and engine and engine.turn_manager:
 		var tm_cur: TurnManager = engine.turn_manager
 		if not engine.active_stack.is_empty() or tm_cur.current_turn_phase in [TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS, TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS, TurnManager.TurnPhase.COMBAT_DAMAGE]:
-			wait_sec = 1.35
+			wait_sec = minf(5.0, cfg_delay + 0.2)
 	tree.create_timer(wait_sec).timeout.connect(func():
 		_is_thinking = false
 		if not is_instance_valid(engine) or not engine.game_started or engine.mulligan_phase_active: return
@@ -461,7 +462,7 @@ func _run_ai_main_phase(pid: int) -> bool:
 	var is_precombat: bool = (engine.turn_manager.current_turn_phase == TurnManager.TurnPhase.PRECOMBAT_MAIN)
 
 	# 1. Play best land (fixing missing colors & respecting tapped vs untapped timing)
-	if not engine.land_played_this_turn:
+	if engine.lands_played_this_turn < engine.get_max_lands_per_turn(pid):
 		var best_land := _pick_best_ai_land(pid, ctx)
 		if best_land != null:
 			_play_ai_land(best_land, pid)
@@ -473,7 +474,12 @@ func _run_ai_main_phase(pid: int) -> bool:
 		if is_instance_valid(card) and not MagicRules.is_land(card.card_data):
 			candidates.append(card)
 	for cmd in engine.player_command_zones.get(pid, []):
-		if is_instance_valid(cmd) and not cmd.is_on_battlefield:
+		if not is_instance_valid(cmd) or cmd.is_on_battlefield: continue
+		var is_comp: bool = (cmd.has_meta("is_companion") and bool(cmd.get_meta("is_companion"))) or (not cmd.has_meta("is_commander") and "parsed_abilities" in cmd and not str(cmd.parsed_abilities.get("companion_text", "")).is_empty())
+		if is_comp:
+			if engine.has_method("activate_companion_special_action") and not bool(engine.player_companion_used.get(pid, false)) and engine.turn_manager.can_act_sorcery_speed(pid) and int(ctx.get("untapped_mana", 0)) >= 3:
+				engine.activate_companion_special_action(cmd, pid)
+		else:
 			candidates.append(cmd)
 
 	candidates.sort_custom(func(a: Node3D, b: Node3D): return _score_ai_cast_weighted(a, pid, ctx, is_precombat) > _score_ai_cast_weighted(b, pid, ctx, is_precombat))
@@ -510,12 +516,15 @@ func _run_ai_main_phase(pid: int) -> bool:
 		if "instant" in type_line and not MagicRules.can_cast_at_instant_speed(card.card_data, 0, pid, engine):
 			continue
 
-		if ("sorcery" in type_line or "aura" in type_line) and ("target" in oracle_lower or "aura" in type_line):
+		if ("sorcery" in type_line or "instant" in type_line or "aura" in type_line) and ("target" in oracle_lower or "aura" in type_line):
 			var tgt: Variant = pick_ai_target(pid, oracle_lower, card)
 			if tgt == null: continue
 			card.set_meta("chosen_target", tgt)
 			if "target" in oracle_lower:
-				card.set_meta("target_requirement", OracleParser.extract_target_requirement(oracle_lower))
+				var reqs_ai := OracleParser.extract_target_requirements(oracle_lower)
+				card.set_meta("target_requirement", reqs_ai[0] if not reqs_ai.is_empty() else "")
+				if reqs_ai.size() >= 2:
+					card.set_meta("target_requirements", reqs_ai)
 		elif not ("sorcery" in type_line or "creature" in type_line or "artifact" in type_line or "enchantment" in type_line or "planeswalker" in type_line or ("instant" in type_line and MagicRules.can_cast_at_instant_speed(card.card_data, 0, pid, engine))):
 			continue
 
@@ -747,7 +756,8 @@ func _equip_ai_equipment(pid: int) -> void:
 			engine.zone_manager.attach_card_to_creature(eq, host, false)
 
 func _play_ai_land(card_node: Node3D, pid: int) -> void:
-	engine.land_played_this_turn = true
+	engine.lands_played_this_turn += 1
+	engine.land_played_this_turn = (engine.lands_played_this_turn >= engine.get_max_lands_per_turn(pid))
 	var opp_hand: Array = engine.player_hands.get(pid, [])
 	opp_hand.erase(card_node)
 	engine.zone_manager.update_opponent_hand_positions(pid, true)
@@ -786,6 +796,8 @@ func _run_ai_attackers(pid: int) -> void:
 		if card.is_tapped: continue
 		var has_haste: bool = card.has_method("has_keyword") and bool(card.has_keyword("haste"))
 		if card.has_summoning_sickness and not has_haste: continue
+		if not CombatManager.can_creature_attack_with_ascend(card, pid, engine): continue
+		if CombatManager.is_creature_cant_attack(card): continue
 		if card.has_method("has_keyword") and bool(card.has_keyword("defender")): continue
 		if int(card.dynamic_power) <= 0: continue
 		eligible_atks.append(card)
@@ -891,7 +903,18 @@ func _run_ai_attackers(pid: int) -> void:
 			if ai_tax > 0 and not engine.can_pay_and_drain_cost("{%d}" % ai_tax, pid):
 				continue
 		card.set("is_attacking", true)
-		card.set("attacking_target_player_id", atk_pid)
+		var chosen_battle: Node3D = null
+		for p_b in engine.battlefield_non_lands:
+			if not is_instance_valid(p_b) or not p_b.is_on_battlefield: continue
+			if MagicRules.is_battle(p_b.card_data):
+				var b_prot: int = int(p_b.get_meta("battle_protector_id")) if p_b.has_meta("battle_protector_id") else engine.get_card_controller_id(p_b)
+				if b_prot != pid and not engine.is_player_eliminated(b_prot):
+					chosen_battle = p_b
+					break
+		if chosen_battle != null and engine.combat_manager and engine.combat_manager.assign_attacker_target(card, chosen_battle):
+			pass
+		else:
+			card.set("attacking_target_player_id", atk_pid)
 		if card.has_method("set_combat_status"):
 			card.set_combat_status("ATK -> %s" % engine.get_player_display_name(target_pid))
 		if not has_vigilance and not card.is_tapped:
@@ -923,7 +946,7 @@ func assign_ai_blockers() -> void:
 		for card in engine.battlefield_non_lands:
 			if not is_instance_valid(card) or not card.is_on_battlefield: continue
 			if engine.get_card_owner_id(card) != pid: continue
-			if not MagicRules.is_creature(card.card_data, 0, card) or card.is_tapped or bool(card.get("is_blocking")): continue
+			if not MagicRules.is_creature(card.card_data, 0, card) or card.is_tapped or bool(card.get("is_blocking")) or CombatManager.is_creature_cant_block(card): continue
 			var mb_v: Variant = card.get_meta("must_block_attacker") if card.has_meta("must_block_attacker") else null
 			if mb_v is Node3D and is_instance_valid(mb_v) and (mb_v as Node3D) in incoming and CombatManager.can_creature_block(mb_v as Node3D, card):
 				card.set("is_blocking", true)
@@ -1068,6 +1091,8 @@ func _activate_ai_planeswalkers_and_abilities(pid: int) -> void:
 				engine._finalize_push_ability_to_stack(card, chosen_ab, "Loyalty", tgt)
 				return
 
+		if engine.has_method("is_split_second_on_stack") and engine.is_split_second_on_stack():
+			continue
 		for ab in pa.get("activated_abilities", []):
 			var cost_raw := str(ab.get("cost_raw", ""))
 			var eff_raw := str(ab.get("effect_raw", ""))
@@ -1086,6 +1111,9 @@ func _activate_ai_planeswalkers_and_abilities(pid: int) -> void:
 			for m in engine.MANA_COST_REGEX.search_all(cost_raw):
 				var sym: String = str(m.get_string(1)).to_upper()
 				if sym != "T" and sym != "Q": m_cost += "{" + sym + "}"
+			var ab_red := ContinuousEffectsEngine.get_activated_ability_cost_reduction(card, pid, engine.battlefield_lands, engine.battlefield_non_lands)
+			if ab_red > 0 and not m_cost.is_empty():
+				m_cost = ContinuousEffectsEngine.apply_activated_cost_reduction(m_cost, ab_red)
 			if not m_cost.is_empty() and not engine.can_pay_and_drain_cost(m_cost, pid, {"is_activated": true}): continue
 			if needs_tap: card.toggle_tap()
 			var tgt: Variant = pick_ai_target(pid, eff_l) if "target" in eff_l else null
@@ -1139,7 +1167,45 @@ func pick_ai_library_card(pid: int, matches: Array, effect_lower: String) -> Nod
 	return best_card
 
 func pick_ai_target(ai_pid: int, effect_lower: String, source_card: Node3D = null) -> Variant:
-	var req := OracleParser.extract_target_requirement(effect_lower)
+	var reqs := OracleParser.extract_target_requirements(effect_lower)
+	if reqs.size() >= 2:
+		var r1: String = reqs[0]
+		var r2: String = reqs[1]
+		var is_fight_or_bite: bool = ("fights" in effect_lower or " fight " in effect_lower or "deals damage equal to its power" in effect_lower or "deals damage equal to that creature's power" in effect_lower)
+		if is_fight_or_bite or ("you control" in r1 and ("don't control" in r2 or "opponent controls" in r2)):
+			var own_cands: Array[Node3D] = []
+			var opp_cands: Array[Node3D] = []
+			for c in engine.battlefield_non_lands + engine.battlefield_lands:
+				if not is_instance_valid(c) or not c.is_on_battlefield: continue
+				if MagicRules.is_legal_target(c, r1, ai_pid, source_card): own_cands.append(c)
+				if MagicRules.is_legal_target(c, r2, ai_pid, source_card): opp_cands.append(c)
+			if own_cands.is_empty() or opp_cands.is_empty():
+				return null
+			own_cands.sort_custom(func(a: Node3D, b: Node3D): return int(a.dynamic_power) > int(b.dynamic_power))
+			opp_cands.sort_custom(func(a: Node3D, b: Node3D): return _score_permanent_threat(a) > _score_permanent_threat(b))
+			var bonus_p: int = 1 if ("+1/+1" in effect_lower) else 0
+			var is_actual_fight: bool = ("fights" in effect_lower or " fight " in effect_lower)
+			for oc in own_cands:
+				var my_p: int = int(oc.dynamic_power) + bonus_p
+				var my_t: int = int(oc.dynamic_toughness) + bonus_p - int(oc.marked_damage)
+				var my_dt: bool = oc.has_method("has_keyword") and bool(oc.has_keyword("deathtouch"))
+				for ec in opp_cands:
+					if ec == oc: continue
+					var opp_p: int = int(ec.dynamic_power)
+					var opp_t: int = int(ec.dynamic_toughness) - int(ec.marked_damage)
+					var can_kill: bool = (my_p >= opp_t) or my_dt
+					var survives: bool = (not is_actual_fight) or (opp_p < my_t and not (ec.has_method("has_keyword") and bool(ec.has_keyword("deathtouch"))))
+					if can_kill and survives:
+						return [oc, ec]
+			if not is_actual_fight:
+				for ec in opp_cands:
+					if ec != own_cands[0]:
+						return [own_cands[0], ec]
+			return null
+	var req := reqs[0] if not reqs.is_empty() else ""
+	var is_aura_src: bool = source_card != null and is_instance_valid(source_card) and MagicRules.is_aura(source_card.card_data)
+	if is_aura_src and req.is_empty():
+		req = str(source_card.parsed_abilities.get("enchant_target", "creature")) if ("parsed_abilities" in source_card) else "creature"
 	var tgt_zone := OracleParser.extract_target_zone(req)
 
 	if tgt_zone == "graveyard":
@@ -1173,7 +1239,8 @@ func pick_ai_target(ai_pid: int, effect_lower: String, source_card: Node3D = nul
 	if tgt_zone == "stack":
 		return null
 
-	var is_beneficial: bool = ("exile" in effect_lower and "return" in effect_lower and "battlefield" in effect_lower) or "creature you control" in effect_lower or "aura" in effect_lower or "+1/+1" in effect_lower or "gains hexproof" in effect_lower or "gains indestructible" in effect_lower or "untap target" in effect_lower
+	var is_harmful_aura: bool = is_aura_src and ("can't attack" in effect_lower or "can't block" in effect_lower or "doesn't untap" in effect_lower or "loses all abilities" in effect_lower or "you control enchanted" in effect_lower or "gets -" in effect_lower)
+	var is_beneficial: bool = (is_aura_src and not is_harmful_aura) or ("exile" in effect_lower and "return" in effect_lower and "battlefield" in effect_lower) or "creature you control" in effect_lower or "aura" in effect_lower or "+1/+1" in effect_lower or "gains hexproof" in effect_lower or "gains indestructible" in effect_lower or "untap target" in effect_lower
 	if is_beneficial:
 		var best_own: Node3D = null
 		var best_p := -1
@@ -1197,7 +1264,13 @@ func pick_ai_target(ai_pid: int, effect_lower: String, source_card: Node3D = nul
 					best_threat = threat
 					best_opp = c
 		return best_opp
-	return _pick_target_opponent(ai_pid)
+	var opp_pick := _pick_target_opponent(ai_pid)
+	if opp_pick > 0 and not MagicRules.player_has_shroud(opp_pick, engine) and not MagicRules.player_has_hexproof(opp_pick, engine):
+		return opp_pick
+	for alt_pid in [1, 2, 3, 4]:
+		if alt_pid != ai_pid and not engine.is_player_eliminated(alt_pid) and not MagicRules.player_has_shroud(alt_pid, engine) and not MagicRules.player_has_hexproof(alt_pid, engine):
+			return alt_pid
+	return null
 
 # --- COMBAT & END-OF-TURN INSTANTS ---
 

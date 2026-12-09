@@ -34,6 +34,9 @@ static func _serialize_card(card: Node3D, zone_name: String, zone_idx: int, engi
 		"temp_toughness_modifier": int(card.get("temp_toughness_modifier")),
 		"marked_damage": int(card.get("marked_damage")),
 		"has_deathtouch_damage": bool(card.get("has_deathtouch_damage")),
+		"regeneration_shields": int(card.get("regeneration_shields")) if "regeneration_shields" in card else 0,
+		"class_level": int(card.get("class_level")) if "class_level" in card else 1,
+		"is_face_down": bool(card.get("is_face_down")),
 		"loyalty_activated_this_turn": bool(card.get("loyalty_activated_this_turn")),
 		"active_face_index": int(card.get("active_face_index")),
 		"is_commander": card.has_meta("is_commander") and bool(card.get_meta("is_commander")),
@@ -43,7 +46,7 @@ static func _serialize_card(card: Node3D, zone_name: String, zone_idx: int, engi
 	var host_n: Variant = card.get("attached_to")
 	if host_n is Node3D and is_instance_valid(host_n):
 		d["attached_to_uid"] = (host_n as Node3D).get_instance_id()
-	for meta_k in ["foretold", "foretold_turn", "plotted", "plotted_turn", "suspended", "crewed_until_eot", "saddled_until_eot", "animated_until_eot", "base_pt_until_eot", "temp_granted_keywords", "perm_granted_keywords", "pt_switched", "chosen_creature_type", "chosen_color"]:
+	for meta_k in ["foretold", "foretold_turn", "plotted", "plotted_turn", "suspended", "crewed_until_eot", "saddled_until_eot", "animated_until_eot", "base_pt_until_eot", "temp_granted_keywords", "perm_granted_keywords", "pt_switched", "chosen_creature_type", "chosen_color", "battle_protector_id", "is_melded_card", "copy_except_nonlegendary", "copy_except_extra_types", "cant_lose_until_eot"]:
 		if card.has_meta(meta_k):
 			d["meta_" + meta_k] = card.get_meta(meta_k)
 	if card.has_meta("base_pt_override"):
@@ -138,6 +141,7 @@ static func serialize_state(engine: Node) -> Dictionary:
 		"current_turn_phase": tm.current_turn_phase,
 		"priority_passes_count": tm.priority_passes_count,
 		"land_played_this_turn": engine.land_played_this_turn,
+		"lands_played_this_turn": engine.lands_played_this_turn,
 		"spells_cast_this_turn": engine.spells_cast_this_turn,
 		"player_life": engine.player_life.duplicate(true),
 		"eliminated_players": engine.eliminated_players.duplicate(true),
@@ -194,6 +198,7 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 
 	engine.starting_player_id = int(state.get("starting_player_id", 1))
 	engine.land_played_this_turn = bool(state.get("land_played_this_turn", false))
+	engine.lands_played_this_turn = int(state.get("lands_played_this_turn", 1 if engine.land_played_this_turn else 0))
 	engine.spells_cast_this_turn = int(state.get("spells_cast_this_turn", 0))
 	engine.monarch_player_id = int(state.get("monarch_player_id", 0))
 	engine.initiative_player_id = int(state.get("initiative_player_id", 0))
@@ -350,6 +355,10 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 		card.set("plus_counters", int(cd.get("counter_amount", 0)))
 		card.set("custom_counters", cd.get("custom_counters", {}).duplicate(true))
 		card.set("custom_statuses", cd.get("custom_statuses", []).duplicate(true))
+		card.set("unlocked_rooms", cd.get("unlocked_rooms", []).duplicate(true))
+		if "regeneration_shields" in card: card.set("regeneration_shields", int(cd.get("regeneration_shields", 0)))
+		if "class_level" in card: card.set("class_level", int(cd.get("class_level", 1)))
+		if bool(cd.get("is_face_down", false)) and card.has_method("set_face_down"): card.set_face_down(true)
 		card.set("temp_power_modifier", int(cd.get("temp_power_modifier", 0)))
 		card.set("temp_toughness_modifier", int(cd.get("temp_toughness_modifier", 0)))
 		card.set("marked_damage", int(cd.get("marked_damage", 0)))

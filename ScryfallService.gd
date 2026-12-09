@@ -121,6 +121,7 @@ func _parse_scryfall_response(data: Dictionary, metadata_map: Dictionary, alias_
 		var power := str(j.get("power", "1"))
 		var toughness := str(j.get("toughness", "1"))
 		var loyalty := str(j.get("loyalty", ""))
+		var defense := str(j.get("defense", ""))
 
 		var is_mobile := OS.get_name() in ["Android", "iOS"]
 		var img_uris: Dictionary = j.get("image_uris", {})
@@ -142,6 +143,7 @@ func _parse_scryfall_response(data: Dictionary, metadata_map: Dictionary, alias_
 					"power": str(f.get("power", "0")),
 					"toughness": str(f.get("toughness", "0")),
 					"loyalty": str(f.get("loyalty", "")),
+					"defense": str(f.get("defense", "")),
 					"colors": f_colors,
 					"image_url": f_img,
 					"image_uris": f_uris
@@ -173,6 +175,18 @@ func _parse_scryfall_response(data: Dictionary, metadata_map: Dictionary, alias_
 
 		var finishes: Array = j.get("finishes", [])
 		var foil_only: bool = (finishes.size() == 1 and str(finishes[0]) == "foil")
+		var attr_lights: Array[int] = []
+		for al in j.get("attraction_lights", []):
+			attr_lights.append(int(al))
+		var all_parts_compact: Array[Dictionary] = []
+		for ap in j.get("all_parts", []):
+			if ap is Dictionary:
+				all_parts_compact.append({
+					"component": str(ap.get("component", "")),
+					"name": str(ap.get("name", "")),
+					"id": str(ap.get("id", "")),
+					"type_line": str(ap.get("type_line", ""))
+				})
 		var entry := {
 			"name": card_name,
 			"layout": layout,
@@ -186,9 +200,12 @@ func _parse_scryfall_response(data: Dictionary, metadata_map: Dictionary, alias_
 			"power": power,
 			"toughness": toughness,
 			"loyalty": loyalty,
+			"defense": defense,
+			"all_parts": all_parts_compact,
 			"image_url": image_url,
 			"card_faces": parsed_faces,
-			"is_foil": foil_only
+			"is_foil": foil_only,
+			"attraction_lights": attr_lights
 		}
 		var j_id: String = str(j.get("id", "")).strip_edges()
 		var j_set: String = str(j.get("set", "")).strip_edges().to_lower()

@@ -2,6 +2,7 @@ class_name ManaSystem
 extends RefCounted
 
 var engine: Node = null
+var recent_mana_taps: Array[Dictionary] = []
 
 func setup(p_engine: Node) -> void:
 	engine = p_engine
@@ -38,7 +39,7 @@ func empty_mana_pool() -> void:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
 		if engine.get_card_controller_id(p) != engine.local_player_id: continue
 		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
-		if "don't lose unspent mana" in ol or "doesn't empty" in ol or "unspent mana doesn't empty" in ol:
+		if "don't lose unspent mana" in ol or "lose unspent mana" in ol or "doesn't empty" in ol or "unspent mana doesn't empty" in ol:
 			if "becomes colorless" in ol or "as steps and phases end, that mana becomes colorless" in ol:
 				keep_all_as_c = true
 			for ck in ["white", "blue", "black", "red", "green"]:
@@ -236,6 +237,13 @@ func add_mana_from_ability(card_node: Node3D, ab: Dictionary, chosen_color: Stri
 				engine.restricted_mana.append({"color": bc, "restriction": restriction, "chosen_type": chosen_type})
 			spawned_cols.append(bc)
 		engine.spawn_mana_produced_animation(card_node, spawned_cols)
+		if owner_id == engine.local_player_id and tap_cost and not sac_cost and is_instance_valid(card_node):
+			recent_mana_taps.append({
+				"card": card_node,
+				"colors": spawned_cols.duplicate(),
+				"restricted": not restriction.is_empty(),
+				"life_paid": life_cost
+			})
 	if is_instance_valid(card_node):
 		var m_ol := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "")).to_lower()
 		for m_line in m_ol.split("\n"):
@@ -663,3 +671,34 @@ func _can_pay_ward_cost(w_cost: String, payer_id: int) -> bool:
 
 
 
+
+func clear_recent_mana_taps() -> void:
+	recent_mana_taps.clear()
+
+func undo_recent_mana_taps() -> int:
+	if recent_mana_taps.is_empty(): return 0
+	var undone := 0
+	for i in range(recent_mana_taps.size() - 1, -1, -1):
+		var entry: Dictionary = recent_mana_taps[i]
+		var c_node: Variant = entry.get("card", null)
+		if c_node is Node3D and is_instance_valid(c_node) and bool(c_node.get("is_on_battlefield")) and bool(c_node.get("is_tapped")):
+			if c_node.has_method("toggle_tap"):
+				c_node.toggle_tap()
+			var cols_arr: Array = entry.get("colors", [])
+			if not bool(entry.get("restricted", false)):
+				for col_s in cols_arr:
+					var ck := str(col_s)
+					engine.mana_pool[ck] = maxi(0, int(engine.mana_pool.get(ck, 0)) - 1)
+			else:
+				for _ri in range(cols_arr.size()):
+					if not engine.restricted_mana.is_empty():
+						engine.restricted_mana.pop_back()
+			var lp: int = int(entry.get("life_paid", 0))
+			if lp > 0 and engine.has_method("modify_life"):
+				engine.modify_life(engine.local_player_id, lp)
+			undone += 1
+	recent_mana_taps.clear()
+	if undone > 0:
+		if engine.has_method("refresh_playable_card_glows"): engine.refresh_playable_card_glows()
+		if engine.hud_manager and engine.hud_manager.has_method("update_hud"): engine.hud_manager.update_hud()
+	return undone

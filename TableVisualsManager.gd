@@ -973,7 +973,7 @@ func setup_tabletop_layout() -> void:
 			opp_cam.name = "Player_%d_Camera" % pid
 			opp_cam.current = false
 			opp_cam.position = Vector3(0.0, 2.6, cfg["gy"].z + 2.2)
-			opp_cam.rotation = Vector3(deg_to_rad(-51.0), 0.0, 0.0)
+			opp_cam.rotation = Vector3(deg_to_rad(-36.0), 0.0, 0.0)
 			station.add_child(opp_cam)
 			engine.player_cameras[pid] = opp_cam
 			hand_cont = _create_anchor_child("HandContainer", Vector3(0.0, -0.9, -1.5), opp_cam)
@@ -1122,8 +1122,6 @@ func move_local_camera_to_seat(pid: int) -> void:
 	var gy_v: Vector3 = cfg.get("gy", Vector3(-3.85, 0.01, -0.3))
 	var cam_local := Vector3(0.0, 3.35, gy_v.z + 2.2)
 	var cam_world: Vector3 = st_node.global_position + cam_local.rotated(Vector3.UP, ry)
-	if pid == 1:
-		cam_world = Vector3(0.0, 3.35, 7.65)
 	var pitch_rad: float = deg_to_rad(cam.home_pitch_degrees)
 	cam.home_position = cam_world
 	cam.home_rotation = Vector3(pitch_rad, ry, 0.0)
@@ -1377,4 +1375,3 @@ func flip_3d_coin_for_player(pid: int, reason: String = "") -> bool:
 
 func _setup_room_environment() -> void:
 	RoomEnvironment3D.setup_room(engine)
-

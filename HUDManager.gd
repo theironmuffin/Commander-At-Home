@@ -7,6 +7,7 @@ class ScrollableSelectButton extends Button:
 	var _picker_title: String = "SELECT OPTION"
 	var _items: Array[Dictionary] = []
 	var selected: int = -1
+	var show_arrow: bool = true
 
 	func _init(hud_mgr: HUDManager = null, title_str: String = "SELECT OPTION") -> void:
 		_hud = hud_mgr
@@ -50,7 +51,7 @@ class ScrollableSelectButton extends Button:
 			text = ""
 			return
 		selected = clampi(idx, 0, _items.size() - 1)
-		text = str(_items[selected].get("text", "")) + "  ▾"
+		text = str(_items[selected].get("text", "")) + ("  ▾" if show_arrow else "")
 
 	func _on_pressed() -> void:
 		if _hud == null or _items.is_empty(): return
@@ -338,11 +339,43 @@ static func load_commander_preview_flipper(host_node: Node, rect: TextureRect, d
 var _stack_row_slots: Dictionary = {}
 var _stack_hide_seq: int = 0
 
+static var _global_tooltip_theme: Theme = null
+
+static func apply_global_tooltip_theme(engine_node: Node) -> void:
+	if engine_node == null or not engine_node.is_inside_tree(): return
+	var root_win := engine_node.get_tree().root
+	if root_win == null: return
+	var th: Theme = root_win.theme if root_win.theme != null else (_global_tooltip_theme if _global_tooltip_theme != null else Theme.new())
+	_global_tooltip_theme = th
+	var tp := StyleBoxFlat.new()
+	tp.bg_color = Color(0.055, 0.072, 0.115, 0.97)
+	tp.border_color = Color(0.86, 0.70, 0.34, 0.92)
+	tp.set_border_width_all(2)
+	tp.set_corner_radius_all(8)
+	tp.content_margin_left = 12
+	tp.content_margin_right = 12
+	tp.content_margin_top = 8
+	tp.content_margin_bottom = 8
+	tp.shadow_color = Color(0.0, 0.0, 0.0, 0.65)
+	tp.shadow_size = 8
+	tp.shadow_offset = Vector2(0, 3)
+	th.set_stylebox("panel", "TooltipPanel", tp)
+	th.set_color("font_color", "TooltipLabel", Color(0.96, 0.93, 0.84, 1.0))
+	th.set_color("font_shadow_color", "TooltipLabel", Color(0.0, 0.0, 0.0, 0.85))
+	th.set_constant("shadow_offset_x", "TooltipLabel", 0)
+	th.set_constant("shadow_offset_y", "TooltipLabel", 1)
+	th.set_font_size("font_size", "TooltipLabel", 13)
+	var ui_f: Font = engine_node.get_active_ui_font() if engine_node.has_method("get_active_ui_font") else null
+	if ui_f != null:
+		th.set_font("font", "TooltipLabel", ui_f)
+	root_win.theme = th
+
 func setup(main_engine: Node) -> void:
 	engine = main_engine
 	mp_lobby.setup(self)
 	zone_menus.setup(self)
 	match_dialogs.setup(self)
+	apply_global_tooltip_theme(engine)
 	touch_controls_enabled = DisplayServer.is_touchscreen_available() or (OS.get_name() in ["Android", "iOS"])
 	setup_mana_ui()
 	setup_stack_ui()
@@ -399,6 +432,12 @@ func _input(event: InputEvent) -> void:
 		if pressed:
 			var top_picker := get_tree().root.find_child("ScrollablePickerUI", true, false)
 			if top_picker != null and is_instance_valid(top_picker) and not top_picker.is_ancestor_of(scroll):
+				return
+			var vsb := scroll.get_v_scroll_bar()
+			if vsb != null and is_instance_valid(vsb) and vsb.visible and vsb.get_global_rect().has_point(ev_pos):
+				return
+			var hsb := scroll.get_h_scroll_bar()
+			if hsb != null and is_instance_valid(hsb) and hsb.visible and hsb.get_global_rect().has_point(ev_pos):
 				return
 			if scroll.get_global_rect().has_point(ev_pos):
 				dragging = true
@@ -820,12 +859,16 @@ func update_stack_ui() -> void:
 			inspected_stack_item = null
 			hide_card_preview()
 		if is_instance_valid(slot_ctrl):
-			var rp: Control = slot_ctrl.get_node_or_null("RowPanel") as Control
+			var old_gpos: Vector2 = slot_ctrl.global_position
+			var old_sz: Vector2 = slot_ctrl.size
+			if slot_ctrl.get_parent() != null:
+				slot_ctrl.get_parent().remove_child(slot_ctrl)
+			self.add_child(slot_ctrl)
+			slot_ctrl.position = old_gpos
+			slot_ctrl.size = old_sz
 			var out_tw := slot_ctrl.create_tween().set_parallel(true)
-			out_tw.tween_property(slot_ctrl, "custom_minimum_size:y", 0.0, 0.30).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-			if rp:
-				out_tw.tween_property(rp, "position:x", -420.0, 0.34).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-				out_tw.tween_property(rp, "modulate:a", 0.0, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			out_tw.tween_property(slot_ctrl, "position:x", old_gpos.x - 420.0, 0.32).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+			out_tw.tween_property(slot_ctrl, "modulate:a", 0.0, 0.25).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 			out_tw.chain().tween_callback(func():
 				if is_instance_valid(slot_ctrl): slot_ctrl.queue_free()
 			)
@@ -1228,6 +1271,9 @@ func update_phase_ui() -> void:
 		table_tags.append("👑 Monarch: %s" % engine.get_player_display_name(engine.monarch_player_id))
 	if engine.initiative_player_id > 0:
 		table_tags.append("🗺 Initiative: %s" % engine.get_player_display_name(engine.initiative_player_id))
+	var loc_d: Dictionary = engine.player_dungeons.get(engine.local_player_id, {}) if "player_dungeons" in engine else {}
+	if not loc_d.is_empty():
+		table_tags.append("🏰 %s: %s" % [str(loc_d.get("name", "Dungeon")), DungeonManager.get_room_display_name(loc_d)])
 	var tag_suffix := ("  [" + " | ".join(table_tags) + "]") if not table_tags.is_empty() else ""
 	var new_text := "%s | Turn %d — %s%s" % [active_name, tm.turn_number, TurnManager.PHASE_NAMES[tm.current_turn_phase], tag_suffix]
 	if phase_ui_label.text != new_text:
@@ -1606,9 +1652,25 @@ func show_card_preview(card: Node3D) -> void:
 				status_parts.append("P/T: %d/%d" % [dp, dt])
 			if bool(card.get("has_summoning_sickness")) and not (card.has_method("has_keyword") and bool(card.has_keyword("haste"))):
 				status_parts.append("Summoning Sickness")
-		for kw in ["flying", "first strike", "double strike", "deathtouch", "lifelink", "trample", "vigilance", "haste", "reach", "menace", "hexproof", "indestructible", "ward", "defender", "flash"]:
+		for kw in ["flying", "first strike", "double strike", "deathtouch", "lifelink", "trample", "vigilance", "haste", "reach", "menace", "hexproof", "shroud", "indestructible", "ward", "defender", "flash", "skulk", "fear", "intimidate", "shadow", "horsemanship", "infect", "wither", "toxic", "prowess", "exalted"]:
 			if card.has_method("has_keyword") and bool(card.has_keyword(kw)):
-				status_parts.append(kw.capitalize())
+				if kw == "ward" and card.has_meta("granted_ward_cost"):
+					status_parts.append("Ward %s" % str(card.get_meta("granted_ward_cost")))
+				else:
+					status_parts.append(kw.capitalize())
+		if card.is_on_battlefield:
+			if "abilities_removed" in card and bool(card.abilities_removed):
+				status_parts.append("Loses All Abilities")
+			var cant_a := CombatManager.is_creature_cant_attack(card)
+			var cant_b := CombatManager.is_creature_cant_block(card)
+			if cant_a and cant_b:
+				status_parts.append("Can't Attack or Block")
+			elif cant_a:
+				status_parts.append("Can't Attack")
+			elif cant_b:
+				status_parts.append("Can't Block")
+			if ZoneManager.is_untap_prevented(card, true) or (card.has_meta("skip_next_untap") and bool(card.get_meta("skip_next_untap"))):
+				status_parts.append("Doesn't Untap")
 		var plus_cnt: int = int(card.get("counter_amount")) if card.get("counter_amount") != null else 0
 		if plus_cnt != 0:
 			status_parts.append("%+d/%+d Counters" % [plus_cnt, plus_cnt])
@@ -1637,23 +1699,68 @@ func show_card_preview(card: Node3D) -> void:
 		var footer_lines: Array[String] = []
 		if not status_parts.is_empty():
 			footer_lines.append(" • ".join(status_parts))
+		var granted_acts: Variant = card.get("layer_granted_activated_abilities")
+		if granted_acts is Array:
+			for ga in granted_acts:
+				if ga is Dictionary:
+					var ga_cost := str(ga.get("cost_raw", "")).strip_edges()
+					var ga_eff := str(ga.get("effect_raw", "")).strip_edges()
+					var ga_txt := ("%s: %s" % [ga_cost, ga_eff]) if not ga_cost.is_empty() else ga_eff
+					if not ga_txt.is_empty():
+						footer_lines.append("Granted: " + ga_txt)
+		if card.has_meta("temp_granted_abilities"):
+			var tga: Variant = card.get_meta("temp_granted_abilities")
+			if tga is Dictionary:
+				for t_act in tga.get("activated_abilities", []):
+					if t_act is Dictionary:
+						var tc := str(t_act.get("cost_raw", "")).strip_edges()
+						var te := str(t_act.get("effect_raw", "")).strip_edges()
+						footer_lines.append("Granted (EOT): " + (("%s: %s" % [tc, te]) if not tc.is_empty() else te))
+				for t_trig in tga.get("triggered_abilities", []):
+					if t_trig is Dictionary:
+						var tre := str(t_trig.get("event_raw", "")).strip_edges()
+						var trf := str(t_trig.get("effect_raw", "")).strip_edges()
+						footer_lines.append("Granted (EOT): %s, %s" % [tre, trf])
+		var atts_p: Variant = card.get("attachments")
+		if atts_p is Array and not atts_p.is_empty():
+			var att_names: Array[String] = []
+			for att_n in atts_p:
+				if is_instance_valid(att_n):
+					att_names.append(str(att_n.card_data.get("name", "Attachment")))
+			if not att_names.is_empty():
+				footer_lines.append("Attached: " + ", ".join(att_names))
 		if engine.turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_BLOCKERS and engine.combat_manager.selected_blocker != null and is_instance_valid(engine.combat_manager.selected_blocker) and bool(card.get("is_attacking")):
 			footer_lines.append("Combat: " + CombatManager.get_combat_math_preview(card, engine.combat_manager.selected_blocker))
 
 		var footer_wrap: Control = card_preview_canvas.find_child("PreviewFooterWrap", true, false) as Control
+		var anim_wrap: Control = card_preview_canvas.find_child("PreviewAnimWrap", true, false) as Control
 		if card_preview_footer_label:
 			if footer_lines.is_empty():
 				if footer_wrap: footer_wrap.visible = false
 				card_preview_footer_label.text = ""
+				if anim_wrap: anim_wrap.custom_minimum_size = Vector2(284, 388)
 				panel.offset_top = -474
 				panel.offset_bottom = -86
 			else:
-				card_preview_footer_label.text = "\n".join(footer_lines)
+				var f_txt := "\n".join(footer_lines)
+				card_preview_footer_label.text = f_txt
+				var f_font: Font = card_preview_footer_label.get_theme_font("font")
+				var f_sz: int = card_preview_footer_label.get_theme_font_size("font_size")
+				var text_h: float = float(footer_lines.size()) * 18.0
+				if f_font != null:
+					text_h = f_font.get_multiline_string_size(f_txt, HORIZONTAL_ALIGNMENT_CENTER, 252.0, f_sz).y
+				var footer_h: float = maxf(28.0, ceilf(text_h) + 16.0)
+				var vp_h: float = engine.get_viewport().get_visible_rect().size.y if engine.get_viewport() else 720.0
+				var max_total_h: float = maxf(420.0, vp_h - 94.0)
+				var total_h: float = minf(max_total_h, 384.0 + 6.0 + footer_h)
+				var clamped_footer_h: float = maxf(28.0, total_h - 390.0)
 				if footer_wrap:
-					footer_wrap.custom_minimum_size = Vector2(284, 24 + footer_lines.size() * 18)
+					footer_wrap.custom_minimum_size = Vector2(284, clamped_footer_h)
 					footer_wrap.visible = true
-				panel.offset_top = -510
-				panel.offset_bottom = -86
+				if anim_wrap:
+					anim_wrap.custom_minimum_size = Vector2(284, total_h)
+				panel.offset_top = -86.0 - total_h
+				panel.offset_bottom = -86.0
 		_animate_card_preview_in(panel)
 		if not same_card:
 			_schedule_preview_flip(card, new_cid)
@@ -1946,7 +2053,13 @@ func start_generic_targeting(prompt: String, callback: Callable, target_req: Str
 	var cancel_t_btn := Button.new()
 	cancel_t_btn.text = "✕ Cancel"
 	cancel_t_btn.custom_minimum_size = Vector2(92, 34)
-	cancel_t_btn.pressed.connect(func(): cancel_attachment_targeting())
+	cancel_t_btn.pressed.connect(func():
+		cancel_attachment_targeting()
+		if engine and engine.mana_system and engine.mana_system.has_method("undo_recent_mana_taps"):
+			var u_cnt: int = engine.mana_system.undo_recent_mana_taps()
+			if u_cnt > 0:
+				show_toast("Cast cancelled — untapped %d mana source(s)" % u_cnt, Color(0.65, 0.88, 1.0, 1.0))
+	)
 	hbox.add_child(cancel_t_btn)
 	apply_custom_font(targeting_hud_canvas)
 
@@ -2050,63 +2163,96 @@ func open_put_from_hand_on_library(count: int, to_bottom: bool = false) -> void:
 			call_deferred("open_put_from_hand_on_library", remaining - 1, to_bottom)
 	)
 
+var _choice_popup_queue: Array[Dictionary] = []
+
 func open_choice_popup(title_text: String, choice_labels: Array, on_chosen: Callable) -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	var existing := engine.get_node_or_null("GenericChoiceUI")
-	if existing: existing.queue_free()
+	if existing and is_instance_valid(existing) and not existing.is_queued_for_deletion():
+		_choice_popup_queue.append({"title": title_text, "labels": choice_labels.duplicate(), "cb": on_chosen})
+		return
 
-	var popup := Control.new()
+	var popup := CanvasLayer.new()
 	popup.name = "GenericChoiceUI"
+	popup.layer = 110
 	popup.tree_exited.connect(func():
 		if is_instance_valid(engine) and engine.has_method("resume_gameplay_after_decision"):
 			engine.call_deferred("resume_gameplay_after_decision")
+		if not _choice_popup_queue.is_empty() and is_instance_valid(engine):
+			var nxt: Dictionary = _choice_popup_queue.pop_front()
+			call_deferred("open_choice_popup", str(nxt["title"]), nxt["labels"], nxt["cb"])
 	)
-	popup.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_to_group("dismissible_popup")
 	engine.add_child(popup)
 
 	var bg_overlay := ColorRect.new()
-	bg_overlay.color = Color(0, 0, 0, 0.7)
+	bg_overlay.color = Color(0, 0, 0, 0.72)
+	bg_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(bg_overlay)
+	bg_overlay.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventScreenTouch and ev.pressed):
+			engine.handle_escape_or_backdrop_cancel()
+	)
 
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(center)
 
+	var vp_sz_c := engine.get_viewport().get_visible_rect().size
+	var max_w := minf(420.0, vp_sz_c.x - 24.0)
+	var max_h := minf(540.0, vp_sz_c.y - 32.0)
+
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
+	panel.custom_minimum_size = Vector2(minf(340.0, max_w), 0.0)
 	center.add_child(panel)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
-	panel.add_child(vbox)
+	var outer_v := VBoxContainer.new()
+	outer_v.add_theme_constant_override("separation", 10)
+	panel.add_child(outer_v)
 
 	var title := Label.new()
 	title.text = title_text
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size = Vector2(minf(300.0, max_w - 32.0), 0.0)
 	title.add_theme_font_size_override("font_size", 15)
 	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
-	vbox.add_child(title)
+	outer_v.add_child(title)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var est_h := mini(int(max_h - 90.0), choice_labels.size() * 52 + 8)
+	scroll.custom_minimum_size = Vector2(minf(310.0, max_w - 28.0), maxi(54, est_h))
+	outer_v.add_child(scroll)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(vbox)
 
 	for i in range(choice_labels.size()):
 		var idx := i
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(300, 42)
+		btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		btn.custom_minimum_size = Vector2(0, 42)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		btn.text = str(choice_labels[i])
 		btn.pressed.connect(func():
 			popup.queue_free()
 			on_chosen.call(idx)
 		)
 		vbox.add_child(btn)
+		if i == 0: btn.call_deferred("grab_focus")
 
 	var has_decline := choice_labels.size() >= 2 and "decline" in str(choice_labels[1]).to_lower()
 	if not has_decline:
 		var cancel_c_btn := Button.new()
 		cancel_c_btn.text = "Cancel"
-		cancel_c_btn.custom_minimum_size = Vector2(300, 36)
+		cancel_c_btn.custom_minimum_size = Vector2(0, 36)
 		cancel_c_btn.pressed.connect(func(): popup.queue_free())
-		vbox.add_child(cancel_c_btn)
+		outer_v.add_child(cancel_c_btn)
 
 	apply_custom_font(popup)
 
@@ -2124,7 +2270,7 @@ func open_face_choice_popup(_card_node: Node3D, title_text: String, options: Arr
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(bg_overlay)
 	bg_overlay.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed: popup.queue_free()
+		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed): engine.handle_escape_or_backdrop_cancel()
 	)
 
 	var center := CenterContainer.new()
@@ -2167,6 +2313,7 @@ func show_mana_choice_popup(card_node: Node3D, colors: Array) -> void:
 
 	var popup := Control.new()
 	popup.name = "ManaPopupUI"
+	popup.set_meta("cancel_untap_card_id", card_id)
 	popup.set_anchors_preset(Control.PRESET_FULL_RECT)
 	engine.add_child(popup)
 
@@ -2176,10 +2323,8 @@ func show_mana_choice_popup(card_node: Node3D, colors: Array) -> void:
 	popup.add_child(bg_overlay)
 
 	bg_overlay.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed:
-			var c_ref := instance_from_id(card_id) as Node3D if card_id != 0 else null
-			if c_ref and is_instance_valid(c_ref) and c_ref.is_tapped: c_ref.toggle_tap()
-			popup.queue_free()
+		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
+			engine.handle_escape_or_backdrop_cancel()
 	)
 
 	var center_container := CenterContainer.new()
@@ -2294,7 +2439,7 @@ func toggle_controller_help() -> void:
 	controller_help_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(520, 0)
+	panel.custom_minimum_size = Vector2(minf(520.0, engine.get_viewport().get_visible_rect().size.x - 24.0), 0)
 	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(40, 40, 16, 16))
 	center.add_child(panel)
 
@@ -2349,6 +2494,11 @@ func open_x_stepper_popup(card_name: String, mana_cost: String, max_x: int, on_c
 	bg.color = Color(0, 0, 0, 0.72)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(bg)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	bg.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventScreenTouch and ev.pressed):
+			engine.handle_escape_or_backdrop_cancel()
+	)
 
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -2450,6 +2600,11 @@ func open_modal_choice_popup(card_name: String, choose_count: int, allow_repeat:
 	bg.color = Color(0, 0, 0, 0.72)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(bg)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	bg.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventScreenTouch and ev.pressed):
+			engine.handle_escape_or_backdrop_cancel()
+	)
 
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -2657,7 +2812,7 @@ func show_game_over_banner(winner_pid: int) -> void:
 	canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(560, 0)
+	panel.custom_minimum_size = Vector2(minf(560.0, engine.get_viewport().get_visible_rect().size.x - 24.0), 0)
 	center.add_child(panel)
 
 	var margin := MarginContainer.new()
@@ -2747,8 +2902,9 @@ func open_damage_order_popup(attacker: Node3D, blockers: Array, on_confirmed: Ca
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	canvas.add_child(center)
 
+	var vp_sz_d := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(420, 0)
+	panel.custom_minimum_size = Vector2(minf(420.0, vp_sz_d.x - 32.0), 0)
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2756,6 +2912,7 @@ func open_damage_order_popup(attacker: Node3D, blockers: Array, on_confirmed: Ca
 	panel.add_child(vbox)
 
 	var title := Label.new()
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title.text = "DAMAGE ORDER FOR %s" % str(attacker.card_data.get("name", "ATTACKER")).to_upper()
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 15)
@@ -2839,8 +2996,12 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(center)
 
+	var vp_sz_t := engine.get_viewport().get_visible_rect().size
+	var max_w_t := minf(520.0, vp_sz_t.x - 32.0)
+	var max_h_t := minf(480.0, vp_sz_t.y - 64.0)
+
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(400, 0)
+	panel.custom_minimum_size = Vector2(minf(400.0, max_w_t), 0)
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -2850,6 +3011,8 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	var title := Label.new()
 	title.text = "ORDER SIMULTANEOUS TRIGGERS (1ST = RESOLVES LAST)"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size = Vector2(max_w_t - 32.0, 0.0)
 	title.add_theme_font_size_override("font_size", 13)
 	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
 	vbox.add_child(title)
@@ -2857,9 +3020,15 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 	var ordered := []
 	var remaining := trigs.duplicate()
 
+	var t_scroll := ScrollContainer.new()
+	t_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	t_scroll.custom_minimum_size = Vector2(max_w_t - 24.0, minf(max_h_t - 110.0, float(maxi(64, trigs.size() * 54))))
+	vbox.add_child(t_scroll)
+
 	var list_box := VBoxContainer.new()
 	list_box.add_theme_constant_override("separation", 6)
-	vbox.add_child(list_box)
+	list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	t_scroll.add_child(list_box)
 
 	var rebuild := [Callable()]
 	rebuild[0] = func():
@@ -2869,6 +3038,9 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 			var p_name := str(item["perm"].card_data.get("name", "Card")) if is_instance_valid(item["perm"]) else "Card"
 			var eff := str(item["trig"].get("effect_raw", "")).left(42)
 			var b := Button.new()
+			b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.custom_minimum_size = Vector2(0.0, 42.0)
 			b.text = "Stack Next: %s — %s" % [p_name, eff]
 			b.pressed.connect(func():
 				ordered.append(item)
@@ -2880,6 +3052,7 @@ func open_trigger_order_popup(trigs: Array, callback: Callable) -> void:
 					rebuild[0].call()
 			)
 			list_box.add_child(b)
+			if idx == 0: b.call_deferred("grab_focus")
 	rebuild[0].call()
 
 	var auto_b := Button.new()
@@ -3047,7 +3220,58 @@ func _unhandled_input(event: InputEvent) -> void:
 	if focus_target != null:
 		focus_target.call_deferred("grab_focus")
 
-func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: String = "hand", rest_zone: String = "bottom") -> void:
+func show_revealed_cards_banner(revealer_pid: int, cards: Array, subtitle: String = "Revealed Cards") -> void:
+	if not engine or cards.is_empty(): return
+	var rc := CanvasLayer.new()
+	rc.name = "RevealedCardsBanner"
+	rc.layer = 96
+	engine.add_child(rc)
+	var ctr := CenterContainer.new()
+	ctr.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	ctr.offset_top = 82
+	ctr.offset_bottom = 320
+	ctr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rc.add_child(ctr)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _make_bezier_stylebox(20, 20, 12, 12))
+	ctr.add_child(panel)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 8)
+	panel.add_child(vbox)
+	var hdr := Label.new()
+	hdr.text = "%s — %s (%d)" % [engine.get_player_display_name(revealer_pid), subtitle, cards.size()]
+	hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hdr.add_theme_font_size_override("font_size", 14)
+	hdr.add_theme_color_override("font_color", Color(1.0, 0.86, 0.42, 1.0))
+	vbox.add_child(hdr)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(minf(920.0, float(cards.size()) * 130.0 + 24.0), 178)
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+	var hbox := HBoxContainer.new()
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	hbox.add_theme_constant_override("separation", 10)
+	scroll.add_child(hbox)
+	for c_n in cards:
+		if not is_instance_valid(c_n): continue
+		var tr := TextureRect.new()
+		tr.custom_minimum_size = Vector2(118, 166)
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		var tex: Texture2D = engine._get_card_texture(c_n)
+		if tex: tr.texture = tex
+		apply_rounded_card_shader(tr)
+		hbox.add_child(tr)
+	apply_custom_font(rc)
+	panel.gui_input.connect(func(ev):
+		if (ev is InputEventMouseButton and ev.pressed) or (ev is InputEventScreenTouch and ev.pressed):
+			if is_instance_valid(rc): rc.queue_free()
+	)
+	rc.create_tween().tween_interval(3.4).finished.connect(func():
+		if is_instance_valid(rc): rc.queue_free()
+	)
+
+func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: String = "hand", rest_zone: String = "bottom", filter_type: String = "", is_optional: bool = false, owner_id: int = 1) -> void:
 	if top_cards.is_empty() or not engine: return
 	var lc := CanvasLayer.new()
 	lc.name = "LookAndPickUI"
@@ -3069,24 +3293,30 @@ func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: 
 
 	var panel := PanelContainer.new()
 	var vp_sz := engine.get_viewport().get_visible_rect().size
-	panel.custom_minimum_size = Vector2(minf(780.0, vp_sz.x - 32.0), minf(420.0, vp_sz.y - 40.0))
+	panel.custom_minimum_size = Vector2(minf(980.0, vp_sz.x - 32.0), minf(470.0, vp_sz.y - 40.0))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	panel.add_child(vbox)
 
 	var title := Label.new()
-	title.text = "LOOK AT TOP %d — CHOOSE %d TO PUT INTO %s" % [top_cards.size(), pick_count, dest_zone.to_upper()]
+	var f_lbl := (" %s" % filter_type.to_upper()) if not filter_type.is_empty() else ""
+	title.text = "REVEALED TOP %d — CHOOSE UP TO %d%s TO PUT ON %s" % [top_cards.size(), pick_count, f_lbl, dest_zone.to_upper()]
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_size_override("font_size", 17)
 	title.add_theme_color_override("font_color", Color(1.0, 0.85, 0.4, 1.0))
 	vbox.add_child(title)
 
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(minf(940.0, vp_sz.x - 64.0), 300)
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+
 	var hbox := HBoxContainer.new()
 	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	hbox.add_theme_constant_override("separation", 14)
-	vbox.add_child(hbox)
+	hbox.add_theme_constant_override("separation", 12)
+	scroll.add_child(hbox)
 
 	var chosen: Array = []
 	var finalize_pick := func():
@@ -3094,11 +3324,14 @@ func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: 
 		for c_node in top_cards:
 			if not is_instance_valid(c_node): continue
 			if c_node in chosen:
-				var gt: Transform3D = c_node.global_transform
-				c_node.reparent(engine.hand_container, true)
-				c_node.global_transform = gt
-				engine.hand_cards.append(c_node)
-				engine.zone_manager.update_hand_positions(true)
+				if dest_zone == "battlefield":
+					engine.zone_manager.move_to_battlefield_from_zone(c_node, owner_id, false)
+				else:
+					var gt: Transform3D = c_node.global_transform
+					c_node.reparent(engine.hand_container, true)
+					c_node.global_transform = gt
+					engine.hand_cards.append(c_node)
+					engine.zone_manager.update_hand_positions(true)
 			else:
 				if rest_zone == "graveyard":
 					engine.zone_manager.move_to_graveyard(c_node)
@@ -3107,31 +3340,48 @@ func open_look_and_pick_popup(top_cards: Array, pick_count: int = 1, dest_zone: 
 		engine.zone_manager.update_zone_counters()
 		engine.refresh_playable_card_glows()
 
+	var matching_cnt: int = 0
 	for c_node in top_cards:
 		var c_vbox := VBoxContainer.new()
 		c_vbox.add_theme_constant_override("separation", 8)
 		hbox.add_child(c_vbox)
 
 		var tex_rect := TextureRect.new()
-		tex_rect.custom_minimum_size = Vector2(165, 230)
+		tex_rect.custom_minimum_size = Vector2(160, 224)
 		tex_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		var card_tex: Texture2D = c_node.get_active_texture() if c_node.has_method("get_active_texture") else null
+		var card_tex: Texture2D = engine._get_card_texture(c_node)
 		if card_tex: tex_rect.texture = card_tex
+		apply_rounded_card_shader(tex_rect)
 		c_vbox.add_child(tex_rect)
 
+		var is_match: bool = filter_type.is_empty() or (filter_type in MagicRules.get_card_type_line(c_node.card_data).to_lower())
+		if is_match: matching_cnt += 1
 		var pick_btn := Button.new()
-		pick_btn.text = "Put in Hand"
-		pick_btn.custom_minimum_size = Vector2(165, 38)
-		pick_btn.pressed.connect(func():
-			if c_node in chosen: return
-			chosen.append(c_node)
+		pick_btn.custom_minimum_size = Vector2(160, 36)
+		if is_match:
+			pick_btn.text = "Put on Battlefield" if dest_zone == "battlefield" else "Put in Hand"
+			pick_btn.pressed.connect(func():
+				if c_node in chosen: return
+				chosen.append(c_node)
+				pick_btn.disabled = true
+				pick_btn.text = "Selected"
+				if chosen.size() >= pick_count:
+					finalize_pick.call()
+			)
+		else:
+			pick_btn.text = "Not %s" % filter_type.capitalize()
 			pick_btn.disabled = true
-			pick_btn.text = "Selected"
-			if chosen.size() >= pick_count:
-				finalize_pick.call()
-		)
+			tex_rect.modulate = Color(0.55, 0.55, 0.62, 0.80)
 		c_vbox.add_child(pick_btn)
+
+	if is_optional or matching_cnt < pick_count:
+		var done_btn := Button.new()
+		done_btn.text = "Confirm (Put Rest in %s)" % rest_zone.capitalize()
+		done_btn.custom_minimum_size = Vector2(260, 40)
+		done_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		done_btn.pressed.connect(func(): finalize_pick.call())
+		vbox.add_child(done_btn)
 
 	apply_custom_font(lc)
 
@@ -3479,8 +3729,9 @@ func open_proliferate_popup(candidates: Array, on_confirmed: Callable) -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(center)
 
+	var vp_sz_p := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(460, 0)
+	panel.custom_minimum_size = Vector2(minf(460.0, vp_sz_p.x - 32.0), 0)
 	center.add_child(panel)
 
 	var margin := MarginContainer.new()

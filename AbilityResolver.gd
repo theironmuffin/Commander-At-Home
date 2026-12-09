@@ -53,10 +53,33 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 	var cond := cond_raw.to_lower().strip_edges().trim_suffix(".")
 	if cond.is_empty(): return true
 
+	if cond in ["it's your turn", "it is your turn", "its your turn"]:
+		return engine.turn_manager != null and int(engine.turn_manager.active_player_id) == owner_id
+	if cond in ["it's not your turn", "it is not your turn", "its not your turn"]:
+		return engine.turn_manager != null and int(engine.turn_manager.active_player_id) != owner_id
+
 	var all_perms: Array = engine.battlefield_lands + engine.battlefield_non_lands
 
+	# 0. "you control [another] creature with power/toughness N or greater/less"
+	var pow_rx := MagicRules.rx("(?:(other|another)\\s+)?creature\\s+with\\s+(power|toughness)\\s+(\\d+)\\s+or\\s+(greater|less)")
+	var pow_m := pow_rx.search(cond)
+	if pow_m:
+		var has_other_p: bool = not pow_m.get_string(1).is_empty()
+		var stat_k: String = pow_m.get_string(2)
+		var req_val: int = pow_m.get_string(3).to_int()
+		var is_gt: bool = (pow_m.get_string(4) == "greater")
+		for p in all_perms:
+			if not is_instance_valid(p) or not p.is_on_battlefield: continue
+			if has_other_p and p == source: continue
+			if engine.get_card_controller_id(p) != owner_id: continue
+			if not MagicRules.is_creature(p.card_data, 0, p): continue
+			var v_stat: int = int(p.dynamic_power) if stat_k == "power" else int(p.dynamic_toughness)
+			if (is_gt and v_stat >= req_val) or (not is_gt and v_stat <= req_val):
+				return true
+		return false
+
 	# 1. "you control [N] or more/fewer [other] [basic|nonbasic|nonland] <type>" (Prairie Stream, Fastlands, Gingerbread Cabin, etc.)
-	if (" or more " in cond or " or fewer " in cond) and not ("life" in cond) and not ("opponents" in cond):
+	if (" or more " in cond or " or fewer " in cond) and not ("life" in cond) and not ("opponents" in cond) and not ("counter" in cond) and not ("graveyard" in cond) and not ("hand" in cond) and not ("devotion" in cond):
 		var oth_rx := MagicRules.rx("([a-z0-9]+)\\s+or\\s+(more|fewer)\\s+(?:(other)\\s+)?(?:(basic|nonbasic|nonland)\\s+)?([a-z]+)")
 		var oth_m := oth_rx.search(cond)
 		if oth_m:
@@ -71,8 +94,8 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 			for p in all_perms:
 				if not is_instance_valid(p) or not p.is_on_battlefield: continue
 				if has_other and p == source: continue
-				if engine.get_card_owner_id(p) != owner_id: continue
-				var p_tl := MagicRules.get_card_type_line(p.card_data).to_lower()
+				if engine.get_card_controller_id(p) != owner_id: continue
+				var p_tl := MagicRules.get_effective_type_line(p.card_data, 0, p).to_lower()
 				if qual == "basic" and not ("basic" in p_tl): continue
 				if qual == "nonbasic" and ("basic" in p_tl): continue
 				if qual == "nonland" and MagicRules.is_land(p.card_data): continue
@@ -88,32 +111,69 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 				living_opps += 1
 		return living_opps >= 2
 
-	# 3. "you control a [Type/Subtype] or [Type/Subtype]" (Checklands, etc.)
+	# 3. "you control a [Type/Subtype] or [Type/Subtype]" / "you control your commander"
 	if "you control " in cond:
+		if "commander" in cond:
+			for p in all_perms:
+				if not is_instance_valid(p) or not p.is_on_battlefield: continue
+				if engine.get_card_controller_id(p) != owner_id: continue
+				if p.has_meta("is_commander") and bool(p.get_meta("is_commander")):
+					return true
+			return false
 		var req_part := cond.substr(cond.find("you control ") + 12).strip_edges()
 		var options := req_part.split(" or ")
 		for opt in options:
 			var clean_opt := opt.strip_edges()
-			for prefix in ["a ", "an ", "another "]:
+			var excl_self := ("another " in clean_opt) or ("other " in clean_opt)
+			for prefix in ["a ", "an ", "another ", "other "]:
 				if clean_opt.begins_with(prefix):
 					clean_opt = clean_opt.substr(prefix.length()).strip_edges()
 			if clean_opt.is_empty(): continue
 			for p in all_perms:
-				if not is_instance_valid(p) or p == source: continue
-				if engine.get_card_owner_id(p) != owner_id: continue
-				var t_line := MagicRules.get_card_type_line(p.card_data).to_lower()
+				if not is_instance_valid(p) or not p.is_on_battlefield: continue
+				if excl_self and p == source: continue
+				if engine.get_card_controller_id(p) != owner_id: continue
+				var t_line := MagicRules.get_effective_type_line(p.card_data, 0, p).to_lower()
 				if clean_opt in t_line:
 					return true
 		return false
 
-	# 4. "you have [N] or more life"
-	if "life" in cond and "you have " in cond:
-		var amt := _extract_number(cond, "you have ")
-		return int(engine.player_life.get(owner_id, 0)) >= amt
+	# 4. Life checks ("you have [N] or more/less life", "an opponent has [N] or less/more life")
+	if "life" in cond:
+		if "opponent has " in cond:
+			var opp_amt := _extract_number(cond, "opponent has ")
+			var opp_less := ("or less" in cond or "or fewer" in cond)
+			for pid in [1, 2, 3, 4]:
+				if pid == owner_id: continue
+				var pl := int(engine.player_life.get(pid, 0))
+				if pl <= 0 and not opp_less: continue
+				if (opp_less and pl <= opp_amt) or (not opp_less and pl >= opp_amt):
+					return true
+			return false
+		if "you have " in cond:
+			var amt := _extract_number(cond, "you have ")
+			var is_less := ("or less" in cond or "or fewer" in cond)
+			var my_life := int(engine.player_life.get(owner_id, 0))
+			return (my_life <= amt) if is_less else (my_life >= amt)
 
-	# 4b. "this artifact/creature/permanent is untapped" (Howling Mine, etc.)
+	# 4b. "this artifact/creature/permanent is untapped/tapped" (Howling Mine, Trinisphere, Sokrates, etc.)
 	if "is untapped" in cond and source != null and is_instance_valid(source):
 		return not bool(source.is_tapped)
+	if "is tapped" in cond and source != null and is_instance_valid(source):
+		return bool(source.is_tapped)
+
+	# 4c. Devotion checks ("your devotion to <color> is <N> or more / less than <N>")
+	if "devotion to " in cond:
+		var dev_cols := MagicRules.parse_devotion_colors(cond)
+		var cur_dev := MagicRules.get_devotion(owner_id, dev_cols, engine)
+		var lt_m := MagicRules.rx("less than ([a-z0-9]+)").search(cond)
+		if lt_m:
+			var req_lt := maxi(1, _extract_number("x " + lt_m.get_string(1), "x "))
+			return cur_dev < req_lt
+		var ge_m := MagicRules.rx("([a-z0-9]+) or more").search(cond)
+		if ge_m:
+			var req_ge := maxi(1, _extract_number("x " + ge_m.get_string(1), "x "))
+			return cur_dev >= req_ge
 
 	# 5. Linked-exile card type checks ("it's a land card", "it's a nonland card", etc.)
 	if cond.begins_with("it's ") or cond.begins_with("it is "):
@@ -130,11 +190,11 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 				return ctype in tl
 		return false
 
-	# 5b. Permanent counter threshold ("has N or more <type> counters on it" / "there are N or more <type> counters on this ...")
-	if "counter" in cond and " or more " in cond and ("on it" in cond or "on this" in cond):
-		var ctr_rx := MagicRules.rx("(?:has|there are)\\s+([a-z0-9]+)\\s+or\\s+more\\s+([a-z0-9\\+\\-/]+)\\s+counters?")
+	# 5b. Permanent counter checks ("has N or more <type> counters on it", "has a <type> counter on it", "has no counters on it")
+	if "counter" in cond and ("on it" in cond or "on this" in cond) and source != null and is_instance_valid(source):
+		var ctr_rx := MagicRules.rx("(?:has|there are)\\s+(?:at least\\s+)?([a-z0-9]+)\\s+or\\s+more\\s+([a-z0-9\\+\\-/]+)\\s+counters?")
 		var ctr_m := ctr_rx.search(cond)
-		if ctr_m and source != null and is_instance_valid(source):
+		if ctr_m:
 			var req_cn := maxi(1, _extract_number("x " + ctr_m.get_string(1), "x "))
 			var c_kind := ctr_m.get_string(2).strip_edges().to_lower()
 			var cur_cn := 0
@@ -143,15 +203,43 @@ static func evaluate_condition(cond_raw: String, source: Node3D, engine: Node, o
 			elif source.has_method("get_named_counter"):
 				cur_cn = source.get_named_counter(c_kind)
 			return cur_cn >= req_cn
+		var one_rx := MagicRules.rx("(?:has|there is|there are)\\s+(a|an|no|at least one)\\s+(?:([a-z0-9\\+\\-/]+)\\s+)?counters?")
+		var one_m := one_rx.search(cond)
+		if one_m:
+			var quant := one_m.get_string(1).strip_edges().to_lower()
+			var c_kind2 := one_m.get_string(2).strip_edges().to_lower()
+			var cur_cn2 := 0
+			if c_kind2.is_empty():
+				if "counter_amount" in source:
+					cur_cn2 += absi(int(source.counter_amount))
+				if "named_counters" in source and source.named_counters is Dictionary:
+					for k_nc in source.named_counters.keys():
+						cur_cn2 += maxi(0, int(source.named_counters[k_nc]))
+			elif (c_kind2 == "+1/+1" or c_kind2 == "-1/-1") and "counter_amount" in source:
+				cur_cn2 = int(source.counter_amount) if c_kind2 == "+1/+1" else -int(source.counter_amount)
+			elif source.has_method("get_named_counter"):
+				cur_cn2 = source.get_named_counter(c_kind2)
+			return (cur_cn2 == 0) if quant == "no" else (cur_cn2 >= 1)
 
-	# 6. "there are [N] or more [type/subtype] cards in your graveyard"
+	# 6. Graveyard threshold & Delirium ("N or more cards [are] in your graveyard", "four or more card types among cards in your graveyard")
 	if "in your graveyard" in cond and " or more " in cond:
-		var gy_rx := MagicRules.rx("(?:there are\\s+)?([a-z0-9]+)\\s+or\\s+more\\s+(?:([a-z0-9\\s]+?)\\s+)?cards?\\s+in\\s+your\\s+graveyard")
+		var gy_arr: Array = engine.graveyard_stack if owner_id == engine.local_player_id else engine.player_graveyards.get(owner_id, [])
+		if "card types among cards in your graveyard" in cond:
+			var del_m := MagicRules.rx("([a-z0-9]+)\\s+or\\s+more\\s+card\\s+types").search(cond)
+			var req_types := maxi(1, _extract_number("x " + del_m.get_string(1), "x ")) if del_m else 4
+			var seen_types: Dictionary = {}
+			for gc in gy_arr:
+				if not is_instance_valid(gc): continue
+				var tl_d := MagicRules.get_card_type_line(gc.card_data).to_lower()
+				for ct_d in ["artifact", "battle", "creature", "enchantment", "instant", "kindred", "land", "planeswalker", "sorcery"]:
+					if ct_d in tl_d:
+						seen_types[ct_d] = true
+			return seen_types.size() >= req_types
+		var gy_rx := MagicRules.rx("(?:there are\\s+)?([a-z0-9]+)\\s+or\\s+more\\s+(?:([a-z0-9\\s]+?)\\s+)?cards?\\s+(?:are\\s+)?in\\s+your\\s+graveyard")
 		var gy_m := gy_rx.search(cond)
 		if gy_m:
 			var req_n := maxi(1, _extract_number("x " + gy_m.get_string(1), "x "))
 			var type_filter := gy_m.get_string(2).strip_edges().to_lower()
-			var gy_arr: Array = engine.graveyard_stack if owner_id == engine.local_player_id else engine.player_graveyards.get(owner_id, [])
 			var match_cnt := 0
 			for gc in gy_arr:
 				if not is_instance_valid(gc): continue
@@ -205,6 +293,19 @@ static func execute_effect_text(effect_text: String, source_card: Variant = null
 				var c_pos2 := raw_l.find(",")
 				cond_lines.append(raw_l.substr(c_pos2 + 1).strip_edges())
 			continue
+		var c_if_p := low_l.find(",")
+		if low_l.begins_with("if ") and c_if_p > 3 and valid_source != null:
+			var if_cond_s := low_l.substr(3, c_if_p - 3).strip_edges()
+			if "is tapped" in if_cond_s and not ("is untapped" in if_cond_s):
+				if not bool(valid_source.is_tapped):
+					continue
+				cond_lines.append(raw_l.substr(c_if_p + 1).strip_edges())
+				continue
+			elif "is untapped" in if_cond_s:
+				if bool(valid_source.is_tapped):
+					continue
+				cond_lines.append(raw_l.substr(c_if_p + 1).strip_edges())
+				continue
 		cond_lines.append(raw_l)
 	cleaned = "\n".join(cond_lines)
 	var cl_low := cleaned.to_lower()
@@ -287,6 +388,15 @@ static func _run_clause_chain(clauses: Array[String], idx: int, source: Node3D, 
 		return
 	var c := clauses[idx].strip_edges()
 	var c_lower := c.to_lower()
+	var clause_target: Variant = target
+	if target is Array and (target as Array).size() >= 2:
+		var t_arr: Array = target as Array
+		var is_dual_dmg := ("fights " in c_lower or " fight " in c_lower or "that creature deals" in c_lower or "it deals" in c_lower or "deals damage equal to its power" in c_lower or "divided as you choose" in c_lower or "distribute " in c_lower or (source != null and is_instance_valid(source) and source.has_meta("target_divisions")))
+		if not is_dual_dmg:
+			if "you don't control" in c_lower or "an opponent controls" in c_lower or "opponent controls" in c_lower:
+				clause_target = t_arr[1]
+			else:
+				clause_target = t_arr[0]
 
 	if "choose a creature type" in c_lower and engine:
 		var types: Array[String] = engine._collect_deck_creature_types(owner_id) if engine.has_method("_collect_deck_creature_types") else ["Human", "Elf", "Goblin", "Wizard", "Dragon"]
@@ -408,14 +518,14 @@ static func _run_clause_chain(clauses: Array[String], idx: int, source: Node3D, 
 				["Yes: %s" % inner_action.capitalize(), "No (Decline)"],
 				func(choice_idx: int):
 					if choice_idx == 0:
-						_execute_clause_async(inner_action, source, target, engine, owner_id, next_step)
+						_execute_clause_async(inner_action, source, clause_target, engine, owner_id, next_step)
 					else:
 						next_step.call(false)
 			)
 			return
 		c = inner_action
 
-	_execute_clause_async(c, source, target, engine, owner_id, next_step)
+	_execute_clause_async(c, source, clause_target, engine, owner_id, next_step)
 
 static func _execute_clause_async(clause: String, source: Node3D, target: Variant, engine: Node, owner_id: int, on_done: Callable) -> void:
 	var c_l := clause.strip_edges().to_lower()
@@ -451,6 +561,12 @@ static func _execute_clause_async(clause: String, source: Node3D, target: Varian
 	if c_l == "proliferate" or c_l.begins_with("proliferate "):
 		_handle_proliferate(engine, owner_id, on_done)
 		return
+	if ("discard" in c_l and "unless" in c_l and "sacrifice" in c_l):
+		_handle_discard_unless_sacrifice(c_l, source, target, engine, owner_id, on_done)
+		return
+	if ("attach" in c_l and "any number" in c_l and "aura" in c_l):
+		_handle_attach_any_number_auras(c_l, source, engine, owner_id, on_done)
+		return
 	if "sacrifice" in c_l:
 		_handle_sacrifice(c_l, source, target, engine, owner_id, on_done)
 		return
@@ -479,7 +595,13 @@ static func _split_clauses(text: String) -> Array[String]:
 		out.append(normalized.strip_edges())
 		return out
 	var comma_verbs := [", scry ", ", surveil ", ", draw ", ", you gain ", ", gain ", ", you lose ", ", lose ", ", discard ", ", mill ", ", create ", ", destroy ", ", exile ", ", return ", ", put ", ", tap ", ", untap "]
-	var raw_sents := normalized.split(".")
+	var raw_parts := normalized.split(".")
+	var raw_sents: Array[String] = []
+	for rp in raw_parts:
+		if not raw_sents.is_empty() and (raw_sents[-1].count("\"") % 2 == 1):
+			raw_sents[-1] = raw_sents[-1] + "." + rp
+		else:
+			raw_sents.append(rp)
 	var si := 0
 	while si < raw_sents.size():
 		var s := raw_sents[si].strip_edges()
@@ -492,7 +614,7 @@ static func _split_clauses(text: String) -> Array[String]:
 					si += 1
 					continue
 				var nxt_l := nxt.to_lower()
-				if "of them" in nxt_l or "those cards" in nxt_l or "instead if " in nxt_l or nxt_l.begins_with("put ") or nxt_l.begins_with("reveal ") or nxt_l.begins_with("you may put "):
+				if "of them" in nxt_l or "those cards" in nxt_l or "instead if " in nxt_l or "instead of one" in nxt_l or "ferocious" in nxt_l or nxt_l.begins_with("put ") or nxt_l.begins_with("reveal ") or nxt_l.begins_with("you may put ") or nxt_l.begins_with("put the rest"):
 					s = s + ". " + nxt
 					si += 1
 				else:
@@ -541,6 +663,14 @@ static func _split_compound_and(sentence: String) -> Array[String]:
 	return [sentence]
 
 static func _execute_clause(clause: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
+	var c_attr_chk := clause.strip_edges().to_lower()
+	if "open an attraction" in c_attr_chk or "open a attraction" in c_attr_chk or ("open " in c_attr_chk and "attraction" in c_attr_chk):
+		_handle_open_attraction(c_attr_chk, engine, owner_id)
+		return
+	if "roll to visit" in c_attr_chk and "attraction" in c_attr_chk:
+		if engine and engine.has_method("roll_to_visit_attractions"):
+			engine.roll_to_visit_attractions(owner_id)
+		return
 	var c := clause.to_lower().strip_edges()
 	if c.is_empty(): return
 
@@ -549,6 +679,14 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		var qe := clause.find("\"", qs + 1)
 		if qe > qs:
 			var q_inner := clause.substr(qs + 1, qe - qs - 1).strip_edges()
+			var q_low := q_inner.to_lower()
+			if "would deal combat damage to a player" in q_low and "prevent that damage" in q_low:
+				for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+					n.set_meta("combat_damage_prevent_draw_eot", {
+						"half": ("half" in q_low),
+						"draw_both": ("its controller and that player" in q_low or "each draw" in q_low)
+					})
+				return
 			var q_pa: Dictionary = OracleParser.parse_oracle_text(q_inner)
 			var q_trigs: Array = q_pa.get("triggered_abilities", [])
 			var q_acts: Array = q_pa.get("activated_abilities", [])
@@ -559,7 +697,7 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 					for qa in q_acts: (cur_tga["activated_abilities"] as Array).append(qa)
 					n.set_meta("temp_granted_abilities", cur_tga)
 				return
-	if "look at the top " in c and "library" in c:
+	if ("look at the top " in c or "reveal the top " in c) and "library" in c:
 		_handle_look_top_cards(c, engine, owner_id); return
 	if ("on top of" in c or "on the bottom of" in c) and "library" in c:
 		_handle_put_on_library(c, source, target, engine, owner_id); return
@@ -583,24 +721,138 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		return
 	if "venture into the dungeon" in c:
 		if engine and engine.has_method("advance_dungeon_for_player"):
-			engine.advance_dungeon_for_player(owner_id, "Lost Mine of Phandelver")
+			engine.advance_dungeon_for_player(owner_id, "")
 		return
 	if "the ring tempts you" in c:
-		if engine:
-			engine.modify_player_counter(owner_id, "ring", 1)
-			for p in engine.battlefield_non_lands:
-				if is_instance_valid(p) and engine.get_card_owner_id(p) == owner_id and MagicRules.is_creature(p.card_data, 0, p):
-					if p.has_method("set_custom_status"):
-						p.set_custom_status("Ring-bearer", true)
-						break
+		if engine and engine.has_method("tempt_by_ring"):
+			engine.tempt_by_ring(owner_id)
 		return
 	if c.begins_with("earthbend ") or "earthbend " in c:
 		_handle_earthbend(c, target, engine, owner_id); return
+	if ("change the target" in c or "choose new targets" in c) and target != null and engine:
+		var r_req := ""
+		if target is Node3D and is_instance_valid(target):
+			var tn := target as Node3D
+			r_req = str(tn.get_meta("target_requirement")) if tn.has_meta("target_requirement") else OracleParser.extract_target_requirement(str(MagicRules.get_card_attribute(tn.card_data, "oracle_text", "")))
+			if not r_req.is_empty() and owner_id == engine.local_player_id and engine.hud_manager:
+				engine.hud_manager.start_generic_targeting("REDIRECT TARGET (%s)" % r_req.to_upper(), func(nt):
+					if is_instance_valid(tn): tn.set_meta("chosen_target", nt)
+				, r_req, tn)
+			elif not r_req.is_empty() and engine.ai_controller:
+				var ai_nt = engine.ai_controller.pick_ai_target(owner_id, r_req)
+				if ai_nt != null: tn.set_meta("chosen_target", ai_nt)
+		elif target is Object and "target_ref" in target:
+			r_req = str(target.target_requirement) if "target_requirement" in target else ""
+			if not r_req.is_empty() and owner_id == engine.local_player_id and engine.hud_manager:
+				engine.hud_manager.start_generic_targeting("REDIRECT TARGET (%s)" % r_req.to_upper(), func(nt):
+					target.target_ref = nt
+				, r_req, target.source_card)
+		return
+	if "end the turn" in c:
+		if engine and engine.has_method("end_the_turn_now"):
+			engine.end_the_turn_now()
+		return
+	if "can't lose the game" in c:
+		if engine:
+			var cl_m: Dictionary = engine.get_meta("cant_lose_until_eot") if engine.has_meta("cant_lose_until_eot") else {}
+			cl_m[owner_id] = true
+			engine.set_meta("cant_lose_until_eot", cl_m)
+		return
+	if "you win the game" in c or "win the game" in c:
+		if engine and engine.has_method("declare_player_wins"):
+			engine.declare_player_wins(owner_id, "%s wins the game!" % engine.get_player_display_name(owner_id))
+		return
+	if "loses the game" in c or "lose the game" in c:
+		var lose_pid := -1
+		if target is int: lose_pid = int(target)
+		elif "you lose" in c: lose_pid = owner_id
+		if lose_pid > 0 and engine and engine.has_method("can_player_lose") and engine.can_player_lose(lose_pid):
+			engine._eliminate_player(lose_pid)
+		return
 	if "becomes day" in c:
 		if engine: engine.set_day_night("Day")
 		return
 	if "becomes night" in c:
 		if engine: engine.set_day_night("Night")
+		return
+	if "fateseal " in c:
+		var fs_n := maxi(1, _extract_number(c, "fateseal "))
+		var fs_opp := -1
+		if target is int and int(target) != owner_id:
+			fs_opp = int(target)
+		else:
+			for op_f in [1, 2, 3, 4]:
+				if op_f != owner_id and engine and not engine.is_player_eliminated(op_f):
+					fs_opp = op_f; break
+		if fs_opp > 0 and engine:
+			var opp_lib: Array = engine.library_stack if fs_opp == engine.local_player_id else engine.player_libraries.get(fs_opp, [])
+			var peek_cnt := mini(fs_n, opp_lib.size())
+			var fs_cards: Array = []
+			for _fi in range(peek_cnt):
+				fs_cards.append(opp_lib.pop_back())
+			for fc_n in fs_cards:
+				if is_instance_valid(fc_n):
+					var is_threat := not MagicRules.is_land(fc_n.card_data)
+					if is_threat:
+						engine.zone_manager.move_to_bottom_library(fc_n)
+					else:
+						engine.zone_manager.move_to_top_library(fc_n)
+		return
+	if "clash" in c:
+		if engine:
+			var my_lib: Array = engine.library_stack if owner_id == engine.local_player_id else engine.player_libraries.get(owner_id, [])
+			var opp_c := -1
+			for op_cl in [1, 2, 3, 4]:
+				if op_cl != owner_id and not engine.is_player_eliminated(op_cl):
+					opp_c = op_cl; break
+			var opp_lib_c: Array = engine.library_stack if opp_c == engine.local_player_id else engine.player_libraries.get(opp_c, [])
+			var my_mv := -1
+			var opp_mv := -1
+			if not my_lib.is_empty() and is_instance_valid(my_lib[-1]):
+				my_mv = int(float(my_lib[-1].card_data.get("cmc", 0.0)))
+			if not opp_lib_c.is_empty() and is_instance_valid(opp_lib_c[-1]):
+				opp_mv = int(float(opp_lib_c[-1].card_data.get("cmc", 0.0)))
+			var won_clash: bool = my_mv > opp_mv
+			engine.set_meta("last_clash_won", won_clash)
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Clash: MV %d vs %d (%s)" % [my_mv, opp_mv, "WON!" if won_clash else "Lost"], Color(0.95, 0.82, 0.35, 1.0))
+		return
+	if c == "populate" or " populate" in c:
+		if engine:
+			var tok_cands: Array[Node3D] = []
+			for p in engine.battlefield_non_lands:
+				if is_instance_valid(p) and p.is_on_battlefield and bool(p.get("is_token")) and engine.get_card_controller_id(p) == owner_id and MagicRules.is_creature(p.card_data, 0, p):
+					tok_cands.append(p)
+			if not tok_cands.is_empty():
+				var best_tok: Node3D = tok_cands[0]
+				for tc_p in tok_cands:
+					if int(tc_p.dynamic_power) + int(tc_p.dynamic_toughness) > int(best_tok.dynamic_power) + int(best_tok.dynamic_toughness):
+						best_tok = tc_p
+				if engine.has_method("spawn_token_copy"):
+					engine.spawn_token_copy(best_tok)
+		return
+	if c == "explore" or c.begins_with("explore") or " explores" in c:
+		if engine:
+			var exp_lib: Array = engine.library_stack if owner_id == engine.local_player_id else engine.player_libraries.get(owner_id, [])
+			if not exp_lib.is_empty():
+				var top_e: Node3D = exp_lib.pop_back()
+				if is_instance_valid(top_e):
+					if MagicRules.is_land(top_e.card_data):
+						engine.zone_manager.move_to_hand(top_e)
+					else:
+						if source != null and is_instance_valid(source) and source.has_method("modify_counters"):
+							source.modify_counters(1)
+						engine.zone_manager.move_to_graveyard(top_e)
+		return
+	if c.begins_with("suspect ") or " suspect " in c:
+		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+			if n.has_method("has_custom_status") and not n.has_custom_status("Suspected") and n.has_method("toggle_custom_status"):
+				n.toggle_custom_status("Suspected")
+		return
+	if c.begins_with("exert ") or "you may exert" in c or " exert " in c:
+		var ex_n: Node3D = target as Node3D if (target is Node3D and is_instance_valid(target)) else source
+		if ex_n != null and is_instance_valid(ex_n):
+			ex_n.set_meta("exerted_skip_untap", true)
 		return
 	if c == "proliferate" or c.begins_with("proliferate "):
 		if engine:
@@ -730,7 +982,7 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		_handle_life(c, engine, owner_id, target); return
 	if "empower jace" in c:
 		_handle_empower_jace(c, engine, owner_id); return
-	if "look at the top " in c and "library" in c:
+	if ("look at the top " in c or "reveal the top " in c) and "library" in c:
 		_handle_look_top_cards(c, engine, owner_id); return
 	if c.begins_with("scry ") or " scry " in c:
 		_handle_scry_or_surveil(c, engine, owner_id, false); return
@@ -872,26 +1124,16 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 			if engine and is_instance_valid(n):
 				engine.set_meta("last_target_controller_id", engine.get_card_controller_id(n))
 			if n.has_method("has_keyword") and bool(n.has_keyword("indestructible")): continue
-			var umbra_saved := false
-			if "attachments" in n:
-				for att_u in n.attachments.duplicate():
-					if is_instance_valid(att_u):
-						var u_ol := str(MagicRules.get_card_attribute(att_u.card_data, "oracle_text", "")).to_lower()
-						if "umbra armor" in u_ol or "totem armor" in u_ol:
-							if "marked_damage" in n: n.marked_damage = 0
-							if "has_deathtouch_damage" in n: n.has_deathtouch_damage = false
-							n.refresh_visual_status()
-							if engine: engine._on_card_to_graveyard(att_u)
-							umbra_saved = true
-							break
-			if umbra_saved: continue
-			if n.has_method("get_named_counter") and n.get_named_counter("shield") > 0:
-				n.modify_named_counter("shield", -1)
+			if engine and engine.has_method("try_save_from_destruction") and engine.try_save_from_destruction(n):
 				continue
 			if engine: engine._on_card_to_graveyard(n)
 		return
 	if not ("search" in c or "library" in c) and ("return " in c or "put " in c) and ("onto the battlefield" in c or "to the battlefield" in c) and target is Node3D and is_instance_valid(target):
-		if engine: engine.zone_manager.move_to_battlefield_from_zone(target as Node3D, owner_id, "tapped" in c)
+		if engine:
+			var tn_bf := target as Node3D
+			engine.zone_manager.move_to_battlefield_from_zone(tn_bf, owner_id, "tapped" in c)
+			if "tapped and attacking" in c and engine.has_method("set_creature_entering_attacking"):
+				engine.set_creature_entering_attacking(tn_bf, owner_id, source)
 		return
 	if "return " in c and "hand" in c:
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
@@ -900,6 +1142,12 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 	if c.begins_with("tap ") or " tap target" in c or " tap all" in c:
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
 			if not n.is_tapped: n.toggle_tap()
+		return
+	if c.begins_with("regenerate ") or " regenerate " in c:
+		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+			if "regeneration_shields" in n:
+				n.regeneration_shields += 1
+				if n.has_method("refresh_visual_status"): n.refresh_visual_status()
 		return
 	if c.begins_with("untap ") or " untap target" in c or " untap all" in c:
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
@@ -913,6 +1161,9 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		if source and is_instance_valid(source) and target is Node3D and is_instance_valid(target):
 			engine.zone_manager.attach_card_to_creature(source, target, false)
 		return
+	if ("meld them into " in c or "meld " in c) and engine and engine.has_method("try_meld_permanent"):
+		if engine.try_meld_permanent(source, owner_id):
+			return
 	if ("exile " in c and "return it to the battlefield transformed" in c) or ("exile it, then return it to the battlefield transformed" in c):
 		var rt_node: Node3D = (target as Node3D) if (target is Node3D and is_instance_valid(target) and "target" in c) else source
 		if rt_node and is_instance_valid(rt_node) and rt_node.has_method("transform_card"):
@@ -964,11 +1215,14 @@ static func _handle_draw(c: String, engine: Node, owner_id: int, target: Variant
 			for lp in ldp: affected.append(int(lp))
 	var disc_by_pid: Dictionary = engine.get_meta("last_discarded_by_pid") if engine.has_meta("last_discarded_by_pid") else {}
 	var max_disc: int = int(engine.get_meta("last_discarded_max")) if engine.has_meta("last_discarded_max") else 0
+	var total_drawn: int = 0
 	for pid in affected:
 		var amount := max_disc if use_max_disc else (int(disc_by_pid.get(pid, 0)) if use_that_many_disc else base_amount)
+		total_drawn += amount
 		for i in range(amount):
 			if pid == engine.local_player_id: engine.draw_card()
 			else: engine._draw_opponent_card(pid)
+	engine.set_meta("last_drawn_count", total_drawn)
 
 static func _handle_impulse_exile_cards(amount: int, engine: Node, owner_id: int) -> Array[Node3D]:
 	var exiled: Array[Node3D] = []
@@ -1180,12 +1434,13 @@ static func _handle_discard(c: String, target: Variant, engine: Node, owner_id: 
 	var amount := 0 if discard_whole_hand else _extract_number(c, "discard ")
 	var is_random := "at random" in c
 	var target_pids: Array[int] = []
+	var apnap_d: Array[int] = engine.get_apnap_player_order(true) if engine.has_method("get_apnap_player_order") else [1, 2, 3, 4]
 	if "each opponent" in c:
-		for pid in [1, 2, 3, 4]:
+		for pid in apnap_d:
 			if pid != owner_id and int(engine.player_life.get(pid, 0)) > 0:
 				target_pids.append(pid)
 	elif "each player" in c:
-		for pid in [1, 2, 3, 4]:
+		for pid in apnap_d:
 			if int(engine.player_life.get(pid, 0)) > 0:
 				target_pids.append(pid)
 	elif "target " in c and target is int:
@@ -1200,6 +1455,22 @@ static func _handle_discard(c: String, target: Variant, engine: Node, owner_id: 
 	engine.set_meta("last_discard_players", target_pids.duplicate())
 	var did_any_discard := false
 	var waiting_human_discard := false
+	var human_will_choose: bool = (not is_random) and (engine.local_player_id in target_pids) and (engine.hand_cards.size() > (engine.hand_cards.size() if discard_whole_hand else mini(amount, engine.hand_cards.size())))
+	var deferred_ai_discards: Array[Dictionary] = []
+	var flush_deferred_ai := func():
+		for d_item in deferred_ai_discards:
+			var d_pid: int = int(d_item["pid"])
+			var d_arr: Array = engine.player_hands.get(d_pid, [])
+			var d_card: Node3D = d_item["card"]
+			if is_instance_valid(d_card):
+				d_arr.erase(d_card)
+				if d_card.has_method("make_active"): d_card.make_active(d_card.card_data)
+				if engine.has_method("handle_discard_with_madness"):
+					engine.handle_discard_with_madness(d_card, d_pid)
+				else:
+					engine._on_card_to_graveyard(d_card)
+				if engine.has_method("check_and_queue_triggers"): engine.check_and_queue_triggers("DISCARD", d_card, d_pid)
+			engine.zone_manager.update_opponent_hand_positions(d_pid, true)
 	for pid in target_pids:
 		var hand_arr: Array = engine.hand_cards if pid == engine.local_player_id else engine.player_hands.get(pid, [])
 		var count: int = hand_arr.size() if discard_whole_hand else mini(amount, hand_arr.size())
@@ -1235,29 +1506,42 @@ static func _handle_discard(c: String, target: Variant, engine: Node, owner_id: 
 				engine.zone_manager.update_hand_positions(true)
 			else:
 				waiting_human_discard = true
-				engine.hud_manager.open_discard_choice(count, on_done)
+				engine.hud_manager.open_discard_choice(count, func(res = true):
+					flush_deferred_ai.call()
+					if on_done.is_valid(): on_done.call(res)
+				)
 		else:
 			did_any_discard = true
+			var ai_picks: Array[Node3D] = []
+			var pool_copy: Array = hand_arr.duplicate()
 			for i in range(count):
-				if hand_arr.is_empty(): break
-				var best_card: Node3D = hand_arr[0]
+				if pool_copy.is_empty(): break
+				var best_card: Node3D = pool_copy[0]
 				var best_score := -999
-				for cand in hand_arr:
+				for cand in pool_copy:
 					var is_l := MagicRules.is_land(cand.card_data)
 					var cmc := int(cand.card_data.get("cmc", 0))
 					var score := 10 if is_l else cmc
 					if score > best_score:
 						best_score = score
 						best_card = cand
-				hand_arr.erase(best_card)
-				if best_card.has_method("make_active"): best_card.make_active(best_card.card_data)
+				pool_copy.erase(best_card)
+				ai_picks.append(best_card)
+			if human_will_choose:
+				for best_card in ai_picks:
+					if not MagicRules.is_land(best_card.card_data): nonland_disc += 1
+					deferred_ai_discards.append({"pid": pid, "card": best_card})
+			else:
+				for best_card in ai_picks:
+					hand_arr.erase(best_card)
+					if best_card.has_method("make_active"): best_card.make_active(best_card.card_data)
+					if not MagicRules.is_land(best_card.card_data): nonland_disc += 1
+					if engine.has_method("handle_discard_with_madness"):
+						engine.handle_discard_with_madness(best_card, pid)
+					else:
+						engine._on_card_to_graveyard(best_card)
+					if engine.has_method("check_and_queue_triggers"): engine.check_and_queue_triggers("DISCARD", best_card, pid)
 				engine.zone_manager.update_opponent_hand_positions(pid, true)
-				if not MagicRules.is_land(best_card.card_data): nonland_disc += 1
-				if engine.has_method("handle_discard_with_madness"):
-					engine.handle_discard_with_madness(best_card, pid)
-				else:
-					engine._on_card_to_graveyard(best_card)
-				if engine.has_method("check_and_queue_triggers"): engine.check_and_queue_triggers("DISCARD", best_card, pid)
 	engine.set_meta("last_discarded_nonland_count", nonland_disc)
 	engine.set_meta("last_discarded_max", max_disc)
 	engine.set_meta("last_discarded_by_pid", disc_by_pid)
@@ -1299,7 +1583,19 @@ static func _apply_noncombat_damage_modifiers(base_amount: int, source_controlle
 	return amt
 
 static func _handle_damage(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int) -> void:
+	var dmg_source: Node3D = source
+	var dmg_target: Variant = target
+	var is_multi_div_dmg: bool = ("divided as you choose" in c) or (source != null and is_instance_valid(source) and source.has_meta("target_divisions"))
+	if target is Array and (target as Array).size() >= 2 and not is_multi_div_dmg:
+		var t_arr_d: Array = target as Array
+		if t_arr_d[0] is Node3D and is_instance_valid(t_arr_d[0]):
+			dmg_source = t_arr_d[0] as Node3D
+		dmg_target = t_arr_d[1]
+		source = dmg_source
+		target = dmg_target
 	var amount := _extract_dynamic_amount(c, "deals ", source, target, engine, owner_id)
+	if ("equal to its power" in c or "equal to that creature's power" in c) and source != null and is_instance_valid(source) and "dynamic_power" in source:
+		amount = maxi(0, int(source.dynamic_power))
 	var has_deathtouch: bool = source != null and source.has_method("has_keyword") and bool(source.has_keyword("deathtouch"))
 	var has_lifelink: bool = source != null and source.has_method("has_keyword") and bool(source.has_keyword("lifelink"))
 	var total_dealt := 0
@@ -1314,9 +1610,9 @@ static func _handle_damage(c: String, source: Node3D, target: Variant, engine: N
 			if MagicRules.has_protection_from(n, source) and not MagicRules.is_damage_unpreventable(source, engine): continue
 			var tgt_owner: int = engine.get_card_owner_id(n) if engine else -1
 			var final_amt := _apply_noncombat_damage_modifiers(amount, owner_id, tgt_owner, true, engine)
-			if MagicRules.is_planeswalker(n.card_data):
+			if MagicRules.is_planeswalker(n.card_data) or MagicRules.is_battle(n.card_data):
 				if n.has_method("modify_named_counter"):
-					n.modify_named_counter("loyalty", -final_amt)
+					n.modify_named_counter("defense" if MagicRules.is_battle(n.card_data) else "loyalty", -final_amt)
 				_emit_damage(engine, source, n, final_amt)
 				total_dealt += final_amt
 			elif "marked_damage" in n:
@@ -1328,7 +1624,23 @@ static func _handle_damage(c: String, source: Node3D, target: Variant, engine: N
 				n.refresh_visual_status()
 				_emit_damage(engine, source, n, final_amt)
 				total_dealt += final_amt
-	if "each opponent" in c or "each player" in c:
+	if "that much damage" in c and engine and engine.has_meta("last_combat_damage_amount"):
+		amount = int(engine.get_meta("last_combat_damage_amount"))
+	if "each other opponent" in c or "each other player" in c:
+		did_sweep = true
+		var excl_pid: int = int(engine.get_meta("last_combat_damage_player_id")) if (engine and engine.has_meta("last_combat_damage_player_id")) else -1
+		for pid in [1, 2, 3, 4]:
+			if engine and engine.is_player_eliminated(pid): continue
+			if pid == excl_pid: continue
+			if "each other opponent" in c and pid == owner_id: continue
+			var final_amt := _apply_noncombat_damage_modifiers(amount, owner_id, pid, false, engine)
+			if has_infect:
+				engine.modify_player_counter(pid, "poison", final_amt)
+			else:
+				engine.modify_life(pid, -final_amt)
+			_emit_damage(engine, source, pid, final_amt)
+			total_dealt += final_amt
+	elif "each opponent" in c or "each player" in c:
 		did_sweep = true
 		for pid in _resolve_affected_players(c, engine, owner_id, target):
 			if engine:
@@ -1341,15 +1653,51 @@ static func _handle_damage(c: String, source: Node3D, target: Variant, engine: N
 				total_dealt += final_amt
 	if did_sweep:
 		pass
+	elif target is Array and not (target as Array).is_empty():
+		var dt_arr: Array = target as Array
+		var divs: Array = source.get_meta("target_divisions") if (source != null and is_instance_valid(source) and source.has_meta("target_divisions") and source.get_meta("target_divisions") is Array) else []
+		for d_idx in range(dt_arr.size()):
+			var d_tgt: Variant = dt_arr[d_idx]
+			var sub_amt: int = int(divs[d_idx]) if d_idx < divs.size() else (int(amount / dt_arr.size()) + (1 if d_idx < (amount % dt_arr.size()) else 0))
+			if sub_amt <= 0: continue
+			if d_tgt is Node3D and is_instance_valid(d_tgt):
+				var t_node_d := d_tgt as Node3D
+				var tgt_owner_d: int = engine.get_card_owner_id(t_node_d) if engine else -1
+				var final_amt_d := _apply_noncombat_damage_modifiers(sub_amt, owner_id, tgt_owner_d, true, engine)
+				if MagicRules.has_protection_from(t_node_d, source) and not MagicRules.is_damage_unpreventable(source, engine):
+					pass
+				elif MagicRules.is_planeswalker(t_node_d.card_data) or MagicRules.is_battle(t_node_d.card_data):
+					if t_node_d.has_method("modify_named_counter"):
+						t_node_d.modify_named_counter("defense" if MagicRules.is_battle(t_node_d.card_data) else "loyalty", -final_amt_d)
+					_emit_damage(engine, source, t_node_d, final_amt_d)
+					total_dealt += final_amt_d
+				elif "marked_damage" in t_node_d:
+					if has_wither and t_node_d.has_method("modify_counters"):
+						t_node_d.modify_counters(-final_amt_d)
+					else:
+						t_node_d.marked_damage += final_amt_d
+					if has_deathtouch: t_node_d.has_deathtouch_damage = true
+					t_node_d.refresh_visual_status()
+					_emit_damage(engine, source, t_node_d, final_amt_d)
+					total_dealt += final_amt_d
+			elif d_tgt is int and engine:
+				var tgt_pid_d := int(d_tgt)
+				var final_amt_p := _apply_noncombat_damage_modifiers(sub_amt, owner_id, tgt_pid_d, false, engine)
+				if has_infect:
+					engine.modify_player_counter(tgt_pid_d, "poison", final_amt_p)
+				else:
+					engine.modify_life(tgt_pid_d, -final_amt_p)
+				_emit_damage(engine, source, tgt_pid_d, final_amt_p)
+				total_dealt += final_amt_p
 	elif target is Node3D and is_instance_valid(target):
 		var t_node := target as Node3D
 		var tgt_owner: int = engine.get_card_owner_id(t_node) if engine else -1
 		var final_amt := _apply_noncombat_damage_modifiers(amount, owner_id, tgt_owner, true, engine)
 		if MagicRules.has_protection_from(t_node, source) and not MagicRules.is_damage_unpreventable(source, engine):
 			pass
-		elif MagicRules.is_planeswalker(t_node.card_data):
+		elif MagicRules.is_planeswalker(t_node.card_data) or MagicRules.is_battle(t_node.card_data):
 			if t_node.has_method("modify_named_counter"):
-				t_node.modify_named_counter("loyalty", -final_amt)
+				t_node.modify_named_counter("defense" if MagicRules.is_battle(t_node.card_data) else "loyalty", -final_amt)
 			_emit_damage(engine, source, t_node, final_amt)
 			total_dealt += final_amt
 		elif "marked_damage" in t_node:
@@ -1453,6 +1801,23 @@ static func _handle_counters(c: String, source: Node3D, target: Variant, engine:
 				engine.modify_player_counter(pid, c_type, amount)
 		return
 
+	if target is Array and not (target as Array).is_empty() and ("distribute " in c or (source != null and is_instance_valid(source) and source.has_meta("target_divisions"))):
+		var ct_arr: Array = target as Array
+		var c_divs: Array = source.get_meta("target_divisions") if (source != null and is_instance_valid(source) and source.has_meta("target_divisions") and source.get_meta("target_divisions") is Array) else []
+		for c_idx in range(ct_arr.size()):
+			if not (ct_arr[c_idx] is Node3D) or not is_instance_valid(ct_arr[c_idx]): continue
+			var cn: Node3D = ct_arr[c_idx] as Node3D
+			var c_sub: int = int(c_divs[c_idx]) if c_idx < c_divs.size() else (int(amount / ct_arr.size()) + (1 if c_idx < (amount % ct_arr.size()) else 0))
+			if c_sub <= 0: continue
+			if c_type == "+1/+1" or c_type == "-1/-1":
+				var raw_dc: int = (-c_sub if c_type == "-1/-1" else c_sub)
+				var deltac: int = RulesReplacementAndStatic.apply_counter_replacements(cn, c_type, raw_dc, engine) if raw_dc > 0 else raw_dc
+				if deltac != 0 and cn.has_method("modify_counters"): cn.modify_counters(deltac)
+			elif cn.has_method("modify_named_counter"):
+				var nd_c: int = RulesReplacementAndStatic.apply_counter_replacements(cn, c_type, c_sub, engine)
+				if nd_c != 0: cn.modify_named_counter(c_type, nd_c)
+		return
+
 	for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
 		if c_type == "+1/+1" or c_type == "-1/-1":
 			var raw_d: int = (-amount if c_type == "-1/-1" else amount)
@@ -1544,7 +1909,8 @@ static func _handle_amass(c: String, engine: Node, owner_id: int) -> void:
 		}
 		army_node = engine._spawn_single_token_instance(tok_dict, owner_id)
 		spawned_fresh = true
-		EventBus.notify_etb(army_node, "Token")
+		var eb_ar: Node = engine.get_node_or_null("/root/EventBus") if (engine and engine.is_inside_tree()) else null
+		if eb_ar: eb_ar.notify_etb(army_node, "Token")
 		engine.check_and_queue_triggers("ETB", army_node)
 		engine.zone_manager.update_battlefield_positions(true)
 	if army_node != null and is_instance_valid(army_node):
@@ -1600,8 +1966,11 @@ static func _handle_create_tokens(c: String, engine: Node, owner_id: int = 1, ta
 			var target_name: String = artifact_presets[key]
 			for t in engine.COMMON_TOKENS:
 				if t["name"] == target_name:
+					var tok_data: Dictionary = t.duplicate(true)
+					if "tapped" in c and not ("untapped" in c):
+						tok_data["etb_tapped"] = true
 					for p_dest in tok_pids:
-						for i in range(amount): engine._spawn_new_token(t, 1, p_dest)
+						for i in range(amount): engine._spawn_new_token(tok_data, 1, p_dest)
 					return
 
 	var m := _TOKEN_PT_REGEX.search(c)
@@ -1675,6 +2044,7 @@ static func _handle_create_tokens(c: String, engine: Node, owner_id: int = 1, ta
 			"toughness": tou_str,
 			"oracle_text": tok_oracle,
 			"etb_tapped": ("tapped" in c and not ("untapped" in c)),
+			"etb_attacking": ("tapped and attacking" in c or "attacking" in c),
 			"query": " ".join(query_parts)
 		}
 		for p_dest in tok_pids:
@@ -1751,6 +2121,16 @@ static func _handle_add_mana(clause: String, source: Node3D, engine: Node, owner
 	if "any color" in lower or "mana of any" in lower:
 		engine.show_mana_choice_popup(source, ["W", "U", "B", "R", "G"])
 		return
+	var add_head: String = lower.split(".")[0]
+	if " or " in add_head:
+		var choice_cols: Array = []
+		for m_or in _MANA_SYM_REGEX.search_all(add_head.to_upper()):
+			var col_or := m_or.get_string(1)
+			if col_or in ["W", "U", "B", "R", "G", "C"] and not (col_or in choice_cols):
+				choice_cols.append(col_or)
+		if choice_cols.size() >= 2:
+			engine.show_mana_choice_popup(source, choice_cols)
+			return
 	for m in _MANA_SYM_REGEX.search_all(clause.to_upper()):
 		var col := m.get_string(1)
 		if engine.mana_pool.has(col):
@@ -1820,7 +2200,7 @@ static func _resolve_affected_permanents(c: String, source: Node3D, target: Vari
 			if sep_c in c:
 				subj_c = c.substr(0, c.find(sep_c)).strip_edges()
 				break
-		if not subj_c.is_empty() and not ("target " in subj_c) and not ("this " in subj_c) and not ("it " == subj_c):
+		if not subj_c.is_empty() and not ("target " in subj_c) and not ("this " in subj_c) and subj_c != "it" and subj_c != "that creature" and subj_c != "that permanent":
 			for p in all_perms:
 				if is_instance_valid(p) and ContinuousEffectsEngine._matches_anthem_subject(subj_c, p, source, owner_id):
 					result.append(p)
@@ -1869,16 +2249,15 @@ static func _resolve_affected_players(c: String, _engine: Node, owner_id: int, t
 	var pids: Array[int] = []
 	var is_living := func(p: int) -> bool:
 		return _engine == null or int(_engine.player_life.get(p, 40)) > 0
+	var apnap_all: Array[int] = _engine.get_apnap_player_order(true) if (_engine and _engine.has_method("get_apnap_player_order")) else [1, 2, 3, 4]
 	if "each player" in c:
-		for pid in [1, 2, 3, 4]:
+		for pid in apnap_all:
 			if is_living.call(pid): pids.append(pid)
 		return pids
 	var includes_you: bool = ("you and " in c or "and you " in c or "you each" in c)
 	if "each opponent" in c:
-		if includes_you and is_living.call(owner_id):
-			pids.append(owner_id)
-		for pid in [1, 2, 3, 4]:
-			if pid != owner_id and is_living.call(pid): pids.append(pid)
+		for pid in apnap_all:
+			if (pid != owner_id or includes_you) and is_living.call(pid): pids.append(pid)
 		return pids
 	if "that player" in c:
 		var tp_id: int = -1
@@ -2119,8 +2498,18 @@ static func _handle_set_base_pt(c: String, source: Node3D, target: Variant, engi
 		n.set_meta("base_pt_override", Vector2i(bp, bt))
 
 static func _handle_fight(source: Node3D, target: Variant, engine: Node) -> void:
-	if not source or not is_instance_valid(source) or not (target is Node3D) or not is_instance_valid(target): return
-	var tgt := target as Node3D
+	var fighter_a: Node3D = source
+	var fighter_b: Node3D = null
+	if target is Array and (target as Array).size() >= 2:
+		if (target as Array)[0] is Node3D and is_instance_valid((target as Array)[0]):
+			fighter_a = (target as Array)[0] as Node3D
+		if (target as Array)[1] is Node3D and is_instance_valid((target as Array)[1]):
+			fighter_b = (target as Array)[1] as Node3D
+	elif target is Node3D and is_instance_valid(target):
+		fighter_b = target as Node3D
+	if not fighter_a or not is_instance_valid(fighter_a) or not fighter_b or not is_instance_valid(fighter_b): return
+	source = fighter_a
+	var tgt := fighter_b
 	var src_pow: int = int(source.get("dynamic_power")) if source.get("dynamic_power") != null else 0
 	var tgt_pow: int = int(tgt.get("dynamic_power")) if tgt.get("dynamic_power") != null else 0
 	if src_pow > 0 and not MagicRules.has_protection_from(tgt, source):
@@ -2173,15 +2562,22 @@ static func _handle_sacrifice(c: String, source: Node3D, target: Variant, engine
 	var is_optional := "you may " in c
 	var pids: Array[int] = _resolve_affected_players(c, engine, owner_id, target)
 	var all_perms: Array = engine.battlefield_non_lands + engine.battlefield_lands
-	var any_sacrificed := false
-	for pid in pids:
+	var any_sac := [false]
+	var run_sac_idx := [Callable()]
+	run_sac_idx[0] = func(p_i: int):
+		if p_i >= pids.size():
+			if on_done.is_valid(): on_done.call(any_sac[0])
+			return
+		var pid: int = pids[p_i]
 		var cands: Array[Node3D] = []
 		for n in all_perms:
 			if is_instance_valid(n) and n.is_on_battlefield and engine.get_card_controller_id(n) == pid:
 				if _matches_sacrifice_filter(c, n, source):
 					cands.append(n)
-		if cands.is_empty(): continue
-		if pid == engine.local_player_id and (cands.size() > 1 or is_optional) and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+		if cands.is_empty():
+			run_sac_idx[0].call(p_i + 1)
+			return
+		if pid == engine.local_player_id and (cands.size() > 1 or is_optional) and DisplayServer.get_name() != "headless" and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
 			var opts: Array[String] = []
 			for cand in cands:
 				var lbl := str(cand.card_data.get("name", "Permanent"))
@@ -2193,14 +2589,13 @@ static func _handle_sacrifice(c: String, source: Node3D, target: Variant, engine
 			engine.hud_manager.open_choice_popup("CHOOSE A PERMANENT TO SACRIFICE", opts, func(idx: int):
 				if idx >= 0 and idx < cands.size() and is_instance_valid(cands[idx]):
 					engine._on_card_to_graveyard(cands[idx])
-					if on_done.is_valid(): on_done.call(true)
-				else:
-					if on_done.is_valid(): on_done.call(false)
+					any_sac[0] = true
+				run_sac_idx[0].call(p_i + 1)
 			)
 			return
 		elif pid == engine.local_player_id:
 			engine._on_card_to_graveyard(cands[0])
-			any_sacrificed = true
+			any_sac[0] = true
 		else:
 			cands.sort_custom(func(a: Node3D, b: Node3D):
 				var sa: float = float(a.card_data.get("cmc", 0.0)) + (100.0 if (a.has_meta("is_commander") and bool(a.get_meta("is_commander"))) else 0.0)
@@ -2208,9 +2603,9 @@ static func _handle_sacrifice(c: String, source: Node3D, target: Variant, engine
 				return sa < sb
 			)
 			engine._on_card_to_graveyard(cands[0])
-			any_sacrificed = true
-	if on_done.is_valid():
-		on_done.call(any_sacrificed)
+			any_sac[0] = true
+		run_sac_idx[0].call(p_i + 1)
+	run_sac_idx[0].call(0)
 
 static func _handle_redirect_target(target: Variant, engine: Node, owner_id: int) -> void:
 	if not engine or target == null: return
@@ -2341,7 +2736,8 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 		if t_pid > 0:
 			search_pids.append(t_pid)
 	elif "each opponent" in c or "each player" in c:
-		for p in [1, 2, 3, 4]:
+		var apnap_s: Array[int] = engine.get_apnap_player_order(true) if engine.has_method("get_apnap_player_order") else [1, 2, 3, 4]
+		for p in apnap_s:
 			if int(engine.player_life.get(p, 0)) > 0 and ("each player" in c or p != owner_id):
 				search_pids.append(p)
 	if search_pids.is_empty():
@@ -2354,9 +2750,25 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 	var enter_tapped := "tapped" in c
 
 	for spid in search_pids:
+		var search_blocked := false
+		var top_4_only := false
+		for p_sr in engine.battlefield_non_lands + engine.battlefield_lands:
+			if not is_instance_valid(p_sr) or not p_sr.is_on_battlefield: continue
+			if "abilities_removed" in p_sr and bool(p_sr.abilities_removed): continue
+			var sr_ctrl: int = engine.get_card_controller_id(p_sr)
+			var sr_ol := OracleParser.get_active_oracle_text_for_permanent(p_sr).to_lower()
+			if "players can't search libraries" in sr_ol or ("opponents can't search libraries" in sr_ol and sr_ctrl != spid):
+				search_blocked = true; break
+			if "searches the top four cards of that library instead" in sr_ol and sr_ctrl != spid:
+				top_4_only = true
+		if search_blocked:
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Library search prevented!", Color(1.0, 0.55, 0.30, 1.0))
+			continue
 		var lib: Array = engine.library_stack if spid == engine.local_player_id else engine.player_libraries.get(spid, [])
+		var search_pool: Array = lib.slice(maxi(0, lib.size() - 4), lib.size()) if top_4_only else lib
 		var matches: Array = []
-		for card in lib:
+		for card in search_pool:
 			if is_instance_valid(card) and _matches_library_filter(card.card_data, c):
 				matches.append(card)
 
@@ -2380,66 +2792,107 @@ static func _handle_library_search(c: String, engine: Node, owner_id: int, targe
 					lib.erase(second_c)
 					lib.shuffle()
 					if second_c.has_method("make_active"): second_c.make_active(second_c.card_data)
-					engine.player_hands.get(spid, []).append(second_c)
-					engine.zone_manager.update_opponent_hand_positions(spid, true)
+					engine.zone_manager.move_to_hand(second_c)
 			continue
+		var search_count := 1
+		var word_counts := {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
+		for wk in word_counts.keys():
+			if (" " + wk + " ") in c or ("up to " + wk) in c:
+				search_count = maxi(search_count, int(word_counts[wk]))
+		var num_m := MagicRules.rx("(?:for|up to)\\s+(\\d+)\\s+").search(c)
+		if num_m:
+			search_count = maxi(search_count, num_m.get_string(1).to_int())
+		var max_picks: int = mini(search_count, matches.size())
+
 		if spid != engine.local_player_id:
-			var chosen: Node3D = engine.ai_controller.pick_ai_library_card(spid, matches, c) if (engine.get("ai_controller") != null and engine.ai_controller.has_method("pick_ai_library_card")) else matches[0]
-			if to_battlefield:
-				engine.put_library_card_onto_battlefield(chosen, spid, enter_tapped)
-			elif to_top:
-				lib.erase(chosen)
-				lib.shuffle()
-				_play_sfx(engine, "shuffle")
-				engine.zone_manager.move_to_top_library(chosen)
-			elif to_graveyard:
-				lib.erase(chosen)
-				lib.shuffle()
-				_play_sfx(engine, "shuffle")
-				engine.zone_manager.move_to_graveyard(chosen)
-			elif to_exile:
-				lib.erase(chosen)
-				lib.shuffle()
-				_play_sfx(engine, "shuffle")
-				engine.zone_manager.move_to_exile(chosen)
-			else:
-				lib.erase(chosen)
-				lib.shuffle()
-				_play_sfx(engine, "shuffle")
-				if chosen.has_method("make_active"): chosen.make_active(chosen.card_data)
-				engine.player_hands.get(spid, []).append(chosen)
-				engine.zone_manager.update_opponent_hand_positions(spid, true)
+			var rem_matches := matches.duplicate()
+			for _pi in range(max_picks):
+				if rem_matches.is_empty(): break
+				var chosen: Node3D = engine.ai_controller.pick_ai_library_card(spid, rem_matches, c) if (engine.get("ai_controller") != null and engine.ai_controller.has_method("pick_ai_library_card")) else rem_matches[0]
+				rem_matches.erase(chosen)
+				if to_battlefield:
+					engine.put_library_card_onto_battlefield(chosen, spid, enter_tapped)
+				elif to_top:
+					lib.erase(chosen)
+					engine.zone_manager.move_to_top_library(chosen)
+				elif to_graveyard:
+					lib.erase(chosen)
+					engine.zone_manager.move_to_graveyard(chosen)
+				elif to_exile:
+					lib.erase(chosen)
+					engine.zone_manager.move_to_exile(chosen)
+				else:
+					lib.erase(chosen)
+					var opp_hc: Node3D = engine.player_hand_containers.get(spid, null)
+					if opp_hc != null and is_instance_valid(opp_hc):
+						var gt_o: Transform3D = chosen.global_transform
+						chosen.reparent(opp_hc, true)
+						chosen.global_transform = gt_o
+					if chosen.has_method("make_active"): chosen.make_active(chosen.card_data)
+					engine.player_hands.get(spid, []).append(chosen)
+					engine.zone_manager.update_opponent_hand_positions(spid, true)
+			lib.shuffle()
+			_play_sfx(engine, "shuffle")
 			continue
 
 		var label_dest := "Battlefield" if to_battlefield else ("Top of Library" if to_top else ("Graveyard" if to_graveyard else ("Exile" if to_exile else "Hand")))
-		var title := "SEARCH LIBRARY -> %s (%d matching)" % [label_dest.to_upper(), matches.size()]
 		var cap_spid := spid
-		engine.hud_manager.open_zone_viewer(title, matches, cap_spid, func(chosen_card: Node3D):
-			if to_battlefield:
-				engine.put_library_card_onto_battlefield(chosen_card, cap_spid, enter_tapped)
-			elif to_top:
-				engine.library_stack.erase(chosen_card)
+		var rem_human := matches.duplicate()
+		var picked_so_far := [0]
+		var _prompt_next_pick := [Callable()]
+		_prompt_next_pick[0] = func():
+			if picked_so_far[0] >= max_picks or rem_human.is_empty():
 				engine.zone_manager.shuffle_library()
-				engine.zone_manager.move_to_top_library(chosen_card)
-			elif to_graveyard:
-				engine.library_stack.erase(chosen_card)
-				engine.zone_manager.shuffle_library()
-				engine.zone_manager.move_to_graveyard(chosen_card)
-			elif to_exile:
-				engine.library_stack.erase(chosen_card)
-				engine.zone_manager.shuffle_library()
-				engine.zone_manager.move_to_exile(chosen_card)
-			else:
-				engine._on_tutor_card_selected(chosen_card)
-		)
+				return
+			var step_hdr := (" (%d/%d)" % [picked_so_far[0] + 1, max_picks]) if max_picks > 1 else ""
+			var title := "SEARCH LIBRARY -> %s%s (%d matching)" % [label_dest.to_upper(), step_hdr, rem_human.size()]
+			engine.hud_manager.open_zone_viewer(title, rem_human, cap_spid, func(chosen_card: Node3D):
+				rem_human.erase(chosen_card)
+				picked_so_far[0] += 1
+				if to_battlefield:
+					engine.put_library_card_onto_battlefield(chosen_card, cap_spid, enter_tapped)
+				elif to_top:
+					engine.library_stack.erase(chosen_card)
+					engine.zone_manager.move_to_top_library(chosen_card)
+				elif to_graveyard:
+					engine.library_stack.erase(chosen_card)
+					engine.zone_manager.move_to_graveyard(chosen_card)
+				elif to_exile:
+					engine.library_stack.erase(chosen_card)
+					engine.zone_manager.move_to_exile(chosen_card)
+				else:
+					engine.library_stack.erase(chosen_card)
+					if engine.hand_container != null and is_instance_valid(engine.hand_container):
+						var gt_h: Transform3D = chosen_card.global_transform
+						chosen_card.reparent(engine.hand_container, true)
+						chosen_card.global_transform = gt_h
+					if chosen_card.has_method("make_active"): chosen_card.make_active(chosen_card.card_data)
+					engine.connect_card_signals(chosen_card)
+					engine.hand_cards.append(chosen_card)
+					engine.zone_manager.update_hand_positions(true)
+				_prompt_next_pick[0].call()
+			)
+		_prompt_next_pick[0].call()
 
 
 static func _handle_copy_spell(target: Variant, engine: Node, owner_id: int) -> void:
 	if not engine or target == null: return
 	if target is Object and not (target is Node3D) and "effect_text" in target:
-		var cp_obj := {"effect_raw": str(target.effect_text), "target_requirement": str(target.target_requirement) if "target_requirement" in target else ""}
+		var req_a: String = str(target.target_requirement) if "target_requirement" in target else ""
+		var cp_obj := {"effect_raw": str(target.effect_text), "target_requirement": req_a}
+		var old_tgt_a: Variant = target.target_ref
+		if owner_id == engine.local_player_id and old_tgt_a != null and not req_a.is_empty() and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+			engine.hud_manager.open_choice_popup("COPY TARGET — %s" % str(target.name).to_upper(), ["Keep Existing Target", "Choose New Target"], func(ci: int):
+				if ci == 1:
+					engine.hud_manager.start_generic_targeting("NEW TARGET (%s)" % req_a.to_upper(), func(nt):
+						engine._finalize_push_ability_to_stack(target.source_card, cp_obj, "Ability Copy", nt)
+					, req_a, target.source_card, str(target.effect_text))
+				else:
+					engine._finalize_push_ability_to_stack(target.source_card, cp_obj, "Ability Copy", old_tgt_a)
+			)
+			return
 		if engine.has_method("_finalize_push_ability_to_stack"):
-			engine._finalize_push_ability_to_stack(target.source_card, cp_obj, "Ability Copy", target.target_ref, owner_id)
+			engine._finalize_push_ability_to_stack(target.source_card, cp_obj, "Ability Copy", old_tgt_a)
 		return
 	if target is Node3D and is_instance_valid(target):
 		var t_node := target as Node3D
@@ -2449,12 +2902,23 @@ static func _handle_copy_spell(target: Variant, engine: Node, owner_id: int) -> 
 			engine.spawn_token_copy(t_node)
 			return
 		var eff := str(MagicRules.get_card_attribute(t_node.card_data, "oracle_text", "", face_idx))
+		var req_s: String = str(t_node.get_meta("target_requirement")) if t_node.has_meta("target_requirement") else OracleParser.extract_target_requirement(eff)
 		var copy_obj := {
 			"effect_raw": eff,
-			"target_requirement": str(t_node.get_meta("target_requirement")) if t_node.has_meta("target_requirement") else ""
+			"target_requirement": req_s
 		}
+		var tgt_ref: Variant = t_node.get_meta("chosen_target") if t_node.has_meta("chosen_target") else null
+		if owner_id == engine.local_player_id and tgt_ref != null and not req_s.is_empty() and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+			engine.hud_manager.open_choice_popup("COPY SPELL TARGET — %s" % str(t_node.card_data.get("name", "Spell")).to_upper(), ["Keep Existing Target", "Choose New Target"], func(ci: int):
+				if ci == 1:
+					engine.hud_manager.start_generic_targeting("NEW TARGET (%s)" % req_s.to_upper(), func(nt):
+						engine._finalize_push_ability_to_stack(t_node, copy_obj, "Spell Copy", nt)
+					, req_s, t_node, eff)
+				else:
+					engine._finalize_push_ability_to_stack(t_node, copy_obj, "Spell Copy", tgt_ref)
+			)
+			return
 		if engine.has_method("_finalize_push_ability_to_stack"):
-			var tgt_ref: Variant = t_node.get_meta("chosen_target") if t_node.has_meta("chosen_target") else null
 			engine._finalize_push_ability_to_stack(t_node, copy_obj, "Spell Copy", tgt_ref)
 
 static func _handle_put_linked_exile_to_gy(source: Node3D, engine: Node, owner_id: int = 1, on_done: Callable = Callable()) -> void:
@@ -2547,8 +3011,21 @@ static func _handle_look_top_cards(c: String, engine: Node, owner_id: int) -> vo
 				pick_count = amount
 			elif "put " in alt_clause:
 				pick_count = maxi(1, _extract_number(alt_clause, "put "))
+	if "power 4 or greater" in c and "instead" in c:
+		if evaluate_condition("you control a creature with power 4 or greater", null, engine, owner_id):
+			pick_count = maxi(pick_count, 2)
 	var dest_zone := "battlefield" if ("onto the battlefield" in c or "to the battlefield" in c) else "hand"
 	var rest_zone := "graveyard" if ("rest into your graveyard" in c or "rest into a graveyard" in c) else "bottom"
+	var is_reveal := "reveal " in c
+	var is_optional := "you may put" in c
+	var filter_type := ""
+	if "dragon" in c: filter_type = "dragon"
+	elif "creature card" in c: filter_type = "creature"
+	elif "land card" in c: filter_type = "land"
+	elif "artifact card" in c: filter_type = "artifact"
+	elif "enchantment card" in c: filter_type = "enchantment"
+	elif "permanent card" in c: filter_type = "permanent"
+
 	if owner_id == engine.local_player_id:
 		var top_cards: Array = []
 		for i in range(amount):
@@ -2558,19 +3035,26 @@ static func _handle_look_top_cards(c: String, engine: Node, owner_id: int) -> vo
 			engine.connect_card_signals(card_n)
 			top_cards.append(card_n)
 		if top_cards.is_empty(): return
-		if pick_count >= top_cards.size():
+		if is_reveal and engine.event_ledger:
+			var rev_names: Array[String] = []
+			for rc in top_cards:
+				if is_instance_valid(rc): rev_names.append(str(rc.card_data.get("name", "Card")))
+			engine.event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "P%d revealed %d cards: %s" % [owner_id, rev_names.size(), ", ".join(rev_names)]})
+		if pick_count >= top_cards.size() and filter_type.is_empty() and dest_zone == "hand":
 			for c_node in top_cards:
 				if not is_instance_valid(c_node): continue
 				var gt: Transform3D = c_node.global_transform
 				c_node.reparent(engine.hand_container, true)
 				c_node.global_transform = gt
 				engine.hand_cards.append(c_node)
+			if is_reveal and engine.hud_manager and engine.hud_manager.has_method("show_revealed_cards_banner"):
+				engine.hud_manager.show_revealed_cards_banner(owner_id, top_cards, "Revealed from Library")
 			if engine.zone_manager:
 				engine.zone_manager.update_hand_positions(true)
 				engine.zone_manager.update_zone_counters()
 			engine.refresh_playable_card_glows()
 		elif engine.hud_manager and engine.hud_manager.has_method("open_look_and_pick_popup"):
-			engine.hud_manager.open_look_and_pick_popup(top_cards, mini(pick_count, top_cards.size()), dest_zone, rest_zone)
+			engine.hud_manager.open_look_and_pick_popup(top_cards, mini(pick_count, top_cards.size()), dest_zone, rest_zone, filter_type, is_optional, owner_id)
 	else:
 		var lib: Array = engine.player_libraries.get(owner_id, [])
 		var hand: Array = engine.player_hands.get(owner_id, [])
@@ -2578,21 +3062,36 @@ static func _handle_look_top_cards(c: String, engine: Node, owner_id: int) -> vo
 		for i in range(amount):
 			if lib.is_empty(): break
 			look_pool.append(lib.pop_back())
+		if is_reveal and not look_pool.is_empty():
+			var rev_names_ai: Array[String] = []
+			for rc in look_pool:
+				if is_instance_valid(rc):
+					if rc.has_method("make_active"): rc.make_active(rc.card_data)
+					rev_names_ai.append(str(rc.card_data.get("name", "Card")))
+			if engine.event_ledger:
+				engine.event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "P%d revealed %d cards: %s" % [owner_id, rev_names_ai.size(), ", ".join(rev_names_ai)]})
+			if engine.hud_manager and engine.hud_manager.has_method("show_revealed_cards_banner"):
+				engine.hud_manager.show_revealed_cards_banner(owner_id, look_pool, "Revealed from Library")
 		var picked := 0
 		for card_n in look_pool:
 			if not is_instance_valid(card_n): continue
 			var can_pick := picked < pick_count
-			if can_pick and dest_zone == "battlefield":
+			if can_pick and not filter_type.is_empty():
 				var c_tl := MagicRules.get_card_type_line(card_n.card_data).to_lower()
-				if "dragon" in c and not ("dragon" in c_tl): can_pick = false
-				if "creature" in c and not ("creature" in c_tl): can_pick = false
+				if not (filter_type in c_tl): can_pick = false
 			if can_pick:
 				picked += 1
 				if dest_zone == "battlefield":
 					engine.put_library_card_onto_battlefield(card_n, owner_id, "tapped" in c)
 				else:
+					var opp_hc: Node3D = engine.player_hand_containers.get(owner_id, null)
+					if opp_hc != null and is_instance_valid(opp_hc):
+						var gt_o: Transform3D = (card_n as Node3D).global_transform
+						card_n.reparent(opp_hc, true)
+						card_n.global_transform = gt_o
+					if card_n.has_method("make_active"): card_n.make_active(card_n.card_data)
 					hand.append(card_n)
-					if engine.zone_manager: engine.zone_manager.update_opponent_hand_positions(owner_id)
+					if engine.zone_manager: engine.zone_manager.update_opponent_hand_positions(owner_id, true)
 			else:
 				if rest_zone == "graveyard" and engine.zone_manager:
 					engine.zone_manager.move_to_graveyard(card_n)
@@ -2634,6 +3133,13 @@ static func _extract_dynamic_amount(c: String, prefix: String, source: Node3D, _
 					elif "enchantments" in se and "enchantment" in tl: total_cnt += 1
 					elif "lands" in se and MagicRules.is_land(p.card_data): total_cnt += 1
 					elif "permanents" in se: total_cnt += 1
+					else:
+						var sub_map := {"dragons": "dragon", "elves": "elf", "zombies": "zombie", "goblins": "goblin", "angels": "angel", "demons": "demon", "vampires": "vampire", "wizards": "wizard", "soldiers": "soldier", "warriors": "warrior", "slivers": "sliver", "spirits": "spirit", "beasts": "beast", "humans": "human", "merfolk": "merfolk", "pirates": "pirate", "knights": "knight", "clerics": "cleric", "rogues": "rogue", "shamans": "shaman", "elementals": "elemental", "constructs": "construct", "thopters": "thopter", "servos": "servo", "dinosaurs": "dinosaur", "cats": "cat", "birds": "bird", "snakes": "snake", "spiders": "spider", "wolves": "wolf", "drakes": "drake", "wurms": "wurm", "hydras": "hydra", "treasures": "treasure", "foods": "food", "clues": "clue"}
+						for sub_p in sub_map:
+							var sub_s: String = sub_map[sub_p]
+							if sub_p in se and (sub_s in tl or (MagicRules.has_changeling(p.card_data, 0, p) and MagicRules.is_creature(p.card_data, 0, p) and not (sub_s in ["treasure", "food", "clue"]))):
+								total_cnt += 1
+								break
 			return total_cnt
 	return _extract_number(c, prefix)
 
@@ -2723,6 +3229,138 @@ static func _handle_animate_permanent(c: String, source: Node3D, target: Variant
 	if engine and engine.has_method("run_state_based_actions"):
 		engine.run_state_based_actions()
 
+
+static func _handle_discard_unless_sacrifice(c: String, source: Node3D, target: Variant, engine: Node, owner_id: int, on_done: Callable) -> void:
+	if not engine:
+		if on_done.is_valid(): on_done.call(false)
+		return
+	var count := 1
+	if "for each card drawn this way" in c:
+		count = int(engine.get_meta("last_drawn_count")) if engine.has_meta("last_drawn_count") else 1
+	if count <= 0:
+		if on_done.is_valid(): on_done.call(true)
+		return
+	var step := [0]
+	var _next_step := [Callable()]
+	_next_step[0] = func():
+		if step[0] >= count:
+			if on_done.is_valid(): on_done.call(true)
+			return
+		step[0] += 1
+		var hand_arr: Array = engine.hand_cards if owner_id == engine.local_player_id else engine.player_hands.get(owner_id, [])
+		var perms_arr: Array = []
+		for p in engine.battlefield_non_lands + engine.battlefield_lands:
+			if is_instance_valid(p) and p.is_on_battlefield and engine.get_card_controller_id(p) == owner_id:
+				perms_arr.append(p)
+		var has_hand := not hand_arr.is_empty()
+		var has_perm := not perms_arr.is_empty()
+		if not has_hand and not has_perm:
+			if on_done.is_valid(): on_done.call(true)
+			return
+		if owner_id == engine.local_player_id and has_hand and has_perm and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+			engine.hud_manager.open_choice_popup(
+				"READ THE RUNES (%d/%d) — DISCARD OR SACRIFICE?" % [step[0], count],
+				["Discard a Card", "Sacrifice a Permanent"],
+				func(idx: int):
+					if idx == 1:
+						_handle_sacrifice("sacrifice a permanent", source, target, engine, owner_id, func(_ok): _next_step[0].call())
+					else:
+						_handle_discard("discard a card", target, engine, owner_id, func(_ok): _next_step[0].call())
+			)
+		elif has_hand:
+			_handle_discard("discard a card", target, engine, owner_id, func(_ok): _next_step[0].call())
+		else:
+			_handle_sacrifice("sacrifice a permanent", source, target, engine, owner_id, func(_ok): _next_step[0].call())
+	_next_step[0].call()
+
+static func _handle_attach_any_number_auras(c: String, source: Node3D, engine: Node, owner_id: int, on_done: Callable) -> void:
+	if not engine or not is_instance_valid(source) or not source.is_on_battlefield:
+		if on_done.is_valid(): on_done.call(false)
+		return
+	var allow_bf := ("battlefield" in c)
+	var allow_gy := ("graveyard" in c)
+	var allow_hand := ("hand" in c)
+	var _collect_cands := func() -> Array:
+		var out: Array = []
+		var seen := {}
+		var _try_add := func(aura: Node3D, zone_lbl: String):
+			if not is_instance_valid(aura) or seen.has(aura): return
+			if not MagicRules.is_aura(aura.card_data): return
+			if aura.get("attached_to") == source: return
+			var ench_req: String = str(aura.parsed_abilities.get("enchant_target", "creature")) if ("parsed_abilities" in aura) else "creature"
+			if not ench_req.is_empty() and not MagicRules.is_legal_target(source, ench_req, owner_id, aura):
+				return
+			seen[aura] = true
+			out.append({"card": aura, "zone": zone_lbl})
+		if allow_bf:
+			for p in engine.battlefield_non_lands:
+				_try_add.call(p, "Battlefield")
+		if allow_hand:
+			var h_arr: Array = engine.hand_cards if owner_id == engine.local_player_id else engine.player_hands.get(owner_id, [])
+			for hc in h_arr:
+				_try_add.call(hc, "Hand")
+		if allow_gy:
+			var g_arr: Array = engine.graveyard_stack if owner_id == engine.local_player_id else engine.player_graveyards.get(owner_id, [])
+			for gc in g_arr:
+				_try_add.call(gc, "Graveyard")
+		return out
+	var _attach_one := func(aura_node: Node3D):
+		if not is_instance_valid(aura_node) or not is_instance_valid(source): return
+		engine.graveyard_stack.erase(aura_node)
+		engine.hand_cards.erase(aura_node)
+		for p_z in [1, 2, 3, 4]:
+			engine.player_graveyards.get(p_z, []).erase(aura_node)
+			engine.player_hands.get(p_z, []).erase(aura_node)
+		aura_node.set_meta("owner_id", owner_id)
+		if aura_node.has_method("make_active"): aura_node.make_active(aura_node.card_data)
+		engine.zone_manager.attach_card_to_creature(aura_node, source, false)
+
+	if owner_id != engine.local_player_id:
+		for entry in _collect_cands.call():
+			var a_c: Node3D = entry["card"]
+			var ol_a := str(MagicRules.get_card_attribute(a_c.card_data, "oracle_text", "")).to_lower()
+			if not ("can't attack" in ol_a or "can't block" in ol_a or "loses all abilities" in ol_a or "gets -" in ol_a):
+				_attach_one.call(a_c)
+		if on_done.is_valid(): on_done.call(true)
+		return
+
+	var _prompt_next_aura := [Callable()]
+	_prompt_next_aura[0] = func():
+		var cands: Array = _collect_cands.call()
+		if cands.is_empty() or not is_instance_valid(source) or not source.is_on_battlefield:
+			if on_done.is_valid(): on_done.call(true)
+			return
+		var opts: Array[String] = []
+		for entry in cands:
+			var a_c: Node3D = entry["card"]
+			opts.append("%s [%s]" % [str(a_c.card_data.get("name", "Aura")), str(entry["zone"])])
+		opts.append("Done Attaching (Finish)")
+		engine.hud_manager.open_choice_popup("ATTACH AURAS TO %s" % str(source.card_data.get("name", "Creature")).to_upper(), opts, func(idx: int):
+			if idx >= 0 and idx < cands.size():
+				_attach_one.call(cands[idx]["card"])
+				_prompt_next_aura[0].call()
+			else:
+				if on_done.is_valid(): on_done.call(true)
+		)
+	_prompt_next_aura[0].call()
+
+static func _handle_open_attraction(c: String, engine: Node, owner_id: int) -> void:
+	if not engine or not ("player_attraction_decks" in engine): return
+	var count := 1
+	var w_map := {"two": 2, "three": 3, "four": 4, "five": 5}
+	for wk in w_map.keys():
+		if ("open " + wk + " ") in c:
+			count = int(w_map[wk])
+			break
+	var nm := MagicRules.rx("open\\s+(\\d+)\\s+attraction").search(c)
+	if nm: count = maxi(1, nm.get_string(1).to_int())
+	var deck: Array = engine.player_attraction_decks.get(owner_id, [])
+	for _i in range(count):
+		if deck.is_empty(): break
+		var attr_card: Node3D = deck.pop_front()
+		if is_instance_valid(attr_card):
+			attr_card.visible = true
+			engine.zone_manager.move_to_battlefield_from_zone(attr_card, owner_id, false)
 
 static func _handle_proliferate(engine: Node, owner_id: int, on_done: Callable) -> void:
 	if not engine:

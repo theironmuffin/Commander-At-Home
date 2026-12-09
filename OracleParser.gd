@@ -757,11 +757,32 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 			})
 			continue
 
+		# Visit — <effect> (Attractions CR 701.49 / 717)
+		var visit_rx := MagicRules.rx("^visit\\s*[—-]+\\s*(.+)$")
+		var visit_m := visit_rx.search(clean_line)
+		if visit_m:
+			var v_eff := visit_m.get_string(1).strip_edges()
+			parsed_data["triggered_abilities"].append({
+				"condition_type": "VISIT",
+				"trigger_event_raw": "visit",
+				"effect_raw": v_eff,
+				"required_class_level": current_class_level,
+				"is_optional": "you may " in v_eff.to_lower(),
+				"target_requirement": extract_target_requirement(v_eff)
+			})
+			continue
+
 		# 5. Triggered Ability check ("When/Whenever/At ..., ...")
 		var trig_match := TRIGGERED_REGEX.search(clean_line)
 		if trig_match:
 			var ev_raw := trig_match.get_string(2).strip_edges()
 			var eff := trig_match.get_string(3).strip_edges()
+			var ev_check_l := ev_raw.to_lower()
+			var has_ev_verb := ("enters" in ev_check_l or "dies" in ev_check_l or "attacks" in ev_check_l or "blocks" in ev_check_l or "deals " in ev_check_l or "casts" in ev_check_l or "cast " in ev_check_l or "draws" in ev_check_l or "draw " in ev_check_l or "gains" in ev_check_l or "loses" in ev_check_l or "sacrifice" in ev_check_l or "discard" in ev_check_l or "tap" in ev_check_l or "untap" in ev_check_l or "leaves" in ev_check_l or "transforms" in ev_check_l or "beginning of" in ev_check_l or "cycle" in ev_check_l or "roll" in ev_check_l or "put into" in ev_check_l or "becomes" in ev_check_l or "connive" in ev_check_l)
+			if not has_ev_verb and "," in eff:
+				var nc_name := eff.find(",")
+				ev_raw += ", " + eff.substr(0, nc_name).strip_edges()
+				eff = eff.substr(nc_name + 1).strip_edges()
 			if "transforms into " in ev_raw.to_lower() and "," in eff:
 				var nc_idx := eff.find(",")
 				var head_p := eff.substr(0, nc_idx).strip_edges()
@@ -795,6 +816,14 @@ static func parse_oracle_text(oracle_text: String) -> Dictionary:
 static func get_active_oracle_text_for_permanent(card_node: Node3D) -> String:
 	if card_node == null or not is_instance_valid(card_node):
 		return ""
+	if MagicRules.is_room(card_node.card_data):
+		var unlocked: Array = card_node.get("unlocked_rooms") if ("unlocked_rooms" in card_node and card_node.get("unlocked_rooms") is Array) else []
+		var room_lines: Array[String] = []
+		for u_idx in unlocked:
+			var r_txt := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", int(u_idx))).strip_edges()
+			if not r_txt.is_empty():
+				room_lines.append(r_txt)
+		return "\n".join(room_lines)
 	var f_idx: int = int(card_node.get("active_face_index")) if ("active_face_index" in card_node) else 0
 	var raw_oracle := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", f_idx))
 	if raw_oracle.is_empty():
@@ -818,29 +847,39 @@ static func get_active_oracle_text_for_permanent(card_node: Node3D) -> String:
 			active_lines.append(cl)
 	return "\n".join(active_lines)
 
-static func extract_target_requirement(text: String) -> String:
+static func extract_target_requirements(text: String) -> Array[String]:
 	_ensure_regex_initialized()
+	var reqs: Array[String] = []
 	var clean := REMINDER_REGEX.sub(text, "", true)
 	var lower := clean.to_lower()
-	var idx := lower.find("target ")
-	if idx == -1:
-		if "earthbend " in lower:
-			return "land you control"
-		return ""
-	var sub := lower.substr(idx + 7).strip_edges()
-	for stop_word in [".", " until ", " gets ", " gains ", " deals ", " and ", " to ", " with "]:
-		if stop_word == " with " and ("graveyard" in sub or "exile" in sub):
-			continue
-		var s_idx := sub.find(stop_word)
-		if s_idx != -1:
-			sub = sub.substr(0, s_idx).strip_edges()
-	var c_idx := sub.find(",")
-	if c_idx != -1:
-		var after_c := sub.substr(c_idx + 1).strip_edges()
-		var is_type_list := after_c.begins_with("or ") or after_c.begins_with("instant") or after_c.begins_with("sorcery") or after_c.begins_with("artifact") or after_c.begins_with("enchantment") or after_c.begins_with("creature") or after_c.begins_with("planeswalker") or after_c.begins_with("land")
-		if not is_type_list:
-			sub = sub.substr(0, c_idx).strip_edges()
-	return sub
+	var pos := 0
+	while true:
+		var idx := lower.find("target ", pos)
+		if idx == -1:
+			break
+		var sub := lower.substr(idx + 7).strip_edges()
+		for stop_word in [".", " until ", " gets ", " gains ", " deals ", " fights ", " fight ", " and ", " to ", " with "]:
+			if stop_word == " with " and ("graveyard" in sub or "exile" in sub):
+				continue
+			var s_idx := sub.find(stop_word)
+			if s_idx != -1:
+				sub = sub.substr(0, s_idx).strip_edges()
+		var c_idx := sub.find(",")
+		if c_idx != -1:
+			var after_c := sub.substr(c_idx + 1).strip_edges()
+			var is_type_list := after_c.begins_with("or ") or after_c.begins_with("instant") or after_c.begins_with("sorcery") or after_c.begins_with("artifact") or after_c.begins_with("enchantment") or after_c.begins_with("creature") or after_c.begins_with("planeswalker") or after_c.begins_with("land")
+			if not is_type_list:
+				sub = sub.substr(0, c_idx).strip_edges()
+		if not sub.is_empty():
+			reqs.append(sub)
+		pos = idx + 7
+	if reqs.is_empty() and "earthbend " in lower:
+		reqs.append("land you control")
+	return reqs
+
+static func extract_target_requirement(text: String) -> String:
+	var reqs := extract_target_requirements(text)
+	return reqs[0] if not reqs.is_empty() else ""
 
 static func count_required_targets(text: String) -> int:
 	_ensure_regex_initialized()
@@ -1191,3 +1230,31 @@ static func apply_cleave_text(oracle_text: String) -> String:
 	while "  " in cleaned:
 		cleaned = cleaned.replace("  ", " ")
 	return cleaned.strip_edges()
+
+static func extract_division_spec(text_lower: String) -> Dictionary:
+	var is_dmg := "divided as you choose among" in text_lower
+	var is_cnt := ("distribute " in text_lower and " among " in text_lower and "counter" in text_lower)
+	if not is_dmg and not is_cnt:
+		return {}
+	var total_amt := 0
+	var is_x := false
+	if is_dmg:
+		var dm := MagicRules.rx("deals (\\d+|x) damage divided as you choose").search(text_lower)
+		if dm:
+			var v := dm.get_string(1)
+			if v == "x": is_x = true
+			else: total_amt = v.to_int()
+	else:
+		var cm := MagicRules.rx("distribute (\\d+|one|two|three|four|five|six|seven|eight|nine|ten|x) ").search(text_lower)
+		if cm:
+			var v2 := cm.get_string(1)
+			var w_map := {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+			if v2 == "x": is_x = true
+			elif v2 in w_map: total_amt = int(w_map[v2])
+			else: total_amt = v2.to_int()
+	var max_tgts := 3
+	if "one, two, or three" in text_lower or "up to three" in text_lower or "three target" in text_lower: max_tgts = 3
+	elif "one or two" in text_lower or "up to two" in text_lower or "two target" in text_lower: max_tgts = 2
+	elif "up to four" in text_lower or "four target" in text_lower: max_tgts = 4
+	elif "any number of" in text_lower: max_tgts = 6
+	return {"kind": "damage" if is_dmg else "counters", "amount": total_amt, "is_x": is_x, "max_targets": max_tgts}

@@ -264,6 +264,7 @@ void fragment() {
 	var d_prev := Button.new(); d_prev.text = "◀"; d_prev.custom_minimum_size = Vector2(42, 42); _style_mp_btn.call(d_prev, mp_gold_col, mp_bronze_col, 17); deck_row.add_child(d_prev)
 
 	var my_deck_opt := HUDManager.ScrollableSelectButton.new(hud, "CHOOSE YOUR DECK")
+	my_deck_opt.show_arrow = false
 	my_deck_opt.custom_minimum_size = Vector2(240 if is_compact else 410, 44)
 	my_deck_opt.clip_text = false
 	my_deck_opt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

@@ -34,6 +34,8 @@ var _game_playlist_active: bool = false
 var _playlist_bag: Array[String] = []
 var _last_track_path: String = ""
 var _crossfade_triggered: bool = false
+var music_mode: String = "random" # "random" or "repeat_one"
+var selected_music_track: String = "res://lofi-music.mp3"
 const AUDIO_SETTINGS_PATH := "user://audio_settings.json"
 
 func _ready() -> void:
@@ -127,11 +129,22 @@ func _load_audio_settings() -> void:
 				sfx_volume = clampf(float(d.get("sfx_volume", 0.85)), 0.0, 1.0)
 				music_volume = clampf(float(d.get("music_volume", 0.75)), 0.0, 1.0)
 				_muted = bool(d.get("muted", false))
+				var m_mode: String = str(d.get("music_mode", "random"))
+				music_mode = m_mode if (m_mode == "random" or m_mode == "repeat_one") else "random"
+				var sel_t: String = str(d.get("selected_music_track", GAME_MUSIC_TRACKS[0]))
+				selected_music_track = sel_t if sel_t in GAME_MUSIC_TRACKS else GAME_MUSIC_TRACKS[0]
 
 func _save_audio_settings() -> void:
 	var f := FileAccess.open(AUDIO_SETTINGS_PATH, FileAccess.WRITE)
 	if f:
-		f.store_string(JSON.stringify({"master_volume": master_volume, "sfx_volume": sfx_volume, "music_volume": music_volume, "muted": _muted}))
+		f.store_string(JSON.stringify({
+			"master_volume": master_volume,
+			"sfx_volume": sfx_volume,
+			"music_volume": music_volume,
+			"muted": _muted,
+			"music_mode": music_mode,
+			"selected_music_track": selected_music_track
+		}))
 
 func _get_deck_db(gain: float) -> float:
 	var combined_m: float = master_volume * music_volume * clampf(gain, 0.0, 1.0)
@@ -169,7 +182,7 @@ func _process(delta: float) -> void:
 		elif mp.playing:
 			mp.volume_db = _get_deck_db(g)
 
-	if _game_playlist_active and not _crossfade_triggered:
+	if _game_playlist_active and music_mode != "repeat_one" and not _crossfade_triggered:
 		var act := _music_decks[_active_deck]
 		if is_instance_valid(act) and act.playing and act.stream != null:
 			var length_sec := act.stream.get_length()
@@ -185,9 +198,14 @@ func _on_music_deck_finished(deck_idx: int) -> void:
 		var mp := _music_decks[deck_idx]
 		if is_instance_valid(mp) and mp.stream != null:
 			mp.play()
-	elif _game_playlist_active and not _crossfade_triggered:
-		_crossfade_triggered = true
-		_crossfade_to_next_game_track(2.5)
+	elif _game_playlist_active:
+		if music_mode == "repeat_one":
+			var mp_r := _music_decks[deck_idx]
+			if is_instance_valid(mp_r) and mp_r.stream != null:
+				mp_r.play()
+		elif not _crossfade_triggered:
+			_crossfade_triggered = true
+			_crossfade_to_next_game_track(2.5)
 
 func set_music_volume(val: float) -> void:
 	music_volume = clampf(val, 0.0, 1.0)
@@ -238,7 +256,50 @@ func stop_menu_music(fade_sec: float = 2.2) -> void:
 			_deck_targets[di] = 0.0
 			_deck_fade_rates[di] = rate
 
+static func get_track_display_name(track_path: String) -> String:
+	var base: String = track_path.get_file().get_basename()
+	if base.ends_with("-music"):
+		base = base.substr(0, base.length() - 6)
+	base = base.replace("-", " ").replace("_", " ").strip_edges()
+	return base.capitalize() if not base.is_empty() else track_path
+
+func get_music_tracks() -> Array[String]:
+	return GAME_MUSIC_TRACKS
+
+func set_music_mode(mode: String) -> void:
+	var next_mode: String = "repeat_one" if mode == "repeat_one" else "random"
+	if music_mode == next_mode: return
+	music_mode = next_mode
+	_save_audio_settings()
+	if _game_playlist_active and _music_decks.size() >= 2:
+		var act := _music_decks[_active_deck]
+		if music_mode == "repeat_one":
+			var target_path: String = selected_music_track if selected_music_track in GAME_MUSIC_TRACKS else GAME_MUSIC_TRACKS[0]
+			if is_instance_valid(act) and act.playing and act.stream != null and act.stream.resource_path == target_path:
+				if "loop" in act.stream:
+					act.stream.set("loop", true)
+			else:
+				_crossfade_to_next_game_track(1.2)
+		else:
+			if is_instance_valid(act) and act.stream != null and "loop" in act.stream:
+				act.stream.set("loop", false)
+
+func set_selected_music_track(track_path: String) -> void:
+	if not (track_path in GAME_MUSIC_TRACKS): return
+	if selected_music_track == track_path: return
+	selected_music_track = track_path
+	_save_audio_settings()
+	if _game_playlist_active and music_mode == "repeat_one" and _music_decks.size() >= 2:
+		var act := _music_decks[_active_deck]
+		if not (is_instance_valid(act) and act.playing and act.stream != null and act.stream.resource_path == selected_music_track):
+			_crossfade_to_next_game_track(1.2)
+
 func _pick_next_game_track() -> String:
+	if music_mode == "repeat_one":
+		var target_path: String = selected_music_track if selected_music_track in GAME_MUSIC_TRACKS else GAME_MUSIC_TRACKS[0]
+		if ResourceLoader.exists(target_path):
+			_last_track_path = target_path
+			return target_path
 	if _playlist_bag.is_empty():
 		for t in GAME_MUSIC_TRACKS:
 			if ResourceLoader.exists(t):
@@ -260,7 +321,7 @@ func _crossfade_to_next_game_track(fade_sec: float = CROSSFADE_SEC) -> void:
 	if _music_decks.size() < 2: return
 	var next_path := _pick_next_game_track()
 	if next_path.is_empty(): return
-	var stream := _load_audio_stream(next_path, false)
+	var stream := _load_audio_stream(next_path, music_mode == "repeat_one")
 	if stream == null: return
 	var old_deck := _active_deck
 	var new_deck := 1 - _active_deck
@@ -302,172 +363,339 @@ func set_muted(muted: bool) -> void:
 
 func play_sfx(sfx_name: String) -> void:
 	if _muted or _players.is_empty() or (master_volume * sfx_volume) <= 0.001: return
-	var stream: AudioStreamWAV = _streams.get(sfx_name, null)
+	var stream: AudioStream = _streams.get(sfx_name, null)
 	if stream == null: return
 	var p := _players[_next_player_idx]
 	_next_player_idx = (_next_player_idx + 1) % _players.size()
 	p.stream = stream
-	if sfx_name in ["tap", "draw", "hit", "land", "shuffle"]:
+	if sfx_name in ["tap", "draw", "hit", "land", "shuffle", "reorder", "creature_attack_creature", "creature_attack_player"]:
 		p.pitch_scale = randf_range(0.91, 1.09)
 	else:
 		p.pitch_scale = randf_range(0.96, 1.04)
 	p.play()
 
-func _bake_all_streams() -> void:
-	_streams["draw"] = _make_wav(0.09, func(t: float, dur: float) -> float:
-		var env := exp(-t * 36.0) * minf(1.0, t / 0.008)
-		var noise := randf_range(-1.0, 1.0) * 0.45
-		var tone := sin(TAU * lerpf(620.0, 280.0, t / dur) * t) * 0.35
-		return (noise + tone) * env * 0.55
-	)
+func _new_buf(duration: float) -> PackedFloat32Array:
+	var buf := PackedFloat32Array()
+	buf.resize(maxi(1, int(SAMPLE_RATE * duration)))
+	buf.fill(0.0)
+	return buf
 
-	_streams["tap"] = _make_wav(0.055, func(t: float, dur: float) -> float:
-		var env := exp(-t * 58.0) * minf(1.0, t / 0.003)
-		var freq := lerpf(360.0, 130.0, t / dur)
-		return (sin(TAU * freq * t) * 0.7 + randf_range(-1.0, 1.0) * 0.18) * env * 0.65
-	)
+func _filter_buf(buf: PackedFloat32Array, mode: String, cutoff_hz: float, q: float = 0.707) -> PackedFloat32Array:
+	var n := buf.size()
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var omega: float = TAU * clampf(cutoff_hz, 20.0, float(SAMPLE_RATE) * 0.45) / float(SAMPLE_RATE)
+	var sin_w: float = sin(omega)
+	var cos_w: float = cos(omega)
+	var alpha: float = sin_w / (2.0 * maxf(0.1, q))
+	var b0 := 0.0; var b1 := 0.0; var b2 := 0.0
+	var a0 := 1.0 + alpha; var a1 := -2.0 * cos_w; var a2 := 1.0 - alpha
+	if mode == "lp":
+		b0 = (1.0 - cos_w) * 0.5; b1 = 1.0 - cos_w; b2 = (1.0 - cos_w) * 0.5
+	elif mode == "hp":
+		b0 = (1.0 + cos_w) * 0.5; b1 = -(1.0 + cos_w); b2 = (1.0 + cos_w) * 0.5
+	else: # bp
+		b0 = alpha; b1 = 0.0; b2 = -alpha
+	var x1 := 0.0; var x2 := 0.0; var y1 := 0.0; var y2 := 0.0
+	for i in range(n):
+		var x0 := buf[i]
+		var y0 := (b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0
+		x2 = x1; x1 = x0; y2 = y1; y1 = y0
+		out[i] = y0
+	return out
 
-	_streams["hit"] = _make_wav(0.13, func(t: float, dur: float) -> float:
-		var env := exp(-t * 24.0) * minf(1.0, t / 0.004)
-		var freq := lerpf(165.0, 52.0, t / dur)
-		var thud := sin(TAU * freq * t) * 0.75
-		var crunch := randf_range(-1.0, 1.0) * exp(-t * 50.0) * 0.45
-		return clampf((thud + crunch) * env * 0.85, -1.0, 1.0)
-	)
-
-	_streams["resolve"] = _make_wav(0.24, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 11.0) * minf(1.0, t / 0.012)
-		var f1 := sin(TAU * 523.25 * t) * 0.45
-		var f2 := sin(TAU * 659.25 * t) * 0.35 * clampf((t - 0.03) * 20.0, 0.0, 1.0)
-		var f3 := sin(TAU * 783.99 * t) * 0.25 * clampf((t - 0.06) * 20.0, 0.0, 1.0)
-		return (f1 + f2 + f3) * env * 0.48
-	)
-
-	_streams["fizzle"] = _make_wav(0.19, func(t: float, dur: float) -> float:
-		var env := exp(-t * 16.0) * minf(1.0, t / 0.008)
-		var freq := lerpf(330.0, 145.0, t / dur)
-		return (sin(TAU * freq * t) * 0.65 + sin(TAU * freq * 1.5 * t) * 0.15) * env * 0.55
-	)
-
-	_streams["shuffle"] = _make_wav(0.28, func(t: float, dur: float) -> float:
-		var pulse := absf(sin(TAU * 14.0 * t))
-		var env := sin(PI * (t / dur))
-		return randf_range(-1.0, 1.0) * (0.25 + 0.75 * pulse) * env * 0.38
-	)
-
-	_streams["cast"] = _make_wav(0.16, func(t: float, dur: float) -> float:
-		var env := exp(-t * 15.0) * minf(1.0, t / 0.015)
-		var freq := lerpf(320.0, 610.0, t / dur)
-		return (sin(TAU * freq * t) * 0.55 + sin(TAU * freq * 2.0 * t) * 0.20) * env * 0.45
-	)
-
-	_streams["land"] = _make_wav(0.11, func(t: float, dur: float) -> float:
-		var env := exp(-t * 28.0) * minf(1.0, t / 0.004)
-		var freq := lerpf(190.0, 82.0, t / dur)
-		return sin(TAU * freq * t) * env * 0.68
-	)
-
-	_streams["attack"] = _make_wav(0.13, func(t: float, dur: float) -> float:
-		var env := exp(-t * 22.0) * minf(1.0, t / 0.006)
-		var freq := lerpf(420.0, 940.0, t / dur)
-		var sheen := sin(TAU * freq * t) * 0.45 + randf_range(-1.0, 1.0) * 0.25
-		return sheen * env * 0.48
-	)
-
-	_streams["block"] = _make_wav(0.10, func(t: float, dur: float) -> float:
-		var env := exp(-t * 32.0) * minf(1.0, t / 0.004)
-		var freq := lerpf(270.0, 115.0, t / dur)
-		return (sin(TAU * freq * t) * 0.65 + sin(TAU * freq * 1.41 * t) * 0.25) * env * 0.62
-	)
-
-	_streams["die"] = _make_wav(0.22, func(t: float, dur: float) -> float:
-		var env := exp(-t * 12.0) * minf(1.0, t / 0.01)
-		var freq := lerpf(250.0, 105.0, t / dur)
-		return (sin(TAU * freq * t) * 0.6 + sin(TAU * freq * 0.5 * t) * 0.3) * env * 0.52
-	)
-
-	_streams["exile"] = _make_wav(0.20, func(t: float, dur: float) -> float:
-		var env := exp(-t * 13.0) * minf(1.0, t / 0.012)
-		var freq := lerpf(740.0, 1280.0, t / dur)
-		return (sin(TAU * freq * t) * 0.45 + sin(TAU * freq * 1.5 * t) * 0.20) * env * 0.36
-	)
-
-	_streams["life_gain"] = _make_wav(0.18, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 14.0) * minf(1.0, t / 0.008)
-		var freq := 587.33 if t < 0.06 else 880.0
-		return sin(TAU * freq * t) * env * 0.38
-	)
-
-	_streams["life_loss"] = _make_wav(0.16, func(t: float, dur: float) -> float:
-		var env := exp(-t * 16.0) * minf(1.0, t / 0.006)
-		var freq := lerpf(185.0, 125.0, t / dur)
-		return sin(TAU * freq * t) * env * 0.45
-	)
-
-	_streams["counter_up"] = _make_wav(0.07, func(t: float, dur: float) -> float:
-		var env := exp(-t * 42.0) * minf(1.0, t / 0.004)
-		return sin(TAU * lerpf(640.0, 920.0, t / dur) * t) * env * 0.35
-	)
-
-	_streams["counter_down"] = _make_wav(0.07, func(t: float, dur: float) -> float:
-		var env := exp(-t * 42.0) * minf(1.0, t / 0.004)
-		return sin(TAU * lerpf(460.0, 300.0, t / dur) * t) * env * 0.35
-	)
-
-	_streams["token"] = _make_wav(0.14, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 18.0) * minf(1.0, t / 0.005)
-		var freq := 440.0 if t < 0.04 else (659.25 if t < 0.08 else 880.0)
-		return sin(TAU * freq * t) * env * 0.40
-	)
-
-	_streams["turn"] = _make_wav(0.28, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 9.0) * minf(1.0, t / 0.015)
-		return (sin(TAU * 392.0 * t) * 0.55 + sin(TAU * 587.33 * t) * 0.35) * env * 0.42
-	)
-
-	_streams["declare_attackers"] = _make_wav(0.16, func(t: float, dur: float) -> float:
-		var env := exp(-t * 14.0) * minf(1.0, t / 0.008)
-		var f := lerpf(330.0, 495.0, t / dur)
-		return (sin(TAU * f * t) * 0.6 + sin(TAU * f * 1.5 * t) * 0.3) * env * 0.36
-	)
-
-	_streams["combat_damage"] = _make_wav(0.15, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 20.0) * minf(1.0, t / 0.004)
-		return (sin(TAU * 92.0 * t) * 0.7 + randf_range(-0.25, 0.25)) * env * 0.45
-	)
-
-	_streams["loyalty"] = _make_wav(0.18, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 14.0) * minf(1.0, t / 0.006)
-		return (sin(TAU * 783.99 * t) * 0.5 + sin(TAU * 1174.66 * t) * 0.35) * env * 0.32
-	)
-
-	_streams["commander_etb"] = _make_wav(0.28, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 8.0) * minf(1.0, t / 0.012)
-		return (sin(TAU * 293.66 * t) * 0.45 + sin(TAU * 440.0 * t) * 0.35 + sin(TAU * 587.33 * t) * 0.28) * env * 0.42
-	)
-
-	_streams["phase_tick"] = _make_wav(0.04, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 65.0) * minf(1.0, t / 0.002)
-		return sin(TAU * 680.0 * t) * env * 0.16
-	)
-
-	_streams["dice"] = _make_wav(0.12, func(t: float, _dur: float) -> float:
-		var env := exp(-t * 24.0) * minf(1.0, t / 0.003)
-		return (sin(TAU * 520.0 * t) * 0.4 + randf_range(-0.3, 0.3)) * env * 0.30
-	)
-
-func _make_wav(duration: float, sample_fn: Callable) -> AudioStreamWAV:
-	var count := int(SAMPLE_RATE * duration)
+func _buf_to_wav(buf: PackedFloat32Array, gain: float = 1.0) -> AudioStreamWAV:
+	var count := buf.size()
 	var data := PackedByteArray()
 	data.resize(count * 2)
+	var fade_n: int = mini(count / 4, int(SAMPLE_RATE * 0.003))
 	for i in range(count):
-		var t := float(i) / float(SAMPLE_RATE)
-		var s: float = clampf(float(sample_fn.call(t, duration)), -1.0, 1.0)
-		var val := int(s * 32767.0)
-		data.encode_s16(i * 2, val)
+		var s := buf[i] * gain
+		if i < fade_n:
+			s *= float(i) / float(maxi(1, fade_n))
+		elif i > count - fade_n:
+			s *= float(count - i) / float(maxi(1, fade_n))
+		s = clampf(tanh(s), -1.0, 1.0)
+		data.encode_s16(i * 2, int(s * 32767.0))
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = SAMPLE_RATE
 	wav.stereo = false
 	wav.data = data
 	return wav
+
+func _bake_all_streams() -> void:
+	# 1. DRAW: crisp paper-on-felt slide followed by a light cardstock flick
+	var draw_raw := _new_buf(0.12)
+	for i in range(draw_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var slide_env := exp(-pow((t - 0.032) / 0.022, 2.0))
+		var flick_env := exp(-maxf(0.0, t - 0.068) * 95.0) if t >= 0.068 else 0.0
+		draw_raw[i] = randf_range(-1.0, 1.0) * (slide_env * 0.55 + flick_env * 0.95)
+	var draw_bp := _filter_buf(draw_raw, "bp", 2600.0, 1.1)
+	for i in range(draw_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		if t >= 0.068:
+			var ft := t - 0.068
+			draw_bp[i] += sin(TAU * lerpf(420.0, 180.0, minf(1.0, ft / 0.025)) * ft) * exp(-ft * 120.0) * 0.32
+	_streams["draw"] = _buf_to_wav(draw_bp, 0.95)
+
+	# 2. TAP: snappy sleeved-card flick + short table knock
+	var tap_noise := _new_buf(0.065)
+	for i in range(tap_noise.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		tap_noise[i] = randf_range(-1.0, 1.0) * exp(-t * 95.0)
+	var tap_bp := _filter_buf(tap_noise, "bp", 2300.0, 1.4)
+	for i in range(tap_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var knock := sin(TAU * lerpf(210.0, 88.0, minf(1.0, t / 0.03)) * t) * exp(-t * 85.0)
+		tap_bp[i] = tap_bp[i] * 0.85 + knock * 0.55
+	_streams["tap"] = _buf_to_wav(tap_bp, 0.90)
+
+	# 3. SHUFFLE: discrete riffle of 16 micro-card flips
+	var shuf_raw := _new_buf(0.32)
+	for k in range(16):
+		var t0: float = 0.012 + float(k) * 0.017 + randf_range(-0.003, 0.003)
+		var start_i := int(t0 * float(SAMPLE_RATE))
+		var len_i := int(0.014 * float(SAMPLE_RATE))
+		var amp: float = sin(PI * (float(k) / 15.0)) * 0.65 + 0.35
+		for j in range(len_i):
+			var idx := start_i + j
+			if idx >= 0 and idx < shuf_raw.size():
+				var jt := float(j) / float(SAMPLE_RATE)
+				shuf_raw[idx] += randf_range(-1.0, 1.0) * exp(-jt * 220.0) * amp
+	_streams["shuffle"] = _buf_to_wav(_filter_buf(shuf_raw, "bp", 2800.0, 0.9), 0.95)
+
+	# 4. LAND: weighty card placement onto felt table
+	var land_raw := _new_buf(0.11)
+	for i in range(land_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		land_raw[i] = randf_range(-1.0, 1.0) * exp(-t * 65.0)
+	var land_lp := _filter_buf(land_raw, "lp", 950.0, 0.8)
+	for i in range(land_lp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var thud := sin(TAU * lerpf(135.0, 56.0, minf(1.0, t / 0.07)) * t) * exp(-t * 42.0)
+		land_lp[i] = land_lp[i] * 0.65 + thud * 0.72
+	_streams["land"] = _buf_to_wav(land_lp, 0.92)
+
+	# 5. ATTACK: steel blade draw + forward lunge whoosh
+	var atk_raw := _new_buf(0.17)
+	for i in range(atk_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 22.0) * minf(1.0, t / 0.008)
+		var scrape := (sin(TAU * 1380.0 * t) * 0.16 + sin(TAU * 2190.0 * t) * 0.10) * exp(-t * 28.0)
+		atk_raw[i] = randf_range(-1.0, 1.0) * env * 0.9 + scrape
+	var atk_hp := _filter_buf(atk_raw, "bp", 2400.0, 0.85)
+	_streams["attack"] = _buf_to_wav(atk_hp, 0.95)
+
+	# 6. DECLARE_ATTACKERS: war-horn fifth + armor rattle
+	var da_buf := _new_buf(0.24)
+	for i in range(da_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 10.0) * minf(1.0, t / 0.018)
+		var f0 := lerpf(138.0, 146.83, minf(1.0, t / 0.05))
+		var horn := sin(TAU * f0 * t) * 0.50 + sin(TAU * f0 * 2.0 * t) * 0.25 + sin(TAU * f0 * 1.5 * t) * 0.35 + sin(TAU * f0 * 3.0 * t) * 0.12
+		var rattle := randf_range(-1.0, 1.0) * exp(-t * 55.0) * 0.25
+		da_buf[i] = (horn + rattle) * env
+	_streams["declare_attackers"] = _buf_to_wav(_filter_buf(da_buf, "lp", 1600.0, 0.8), 0.78)
+
+	# 7. BLOCK: heavy shield wood-and-iron deflect
+	var blk_noise := _new_buf(0.13)
+	for i in range(blk_noise.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		blk_noise[i] = randf_range(-1.0, 1.0) * exp(-t * 75.0)
+	var blk_bp := _filter_buf(blk_noise, "bp", 1500.0, 1.2)
+	for i in range(blk_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var wood := sin(TAU * lerpf(220.0, 95.0, minf(1.0, t / 0.05)) * t) * exp(-t * 40.0) * 0.65
+		var iron := (sin(TAU * 740.0 * t) * 0.22 + sin(TAU * 1190.0 * t) * 0.15) * exp(-t * 36.0)
+		blk_bp[i] = blk_bp[i] * 0.6 + wood + iron
+	_streams["block"] = _buf_to_wav(blk_bp, 0.90)
+
+	# 8. HIT & COMBAT_DAMAGE: punchy body thud + leather/armor crunch
+	var hit_noise := _new_buf(0.15)
+	for i in range(hit_noise.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		hit_noise[i] = randf_range(-1.0, 1.0) * exp(-t * 55.0)
+	var hit_bp := _filter_buf(hit_noise, "bp", 1150.0, 0.95)
+	for i in range(hit_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var punch := sin(TAU * lerpf(145.0, 44.0, minf(1.0, t / 0.09)) * t) * exp(-t * 24.0) * 0.95
+		hit_bp[i] = hit_bp[i] * 0.75 + punch
+	_streams["hit"] = _buf_to_wav(hit_bp, 1.05)
+
+	var cd_buf := _new_buf(0.16)
+	for i in range(cd_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		cd_buf[i] = randf_range(-1.0, 1.0) * exp(-t * 48.0)
+	var cd_lp := _filter_buf(cd_buf, "lp", 900.0, 0.9)
+	for i in range(cd_lp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		cd_lp[i] = cd_lp[i] * 0.65 + sin(TAU * lerpf(120.0, 40.0, minf(1.0, t / 0.10)) * t) * exp(-t * 22.0) * 0.90
+	_streams["combat_damage"] = _buf_to_wav(cd_lp, 0.95)
+
+	# 9. DIE: hollow tomb thud + ash crumble
+	var die_raw := _new_buf(0.24)
+	for i in range(die_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		die_raw[i] = randf_range(-1.0, 1.0) * exp(-t * 16.0) * minf(1.0, t / 0.012)
+	var die_lp := _filter_buf(die_raw, "lp", 720.0, 0.85)
+	for i in range(die_lp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var thud := sin(TAU * lerpf(115.0, 46.0, minf(1.0, t / 0.16)) * t) * exp(-t * 14.0) * 0.65
+		die_lp[i] = die_lp[i] * 0.60 + thud
+	_streams["die"] = _buf_to_wav(die_lp, 0.85)
+
+	# 10. EXILE: airy rift banish whoosh + soft glass shimmer
+	var ex_raw := _new_buf(0.24)
+	for i in range(ex_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := sin(PI * (t / 0.24)) * exp(-t * 6.0)
+		ex_raw[i] = randf_range(-1.0, 1.0) * env
+	var ex_bp := _filter_buf(ex_raw, "bp", 1900.0, 1.2)
+	for i in range(ex_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var shim := (sin(TAU * 1174.66 * t) + sin(TAU * 1760.0 * t) * 0.6) * exp(-t * 14.0) * 0.18
+		ex_bp[i] = ex_bp[i] * 0.70 + shim
+	_streams["exile"] = _buf_to_wav(ex_bp, 0.78)
+
+	# 11. CAST: smooth arcane air-whoosh + warm low resonance
+	var cast_raw := _new_buf(0.18)
+	for i in range(cast_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 16.0) * minf(1.0, t / 0.022)
+		cast_raw[i] = randf_range(-1.0, 1.0) * env
+	var cast_bp := _filter_buf(cast_raw, "bp", 1350.0, 0.95)
+	for i in range(cast_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 16.0) * minf(1.0, t / 0.022)
+		var body := (sin(TAU * 220.0 * t) * 0.35 + sin(TAU * 329.63 * t) * 0.22) * env
+		cast_bp[i] = cast_bp[i] * 0.65 + body
+	_streams["cast"] = _buf_to_wav(cast_bp, 0.80)
+
+	# 12. RESOLVE: warm plucked acoustic triad
+	var res_buf := _new_buf(0.26)
+	for i in range(res_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var p1 := sin(TAU * 523.25 * t) * exp(-t * 14.0) * 0.40
+		var p2 := sin(TAU * 659.25 * maxf(0.0, t - 0.035)) * exp(-maxf(0.0, t - 0.035) * 14.0) * (0.35 if t >= 0.035 else 0.0)
+		var p3 := sin(TAU * 783.99 * maxf(0.0, t - 0.070)) * exp(-maxf(0.0, t - 0.070) * 12.0) * (0.30 if t >= 0.070 else 0.0)
+		res_buf[i] = p1 + p2 + p3
+	_streams["resolve"] = _buf_to_wav(_filter_buf(res_buf, "lp", 2200.0, 0.7), 0.72)
+
+	# 13. FIZZLE: airy power-down hiss + dull muted thump
+	var fiz_raw := _new_buf(0.20)
+	for i in range(fiz_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		fiz_raw[i] = randf_range(-1.0, 1.0) * exp(-t * 18.0) * minf(1.0, t / 0.006)
+	var fiz_bp := _filter_buf(fiz_raw, "lp", 1100.0, 1.0)
+	for i in range(fiz_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		fiz_bp[i] = fiz_bp[i] * 0.75 + sin(TAU * lerpf(150.0, 68.0, minf(1.0, t / 0.15)) * t) * exp(-t * 22.0) * 0.45
+	_streams["fizzle"] = _buf_to_wav(fiz_bp, 0.80)
+
+	# 14. LIFE GAIN & LIFE LOSS
+	var lg_buf := _new_buf(0.20)
+	for i in range(lg_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var n1 := sin(TAU * 587.33 * t) * exp(-t * 16.0) * 0.35
+		var n2 := sin(TAU * 880.0 * maxf(0.0, t - 0.055)) * exp(-maxf(0.0, t - 0.055) * 14.0) * (0.35 if t >= 0.055 else 0.0)
+		lg_buf[i] = n1 + n2
+	_streams["life_gain"] = _buf_to_wav(_filter_buf(lg_buf, "lp", 2000.0, 0.7), 0.65)
+
+	var ll_buf := _new_buf(0.20)
+	for i in range(ll_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var lub := sin(TAU * lerpf(92.0, 52.0, minf(1.0, t / 0.05)) * t) * exp(-t * 42.0) * 0.75
+		var dt2 := maxf(0.0, t - 0.075)
+		var dub := sin(TAU * lerpf(78.0, 44.0, minf(1.0, dt2 / 0.06)) * dt2) * exp(-dt2 * 36.0) * (0.55 if t >= 0.075 else 0.0)
+		ll_buf[i] = lub + dub
+	_streams["life_loss"] = _buf_to_wav(ll_buf, 0.85)
+
+	# 15. COUNTER UP & COUNTER DOWN: acrylic bead / die clack
+	var cu_buf := _new_buf(0.045)
+	for i in range(cu_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		cu_buf[i] = (sin(TAU * 1420.0 * t) * 0.45 + sin(TAU * 2380.0 * t) * 0.30 + randf_range(-0.35, 0.35)) * exp(-t * 110.0)
+	_streams["counter_up"] = _buf_to_wav(cu_buf, 0.60)
+
+	var cd2_buf := _new_buf(0.045)
+	for i in range(cd2_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		cd2_buf[i] = (sin(TAU * 980.0 * t) * 0.45 + sin(TAU * 1640.0 * t) * 0.30 + randf_range(-0.35, 0.35)) * exp(-t * 110.0)
+	_streams["counter_down"] = _buf_to_wav(cd2_buf, 0.60)
+
+	# 16. TOKEN: crisp card snap + light wooden token clack
+	var tok_raw := _new_buf(0.10)
+	for i in range(tok_raw.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		tok_raw[i] = randf_range(-1.0, 1.0) * exp(-t * 80.0)
+	var tok_bp := _filter_buf(tok_raw, "bp", 1900.0, 1.2)
+	for i in range(tok_bp.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var clack := (sin(TAU * 540.0 * t) * 0.35 + sin(TAU * 810.0 * t) * 0.22) * exp(-t * 55.0)
+		tok_bp[i] = tok_bp[i] * 0.65 + clack
+	_streams["token"] = _buf_to_wav(tok_bp, 0.78)
+
+	# 17. TURN: soft warm acoustic chime
+	var trn_buf := _new_buf(0.28)
+	for i in range(trn_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 10.0) * minf(1.0, t / 0.012)
+		trn_buf[i] = (sin(TAU * 293.66 * t) * 0.42 + sin(TAU * 440.0 * t) * 0.28) * env
+	_streams["turn"] = _buf_to_wav(_filter_buf(trn_buf, "lp", 1500.0, 0.7), 0.62)
+
+	# 18. COMMANDER_ETB: warm brass/bell chord + felt placement thud
+	var cmd_buf := _new_buf(0.30)
+	for i in range(cmd_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 8.5) * minf(1.0, t / 0.014)
+		var thud := sin(TAU * lerpf(140.0, 58.0, minf(1.0, t / 0.06)) * t) * exp(-t * 40.0) * 0.55
+		var chord := (sin(TAU * 220.0 * t) * 0.38 + sin(TAU * 329.63 * t) * 0.30 + sin(TAU * 440.0 * t) * 0.24) * env
+		cmd_buf[i] = thud + chord
+	_streams["commander_etb"] = _buf_to_wav(_filter_buf(cmd_buf, "lp", 1800.0, 0.7), 0.78)
+
+	# 19. LOYALTY: soft planeswalker spark shimmer
+	var loy_buf := _new_buf(0.18)
+	for i in range(loy_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		var env := exp(-t * 14.0) * minf(1.0, t / 0.01)
+		loy_buf[i] = (sin(TAU * 659.25 * t) * 0.32 + sin(TAU * 987.77 * t) * 0.22 + randf_range(-0.12, 0.12) * exp(-t * 25.0)) * env
+	_streams["loyalty"] = _buf_to_wav(_filter_buf(loy_buf, "lp", 2400.0, 0.7), 0.65)
+
+	# 20. PHASE_TICK: subtle mechanical watch tick
+	var pt_buf := _new_buf(0.028)
+	for i in range(pt_buf.size()):
+		var t := float(i) / float(SAMPLE_RATE)
+		pt_buf[i] = randf_range(-1.0, 1.0) * exp(-t * 190.0)
+	_streams["phase_tick"] = _buf_to_wav(_filter_buf(pt_buf, "bp", 3100.0, 1.6), 0.45)
+
+	# 21. DICE: 4 rapid polyhedral plastic-on-wood clatter taps
+	var dice_buf := _new_buf(0.18)
+	for k in range(4):
+		var t0: float = float(k) * 0.036 + randf_range(0.0, 0.008)
+		var s_i := int(t0 * float(SAMPLE_RATE))
+		var amp: float = 1.0 - float(k) * 0.20
+		for j in range(int(0.025 * float(SAMPLE_RATE))):
+			var idx := s_i + j
+			if idx >= 0 and idx < dice_buf.size():
+				var jt := float(j) / float(SAMPLE_RATE)
+				dice_buf[idx] += (sin(TAU * 1120.0 * jt) * 0.35 + sin(TAU * 1860.0 * jt) * 0.25 + randf_range(-0.45, 0.45)) * exp(-jt * 140.0) * amp
+	_streams["dice"] = _buf_to_wav(dice_buf, 0.68)
+	var mp3_overrides := {
+		"draw": "res://draw_card.mp3",
+		"shuffle": "res://shuffle_deck.mp3",
+		"reorder": "res://reorder_card.mp3",
+		"creature_attack_creature": "res://creature_attack_creature.mp3",
+		"creature_attack_player": "res://creature_attack_player.mp3"
+	}
+	for s_key in mp3_overrides.keys():
+		var mp3_stream := _load_audio_stream(str(mp3_overrides[s_key]), false)
+		if mp3_stream != null:
+			_streams[s_key] = mp3_stream
+	if not _streams.has("reorder") and _streams.has("draw"):
+		_streams["reorder"] = _streams["draw"]
+	if not _streams.has("creature_attack_creature") and _streams.has("combat_damage"):
+		_streams["creature_attack_creature"] = _streams["combat_damage"]
+	if not _streams.has("creature_attack_player") and _streams.has("hit"):
+		_streams["creature_attack_player"] = _streams["hit"]

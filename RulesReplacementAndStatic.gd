@@ -45,10 +45,53 @@ static func get_lki(card_node: Variant, engine: Node = null) -> Dictionary:
 
 # --- REPLACEMENT EFFECTS (CR 614) ---
 
+static func resolve_replacement_chain(base_val: int, candidates: Array[Dictionary], maximize_for_affected: bool) -> int:
+	# CR 614.5: Each replacement effect applies at most once per event (dedup by source_id)
+	# CR 616.1: Affected player chooses order (maximize beneficial tokens/counters; minimize incoming damage)
+	var val := base_val
+	var applied_ids := {}
+	var unique_cands: Array[Dictionary] = []
+	for cand in candidates:
+		var sid: int = int(cand.get("id", 0))
+		if sid != 0 and applied_ids.has(sid):
+			continue
+		if sid != 0:
+			applied_ids[sid] = true
+		unique_cands.append(cand)
+	for cand in unique_cands:
+		if str(cand.get("kind", "")) == "prevent":
+			return 0
+	# Order: if maximizing (tokens/counters), apply +add before *mult before /halve;
+	# if minimizing (damage taken), apply *mult before +add before /halve.
+	var adds: Array[Dictionary] = []
+	var mults: Array[Dictionary] = []
+	var halves: Array[Dictionary] = []
+	for cand in unique_cands:
+		var k: String = str(cand.get("kind", ""))
+		if k == "add": adds.append(cand)
+		elif k == "mult": mults.append(cand)
+		elif k == "halve": halves.append(cand)
+	var ordered: Array[Dictionary] = []
+	if maximize_for_affected:
+		ordered.append_array(adds)
+		ordered.append_array(mults)
+		ordered.append_array(halves)
+	else:
+		ordered.append_array(mults)
+		ordered.append_array(adds)
+		ordered.append_array(halves)
+	for c_item in ordered:
+		var k2: String = str(c_item.get("kind", ""))
+		var v2: int = int(c_item.get("val", 0))
+		if k2 == "add": val += v2
+		elif k2 == "mult": val *= v2
+		elif k2 == "halve": val = int(floor(float(val) / 2.0))
+	return maxi(0, val)
+
 static func apply_token_replacements(base_count: int, controller_id: int, engine: Node) -> int:
 	if base_count <= 0 or not engine:
 		return base_count
-	var count := base_count
+	var cands: Array[Dictionary] = []
 	for p in engine.battlefield_non_lands + engine.battlefield_lands:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
@@ -56,22 +99,19 @@ static func apply_token_replacements(base_count: int, controller_id: int, engine
 		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
 		if "would create one or more tokens" in ol or "would create a token" in ol:
 			if "three times that many" in ol:
-				count *= 3
+				cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 3})
 			elif "twice that many" in ol:
-				count *= 2
+				cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 2})
 			elif "plus an additional" in ol or "create that many plus one" in ol:
-				count += 1
-	return count
+				cands.append({"id": p.get_instance_id(), "kind": "add", "val": 1})
+	return resolve_replacement_chain(base_count, cands, true)
 
 static func apply_counter_replacements(target_card: Node3D, counter_type: String, base_count: int, engine: Node) -> int:
 	if base_count <= 0 or not is_instance_valid(target_card) or not engine:
 		return base_count
-	var count := base_count
 	var tgt_ctrl: int = engine.get_card_controller_id(target_card)
 	var is_plus_one: bool = (counter_type == "+1/+1" or counter_type.is_empty())
-	var additive_count := 0
-	var mult_factors: Array[int] = []
-	var halve_count := 0
+	var cands: Array[Dictionary] = []
 	for p in engine.battlefield_non_lands + engine.battlefield_lands:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
@@ -82,27 +122,21 @@ static func apply_counter_replacements(target_card: Node3D, counter_type: String
 			if not scope_ok: continue
 			if "+1/+1" in ol and not is_plus_one: continue
 			if "plus one" in ol or "that many plus one" in ol:
-				additive_count += 1
+				cands.append({"id": p.get_instance_id(), "kind": "add", "val": 1})
 			if "twice that many" in ol:
-				mult_factors.append(2)
+				cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 2})
 		elif "half that many" in ol and "counter" in ol and "opponent" in ol and p_ctrl != tgt_ctrl:
-			halve_count += 1
-	# CR 616.1: Affected controller orders additive (+1) before multiplicative (*2)
-	count += additive_count
-	for mf in mult_factors:
-		count *= mf
-	for _h in range(halve_count):
-		count = int(floor(float(count) / 2.0))
-	return count
+			cands.append({"id": p.get_instance_id(), "kind": "halve", "val": 2})
+	return resolve_replacement_chain(base_count, cands, true)
 
 static func apply_damage_replacements(source: Variant, target: Variant, base_dmg: int, is_combat: bool, engine: Node) -> int:
 	if base_dmg <= 0 or not engine:
 		return base_dmg
-	var dmg := base_dmg
 	var src_ctrl: int = engine.get_card_owner_id(source) if (source is Node3D and is_instance_valid(source)) else -1
 	var src_is_red := false
 	if source is Node3D and is_instance_valid(source):
 		src_is_red = "R" in (source.card_data.get("colors", []) as Array)
+	var cands: Array[Dictionary] = []
 	for p in engine.battlefield_non_lands + engine.battlefield_lands:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
@@ -114,18 +148,19 @@ static func apply_damage_replacements(source: Variant, target: Variant, base_dmg
 			if "source you control" in ol and p_ctrl != src_ctrl: continue
 			if "red source you control" in ol and (p_ctrl != src_ctrl or not src_is_red): continue
 			if "triple that damage" in ol:
-				dmg *= 3
+				cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 3})
 			elif "double that damage" in ol:
-				dmg *= 2
+				cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 2})
 			elif "that much damage plus " in ol:
 				var bonus := AbilityResolver._extract_number(ol, "that much damage plus ")
-				dmg += bonus
-		if target is Node3D and is_instance_valid(target) and engine.get_card_controller_id(target) == p_ctrl:
-			if "prevent all combat damage that would be dealt to" in ol and is_combat:
-				return 0
-			if "prevent all damage that would be dealt to" in ol:
-				return 0
-	return dmg
+				cands.append({"id": p.get_instance_id(), "kind": "add", "val": bonus})
+		if not MagicRules.is_damage_unpreventable(source, engine):
+			if target is Node3D and is_instance_valid(target) and engine.get_card_controller_id(target) == p_ctrl:
+				if "prevent all combat damage that would be dealt to" in ol and is_combat:
+					cands.append({"id": p.get_instance_id(), "kind": "prevent", "val": 0})
+				elif "prevent all damage that would be dealt to" in ol:
+					cands.append({"id": p.get_instance_id(), "kind": "prevent", "val": 0})
+	return resolve_replacement_chain(base_dmg, cands, false)
 
 static func should_exile_instead_of_graveyard(card_node: Node3D, engine: Node) -> bool:
 	if not is_instance_valid(card_node) or not engine:
@@ -151,6 +186,8 @@ static func should_exile_instead_of_graveyard(card_node: Node3D, engine: Node) -
 static func can_cast_spell(card_data: Dictionary, from_zone: String, caster_id: int, engine: Node) -> Dictionary:
 	if not engine:
 		return {"allowed": true, "reason": ""}
+	if engine.has_method("is_split_second_on_stack") and engine.is_split_second_on_stack():
+		return {"allowed": false, "reason": "Split Second prevents casting spells while on the stack"}
 	var tl := MagicRules.get_card_type_line(card_data).to_lower()
 	var is_creat := "creature" in tl
 	var active_pid: int = engine.turn_manager.active_player_id if engine.turn_manager else caster_id
@@ -181,7 +218,11 @@ static func can_player_draw_more(pid: int, draws_this_turn: int, engine: Node) -
 		if "abilities_removed" in p and bool(p.abilities_removed): continue
 		var p_ctrl: int = engine.get_card_controller_id(p)
 		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
-		if "each opponent can't draw more than one card each turn" in ol and p_ctrl != pid and draws_this_turn >= 1:
+		if "players can't draw cards" in ol:
+			return false
+		if ("your opponents can't draw cards" in ol or "opponents can't draw cards" in ol) and p_ctrl != pid:
+			return false
+		if ("each opponent can't draw more than one card each turn" in ol or "your opponents can't draw more than one card each turn" in ol) and p_ctrl != pid and draws_this_turn >= 1:
 			return false
 		if "each player can't draw more than one card each turn" in ol and draws_this_turn >= 1:
 			return false
@@ -198,8 +239,26 @@ static func can_player_gain_life(pid: int, engine: Node) -> bool:
 		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
 		if "players can't gain life" in ol:
 			return false
-		if "your opponents can't gain life" in ol and p_ctrl != pid:
+		if ("your opponents can't gain life" in ol or "opponents can't gain life" in ol) and p_ctrl != pid:
 			return false
+	return true
+
+static func can_enter_from_zone(card_node: Node3D, from_zone: String, engine: Node) -> bool:
+	if not is_instance_valid(card_node) or not engine: return true
+	if from_zone != "graveyard" and from_zone != "library": return true
+	var is_creat := MagicRules.is_creature(card_node.card_data, 0, card_node)
+	if not is_creat: return true
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
+		if "creature cards in graveyards and libraries can't enter the battlefield" in ol or "creatures can't enter the battlefield from graveyards or libraries" in ol:
+			return false
+		if from_zone == "graveyard" and "creatures can't enter the battlefield from graveyards" in ol:
+			return false
+		if from_zone == "library" and "creatures can't enter the battlefield from libraries" in ol:
+			return false
+	return true
 	return true
 
 static func are_etb_triggers_suppressed(entering_card: Node3D, engine: Node) -> bool:
@@ -278,5 +337,27 @@ static func evaluate_expression(expr: String, source: Variant, target: Variant, 
 				elif "enchantments" in se and "enchantment" in tl: total_cnt += 1
 				elif "lands" in se and MagicRules.is_land(p.card_data): total_cnt += 1
 				elif "permanents" in se: total_cnt += 1
+				else:
+					var sub_map := {"dragons": "dragon", "elves": "elf", "zombies": "zombie", "goblins": "goblin", "angels": "angel", "demons": "demon", "vampires": "vampire", "wizards": "wizard", "soldiers": "soldier", "warriors": "warrior", "slivers": "sliver", "spirits": "spirit", "beasts": "beast", "humans": "human", "merfolk": "merfolk", "pirates": "pirate", "knights": "knight", "clerics": "cleric", "rogues": "rogue", "shamans": "shaman", "elementals": "elemental", "constructs": "construct", "thopters": "thopter", "servos": "servo", "dinosaurs": "dinosaur", "cats": "cat", "birds": "bird", "snakes": "snake", "spiders": "spider", "wolves": "wolf", "drakes": "drake", "wurms": "wurm", "hydras": "hydra", "treasures": "treasure", "foods": "food", "clues": "clue"}
+					for sub_p in sub_map:
+						var sub_s: String = sub_map[sub_p]
+						if sub_p in se and (sub_s in tl or (MagicRules.has_changeling(p.card_data, 0, p) and MagicRules.is_creature(p.card_data, 0, p) and not (sub_s in ["treasure", "food", "clue"]))):
+							total_cnt += 1
+							break
 		return total_cnt
 	return 0
+
+static func apply_life_gain_replacements(pid: int, base_amount: int, engine: Node) -> int:
+	if base_amount <= 0 or not engine:
+		return base_amount
+	var cands: Array[Dictionary] = []
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		var p_ctrl: int = engine.get_card_controller_id(p)
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if ("would gain life" in ol and "loses that much life instead" in ol) and p_ctrl != pid:
+			return -base_amount
+		if "would gain life" in ol and "twice that much life instead" in ol and p_ctrl == pid:
+			cands.append({"id": p.get_instance_id(), "kind": "mult", "val": 2})
+	return resolve_replacement_chain(base_amount, cands, true)

@@ -50,7 +50,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] multiply_mana_cost scales cost
   [PASS] Overload replaces target with each
   [PASS] Cleave strips bracketed text
-  -> Suite 2: 31 passed, 0 failed (20 ms)
+  -> Suite 2: 31 passed, 0 failed (22 ms)
 
 [3/10] Generic Mana Solver, Cost Reduction & Playability Matrix...
   [PASS] Auto-tap preview prioritizes {C} over {U} for generic cost without mutating lands
@@ -60,7 +60,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Library filter matches CMC<=1 artifact
   [PASS] Library filter rejects CMC 2 artifact
   [PASS] EOT mana bonus grants +1 {U} when tapping matching land
-  -> Suite 3: 7 passed, 0 failed (8 ms)
+  -> Suite 3: 7 passed, 0 failed (10 ms)
 
 [4/10] Generic Targeting, Protection (DEBT) & Fizzle Matrix...
   [PASS] Protection from red blocks red targeting
@@ -70,7 +70,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Comma-separated spell target filter accepts Instant and rejects Artifact
   [PASS] Protection prevented non-combat damage from matching color
   [PASS] Ability fizzled cleanly when target became illegal (CR 608.2b)
-  -> Suite 4: 7 passed, 0 failed (28 ms)
+  -> Suite 4: 7 passed, 0 failed (38 ms)
 
 [5/10] Generic Triggers, Counters, Replacements & State Trackers...
   [PASS] Draw trigger added +1/+1 counter
@@ -85,7 +85,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] CR 704.5q annihilated +1/+1 and -1/-1 counters
   [PASS] Monarch, Initiative, and Night state tracked
   [PASS] 'If you do' discard-to-draw drew replacement card
-  -> Suite 5: 12 passed, 0 failed (67 ms)
+  -> Suite 5: 12 passed, 0 failed (121 ms)
 
 [6/10] Generic Combat Rules, Keywords, Attachments & SBAs (CR 704.5)...
   [PASS] Deathtouch + Trample + Lifelink resolved lethal 1 to 0/8 blocker, 3 trample, and +4 life
@@ -98,29 +98,29 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] 10 Infect damage eliminated P3 via Poison SBA (CR 704.5c)
   [PASS] Milling empty library did not eliminate P2
   [PASS] Drawing from empty library eliminated player via CR 704.5b
-  -> Suite 6: 10 passed, 0 failed (60 ms)
+  -> Suite 6: 10 passed, 0 failed (101 ms)
 
 [7/10] Generic Zones, Serialization, Deck Validation & 3D World Audit...
   [PASS] GameSerializer preserved attachments, energy counters, and Monarch
   [PASS] GameSerializer preserved StackObject items on active_stack
-  [PASS] GameSerializer double-restore does not leak orphan nodes (delta=-663)
+  [PASS] GameSerializer double-restore does not leak orphan nodes (delta=-695)
   [PASS] DeckLoader flags CR 903.4 Color Identity violation
   [PASS] All 14 table surfaces generated valid PBR materials
-  -> Suite 7: 5 passed, 0 failed (2414 ms)
+  -> Suite 7: 5 passed, 0 failed (2651 ms)
 
 [8/10] Running 12-Turn Multi-Mechanic 4-AI Commander Soak...
-  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1234 steps)
-  -> Suite 8: 1 passed, 0 failed (6036 ms)
+  [PASS] Completed 12 full 4-AI turns without stalling (Turn 13 in 1229 steps)
+  -> Suite 8: 1 passed, 0 failed (10802 ms)
 
 [9/10] Emulating 3 Full Games Using Random Cached Decks (10 turns each)...
-  Found 85 cached deck(s) in deck library.
-  Game 1/3: P1=Kit Wilson Would Hate This Deck | P2=Feather's Fancy Fighting Forte | P3=Squirrels and Snacks 2.5 | P4=Aveline's Undergrowth Assassins
-  [PASS] Cached-deck Game 1 completed 10 turns cleanly (Turn 11 in 1123 steps)
-  Game 2/3: P1=It's a Miracle If This Is Competitive | P2=Gev and the bulk box | P3=Proper Pauper Pingin' and Slingin' | P4=Who Needs the Foot?
-  [PASS] Cached-deck Game 2 completed 10 turns cleanly (Turn 11 in 1236 steps)
-  Game 3/3: P1=Thorin + Blink = Treasures | P2=Sauron the Dark Lord | P3=Gev and the bulk box | P4=Squirrels and Snacks 2.5
-  [PASS] Cached-deck Game 3 completed 10 turns cleanly (Turn 11 in 1654 steps)
-  -> Suite 9: 3 passed, 0 failed (117283 ms)
+  Found 81 cached deck(s) in deck library.
+  Game 1/3: P1=Heroes in the Storm | P2=The Great Goblin | P3=azula throws down double | P4=Here's a Clue
+  [PASS] Cached-deck Game 1 completed 10 turns cleanly (Turn 11 in 1386 steps)
+  Game 2/3: P1=Who Needs the Foot? | P2=Saskia's Keyword Soup | P3=Yidris Wheelin' and Dealin' | P4=THE Ur-Dragon
+  [PASS] Cached-deck Game 2 completed 10 turns cleanly (Turn 11 in 921 steps)
+  Game 3/3: P1=Here's a Clue | P2=Proper Pauper Pingin' and Slingin' | P3=Counting Counters With Lucea Kane | P4=Tidus Upgraded AF
+  [PASS] Cached-deck Game 3 completed 10 turns cleanly (Turn 11 in 1952 steps)
+  -> Suite 9: 3 passed, 0 failed (178316 ms)
 
 [10/10] Newly Added Features & Recent Changes Delta...
   [PASS] Client accepts Host PASS_PRIORITY for AI Seat 3 -> Seat 4
@@ -153,7 +153,7 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Static Prohibition Bus blocks 2nd draw per turn under Narset
   [PASS] Static Prohibition Bus suppresses creature ETB triggers under Torpor Orb
   [PASS] CR 704.5v sends 0-defense Battle to graveyard
-  -> Suite 10: 30 passed, 0 failed (199 ms)
+  -> Suite 10: 30 passed, 0 failed (196 ms)
 
 [Suite 11] Recent Mechanics Regression
   [PASS] Gingerbread Cabin condition false with 2 other Forests
@@ -165,12 +165,106 @@ Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
   [PASS] Class parses as is_class and starts at Level 1
   [PASS] Resolving Level 2 advances Class to class_level == 2
   [PASS] Sacrifice a Spirit selects only Spirit token and never Kykar itself
-  [FAIL] Ajani -2 creates Ajani's Pridemate token instead of putting a +1/+1 counter on Ajani
-  -> Suite 11: 9 passed, 1 failed (70 ms)
+  [PASS] Ajani -2 creates Ajani's Pridemate token instead of putting a +1/+1 counter on Ajani
+  [PASS] Ajani's Pridemate token triggers on life gain and gains a +1/+1 counter
+  [PASS] Ajani +1 gains 3 life for 2 creatures + 1 planeswalker
+  [PASS] Targeting 'creature, artifact, or enchantment' rejects Land with 'creature' in rules text
+  -> Suite 11: 13 passed, 0 failed (114 ms)
+
+SUITE 12: 32 Engine & Comprehensive Rules Updates
+  [PASS] CR 704.5q annihilates 3 +1/+1 and 2 -1/-1 counters to 1 +1/+1
+  [PASS] Mirror Box bypasses Legend Rule SBA for duplicate legends
+  [PASS] CR 613.8 Blood Moon overrides nonbasic land to Mountain while basic Plains retains Swamp from Urborg
+  [PASS] CR 616.1 orders +1 before *2: (1 + 1) * 2 == 4
+  [PASS] CR 202.3e X-spell effective CMC on stack equals 1 + X = 6
+  [PASS] Mana pool static guard converts unspent mana to colorless under Kruphix-style effect
+  [PASS] Fight respects protection from black (0 damage to White Knight, 2 to Nighthawk)
+  [PASS] NetworkManager.compute_state_checksum produces non-zero deterministic hash
+  [PASS] Phenax does not parse static grant as its own activated ability
+  [PASS] Phenax grants '{T}: Target player mills X cards...' to controlled creatures
+  [PASS] CR 700.5 counts hybrid {U/B} once (total 7) and Phenax is a creature at 7 devotion
+  [PASS] Phenax ceases to be a creature when devotion to blue and black drops below 7
+  [PASS] Non-creature Phenax does not grant itself the Creatures-you-control mill ability
+  [PASS] Rooftop Storm offers {0} for Zombie creature spells and not for non-Zombie creatures
+  [PASS] Amass Orcs 2 creates 0/0 Army with 2 +1/+1 counters and Orc subtype
+  [PASS] Amass Zombies 1 puts 1 +1/+1 counter on existing Army and adds Zombie subtype
+  [PASS] Color change replaces black with blue until end of turn
+  [PASS] Lord of the Accursed + Elesh Norn buff ally Zombie (+3/+3) and Lord (+2/+2, excluding self from own 'Other')
+  [PASS] Creatures your opponents control get -2/-2 reduces opponent 2/2 to 0/0
+  [PASS] Lord of the Accursed activated ability grants menace to all Zombies until end of turn
+  -> Suite 12: 20 passed, 0 failed (68 ms)
+
+Suite 13: Script Compilation, CR 310/614/616/701.15/702.61/707/709.5 & UX
+  [PASS] All 32 core GDScript files load and compile cleanly
+  [PASS] CR 616.1 affected defender orders Furnace (x2) before Torbran (+2): 3*2+2 = 8 (not 10)
+  [PASS] CR 616.1 affected controller orders Hardened Scales (+1) before Doubling Season (x2): (1+1)*2 = 4
+  [PASS] Regenerate grants 1 regeneration shield
+  [PASS] Regeneration shield taps creature, clears damage, and consumes shield
+  [PASS] MagicRules identifies Battle and Siege subtypes
+  [PASS] Rooms only expose oracle text of unlocked doors
+  [PASS] Layer 1 copy exceptions strip Legendary and set 1/1
+  [PASS] break_yield_on_threat clears Auto-Yield
+  [PASS] undo_recent_mana_taps untaps source and refunds mana pool
+  [PASS] CR 800.4a elimination ends stolen control and passes Monarch
+  [PASS] Ring-bearer Tier 1 grants Legendary status
+  [PASS] Ring-bearer Tier 1 cannot be blocked by creature with greater power
+  [PASS] Platinum Angel prevents P1 from losing at -5 life and P2 from winning
+  [PASS] P2 win effect blocked while P1 controls Platinum Angel
+  [PASS] CR 721 End the turn exiles stack and jumps to Cleanup
+  [PASS] March of the Machines animates Sol Ring into a 1/1 artifact creature
+  [PASS] GameSerializer preserves regeneration_shields
+  [PASS] CR 510.1a Doran assigns combat damage equal to toughness (5)
+  [PASS] CR 701.57 Suspected grants menace and prevents blocking
+  [PASS] CR 601.2f Trinisphere raises {R} to {2}{R}
+  [PASS] CR 506.3 set_creature_entering_attacking sets tapped, attacking, and opponent target
+  [PASS] CR 701.23 Clash compares top library MV (15 vs 0) and records win
+  [PASS] Exploration increases max lands per turn to 2
+  [PASS] Tainted Remedy flips P1 5 life gain into 5 life loss (40 -> 35)
+  [PASS] Training Grounds reduces {2}{U} to {U} and floors {2} at {1}
+  [PASS] Face-down library card hides P/T badge and its BezierBackdrop
+  [PASS] 'attacks while you control a creature with power 4 or greater' gates +2/+2 properly
+  [PASS] Creating a tapped Treasure token enters the battlefield tapped
+  [FAIL] AI picks [own creature, opp creature] for Domri's Ambush
+  [FAIL] Domri's Ambush buffs ally (+1/+1) and deals 4 damage to enemy without damaging ally
+  [FAIL] Prey Upon 2-target fight deals mutual power damage between the two creatures
+  [FAIL] Sokrates grants P1 hexproof while untapped
+  [PASS] Sokrates stops granting hexproof when tapped
+  [PASS] Sokrates prevents combat damage to player and both players draw half rounded down (5 -> 2)
+  [PASS] Dragon Tempest does not trigger or grant haste when a non-flying creature enters
+  [PASS] Dragon Tempest grants haste to the entering flying creature, not to itself
+  [FAIL] Deceptive Frostkite copies a power 4+ creature with flying and Dragon added
+  [PASS] Clone reverts to its original card_data upon leaving the battlefield
+  [PASS] CR 601.2a announce_spell_to_stack moves spell onto stack without finalizing
+  [PASS] CR 601.2a cancel_announced_spell returns cancelled spell back to hand
+  [PASS] OracleParser extracts CR 601.2d division spec
+  [FAIL] CR 601.2d divided damage applies exact [3, 1] split
+  [FAIL] CR 601.2d distributed counters apply exact [2, 1] split
+  [PASS] CR 101.4 get_apnap_player_order starts at active player and proceeds clockwise
+  [PASS] CR 101.2 'Players can't draw cards' blocks draws
+  [PASS] CR 101.2 Grafdigger's Cage blocks creature entering battlefield from graveyard
+  [PASS] CR 101.1 concede_game eliminates player even with Platinum Angel
+  [PASS] CR 702.139a Keruga companion validation passes on MV 3+ deck
+  [PASS] CR 702.139a Keruga companion validation rejects MV < 3 nonland card
+SCRIPT ERROR: Invalid access to property or key 'MAIN_1' on a base object of type 'Dictionary'.
+   at: _suite_13_cr_subsystems_and_ux (res://test_soak.gd:1373)
+   GDScript backtrace (most recent call first):
+       [0] _suite_13_cr_subsystems_and_ux (res://test_soak.gd:1373)
+       [1] _run_suite (res://test_soak.gd:111)
+       [2] _suite_09_cached_deck_games (res://test_soak.gd:720)
 
 ====================================================================
-  FINAL SUMMARY: 125 PASSED, 1 FAILED (126.19s)
+  FINAL SUMMARY: 192 PASSED, 7 FAILED (192.81s)
   FAILURES:
-    - Ajani -2 creates Ajani's Pridemate token instead of putting a +1/+1 counter on Ajani
+    - AI picks [own creature, opp creature] for Domri's Ambush
+    - Domri's Ambush buffs ally (+1/+1) and deals 4 damage to enemy without damaging ally
+    - Prey Upon 2-target fight deals mutual power damage between the two creatures
+    - Sokrates grants P1 hexproof while untapped
+    - Deceptive Frostkite copies a power 4+ creature with flying and Dragon added
+    - CR 601.2d divided damage applies exact [3, 1] split
+    - CR 601.2d distributed counters apply exact [2, 1] split
 ====================================================================
 
+ERROR: Condition "!is_inside_tree()" is true.
+   at: grab_focus (scene/gui/control.cpp:3001)
+ERROR: Condition "!is_inside_tree()" is true.
+   at: grab_focus (scene/gui/control.cpp:3001)

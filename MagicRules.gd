@@ -35,6 +35,19 @@ static func is_transform(card_data: Dictionary) -> bool:
 	var l := get_layout(card_data)
 	return l == "transform" or l == "flip"
 
+static func is_attraction(card_data: Dictionary, face_index: int = 0) -> bool:
+	return "attraction" in get_card_type_line(card_data, face_index).to_lower()
+
+static func is_battle(card_data: Dictionary, face_index: int = 0) -> bool:
+	return "battle" in get_card_type_line(card_data, face_index).to_lower()
+
+static func is_siege(card_data: Dictionary, face_index: int = 0) -> bool:
+	var tl := get_card_type_line(card_data, face_index).to_lower()
+	return "battle" in tl and "siege" in tl
+
+static func is_meld(card_data: Dictionary) -> bool:
+	return get_layout(card_data) == "meld"
+
 static func is_aura(card_data: Dictionary, face_index: int = 0) -> bool:
 	return "aura" in get_card_type_line(card_data, face_index).to_lower()
 
@@ -341,6 +354,21 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 		if req_check.is_empty() or "any target" in req_check or "player" in req_check or "opponent" in req_check:
 			if "opponent" in req_check and not ("player" in req_check) and pid == caster_id:
 				return false
+			var eng_ref: Node = null
+			if source_card != null and is_instance_valid(source_card):
+				var cur_p: Node = source_card.get_parent()
+				while cur_p != null:
+					if "battlefield_non_lands" in cur_p:
+						eng_ref = cur_p
+						break
+					cur_p = cur_p.get_parent()
+				if eng_ref == null and source_card.get_tree() != null:
+					eng_ref = source_card.get_tree().current_scene
+			if eng_ref != null:
+				if player_has_shroud(pid, eng_ref):
+					return false
+				if pid != caster_id and player_has_hexproof(pid, eng_ref):
+					return false
 			return true
 		return false
 	if not (target_node is Node3D) or not is_instance_valid(target_node):
@@ -412,7 +440,7 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 	if req.is_empty():
 		return true
 
-	var t_owner: int = int(target_node.get_meta("owner_id")) if target_node.has_meta("owner_id") else 1
+	var t_owner: int = int(target_node.get("layer_controller_id")) if ("layer_controller_id" in target_node and int(target_node.get("layer_controller_id")) > 0) else (int(target_node.get_meta("owner_id")) if target_node.has_meta("owner_id") else 1)
 	if "you control" in req and t_owner != caster_id:
 		return false
 	if ("opponent controls" in req or "you don't control" in req) and t_owner == caster_id:
@@ -464,7 +492,90 @@ static func is_legal_target(target_node: Variant, requirement: String, caster_id
 			var cmc_v := int(float(target_node.card_data.get("cmc", 0.0)))
 			if mv_m.get_string(2) == "less" and cmc_v > mv_lim: return false
 			if mv_m.get_string(2) == "greater" and cmc_v < mv_lim: return false
+	if "power " in req:
+		var pw_rx := MagicRules.rx("power (\\d+) or (less|greater)")
+		var pw_m := pw_rx.search(req)
+		if pw_m:
+			var pw_lim := pw_m.get_string(1).to_int()
+			var pw_v: int = int(target_node.get("dynamic_power")) if ("dynamic_power" in target_node) else str(target_node.card_data.get("power", "0")).to_int()
+			if pw_m.get_string(2) == "less" and pw_v > pw_lim: return false
+			if pw_m.get_string(2) == "greater" and pw_v < pw_lim: return false
+	if "toughness " in req:
+		var tn_rx := MagicRules.rx("toughness (\\d+) or (less|greater)")
+		var tn_m := tn_rx.search(req)
+		if tn_m:
+			var tn_lim := tn_m.get_string(1).to_int()
+			var tn_v: int = int(target_node.get("dynamic_toughness")) if ("dynamic_toughness" in target_node) else str(target_node.card_data.get("toughness", "0")).to_int()
+			if tn_m.get_string(2) == "less" and tn_v > tn_lim: return false
+			if tn_m.get_string(2) == "greater" and tn_v < tn_lim: return false
 
+	return true
+
+static func matches_permanent_filter(target_node: Variant, requirement: String, caster_id: int, source_card: Node3D = null) -> bool:
+	if not (target_node is Node3D) or not is_instance_valid(target_node):
+		return false
+	if not bool(target_node.get("is_on_battlefield")):
+		return false
+	var req := requirement.to_lower().strip_edges()
+	if req.is_empty():
+		return true
+	var t_owner: int = int(target_node.get("layer_controller_id")) if ("layer_controller_id" in target_node and int(target_node.get("layer_controller_id")) > 0) else (int(target_node.get_meta("owner_id")) if target_node.has_meta("owner_id") else 1)
+	if "you control" in req and t_owner != caster_id:
+		return false
+	if ("opponent controls" in req or "you don't control" in req) and t_owner == caster_id:
+		return false
+	var face_idx: int = int(target_node.get("active_face_index")) if "active_face_index" in target_node else 0
+	var type_line := get_effective_type_line(target_node.card_data, face_idx, target_node).to_lower()
+	var tgt_is_changeling := has_changeling(target_node.card_data, face_idx, target_node) and is_creature(target_node.card_data, face_idx, target_node)
+	var type_tokens: Array[String] = []
+	for tw in type_line.replace("—", " ").replace("-", " ").split(" ", false):
+		var ctw := tw.strip_edges()
+		if not ctw.is_empty(): type_tokens.append(ctw)
+	if "nonland permanent" in req and ("land" in type_tokens):
+		return false
+	if "noncreature" in req and ("creature" in type_tokens):
+		return false
+	var req_types_or: Array[String] = []
+	for t_chk in ["creature", "artifact", "enchantment", "planeswalker", "battle"]:
+		if t_chk in req and not ("non" + t_chk in req):
+			req_types_or.append(t_chk)
+	if "land" in req and not ("nonland" in req):
+		req_types_or.append("land")
+	if " or " in req and req_types_or.size() >= 2:
+		var any_t_ok := false
+		for ot in req_types_or:
+			if ot in type_tokens:
+				any_t_ok = true; break
+		if not any_t_ok: return false
+	else:
+		for rt in req_types_or:
+			if not (rt in type_tokens): return false
+	if "legendary" in req and not ("legendary" in type_line):
+		return false
+	if "power " in req:
+		var pw_rx := MagicRules.rx("power (\\d+) or (less|greater)")
+		var pw_m := pw_rx.search(req)
+		if pw_m:
+			var pw_lim := pw_m.get_string(1).to_int()
+			var pw_v: int = int(target_node.get("dynamic_power")) if ("dynamic_power" in target_node) else str(target_node.card_data.get("power", "0")).to_int()
+			if pw_m.get_string(2) == "less" and pw_v > pw_lim: return false
+			if pw_m.get_string(2) == "greater" and pw_v < pw_lim: return false
+	if "toughness " in req:
+		var tn_rx := MagicRules.rx("toughness (\\d+) or (less|greater)")
+		var tn_m := tn_rx.search(req)
+		if tn_m:
+			var tn_lim := tn_m.get_string(1).to_int()
+			var tn_v: int = int(target_node.get("dynamic_toughness")) if ("dynamic_toughness" in target_node) else str(target_node.card_data.get("toughness", "0")).to_int()
+			if tn_m.get_string(2) == "less" and tn_v > tn_lim: return false
+			if tn_m.get_string(2) == "greater" and tn_v < tn_lim: return false
+	if "mana value " in req:
+		var mv_rx := MagicRules.rx("mana value (\\d+) or (less|greater)")
+		var mv_m := mv_rx.search(req)
+		if mv_m:
+			var mv_lim := mv_m.get_string(1).to_int()
+			var cmc_v := int(float(target_node.card_data.get("cmc", 0.0)))
+			if mv_m.get_string(2) == "less" and cmc_v > mv_lim: return false
+			if mv_m.get_string(2) == "greater" and cmc_v < mv_lim: return false
 	return true
 
 static func get_land_colors(card_data: Dictionary) -> Array[String]:
@@ -518,6 +629,40 @@ static func has_protection_from(target_node: Node3D, source_card: Node3D) -> boo
 		if p.trim_suffix("s") in src_tl: return true
 	return false
 
+
+static func player_has_hexproof(pid: int, engine: Node) -> bool:
+	if not engine or not ("battlefield_non_lands" in engine): return false
+	for p in engine.battlefield_lands + engine.battlefield_non_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		if p.has_meta("phased_out") and bool(p.get_meta("phased_out")): continue
+		if engine.get_card_controller_id(p) != pid: continue
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		for ln in ol.split("\n"):
+			if "you have hexproof" in ln:
+				if "as long as" in ln and "is untapped" in ln and bool(p.is_tapped):
+					continue
+				if "as long as" in ln and "is tapped" in ln and not bool(p.is_tapped):
+					continue
+				return true
+	return false
+
+static func player_has_shroud(pid: int, engine: Node) -> bool:
+	if not engine or not ("battlefield_non_lands" in engine): return false
+	for p in engine.battlefield_lands + engine.battlefield_non_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		if p.has_meta("phased_out") and bool(p.get_meta("phased_out")): continue
+		if engine.get_card_controller_id(p) != pid: continue
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		for ln in ol.split("\n"):
+			if "you have shroud" in ln:
+				if "as long as" in ln and "is untapped" in ln and bool(p.is_tapped):
+					continue
+				if "as long as" in ln and "is tapped" in ln and not bool(p.is_tapped):
+					continue
+				return true
+	return false
 
 static func has_hexproof_from(target_node: Node3D, source_card: Node3D) -> bool:
 	if not target_node or not is_instance_valid(target_node) or not source_card or not is_instance_valid(source_card):
@@ -590,9 +735,19 @@ static func matches_event_type_filter(event_raw: String, source_card: Node3D) ->
 		return false
 	if "legendary" in event_raw and not ("legendary" in src_type):
 		return false
-	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "aura", "equipment", "vehicle"]:
+	var src_is_changeling := has_changeling(source_card.card_data, f_i, source_card) and is_creature(source_card.card_data, f_i, source_card)
+	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "dinosaur", "aura", "equipment", "vehicle"]:
 		if sub_t in event_raw and not ("non" + sub_t in event_raw) and not (sub_t in src_type):
+			if src_is_changeling and not (sub_t in ["aura", "equipment", "vehicle"]):
+				continue
 			return false
+	for kw in ["flying", "first strike", "double strike", "deathtouch", "trample", "vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof", "shroud", "menace", "flash", "defender"]:
+		if ("without " + kw) in event_raw:
+			if source_card.has_method("has_keyword") and bool(source_card.has_keyword(kw)):
+				return false
+		elif ("with " + kw) in event_raw:
+			if not (source_card.has_method("has_keyword") and bool(source_card.has_keyword(kw))):
+				return false
 	return true
 
 static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary, controller_id: int, engine: Node) -> Dictionary:
@@ -688,3 +843,84 @@ static func sync_label3d_shadow(lbl: Label3D, new_text: String = "__KEEP__") -> 
 		sh.text = lbl.text
 		sh.visible = lbl.visible
 		sh.font = lbl.font
+
+static func validate_companion_restriction(companion_data: Dictionary, deck_cards: Array) -> Dictionary:
+	var ol := str(get_card_attribute(companion_data, "oracle_text", "")).to_lower()
+	var comp_line := ""
+	for ln in ol.split("\n"):
+		var l_s := ln.strip_edges()
+		if l_s.begins_with("companion"):
+			comp_line = l_s
+			break
+	if comp_line.is_empty():
+		return {"valid": true, "reason": ""}
+	if "even mana value" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			if is_land(c): continue
+			var mv := int(round(float(c.get("cmc", 0.0))))
+			if mv % 2 != 0:
+				return {"valid": false, "reason": "Companion (Gyruda): %s has odd mana value %d" % [str(c.get("name", "Card")), mv]}
+	elif "odd mana value" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			if is_land(c): continue
+			var mv := int(round(float(c.get("cmc", 0.0))))
+			if mv % 2 == 0:
+				return {"valid": false, "reason": "Companion (Obosh): %s has even mana value %d" % [str(c.get("name", "Card")), mv]}
+	elif "mana value 3 or greater" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			if is_land(c): continue
+			var mv := int(round(float(c.get("cmc", 0.0))))
+			if mv < 3:
+				return {"valid": false, "reason": "Companion (Keruga): %s has mana value %d (< 3)" % [str(c.get("name", "Card")), mv]}
+	elif "mana value 2 or less" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			var tl := get_card_type_line(c).to_lower()
+			if "creature" in tl or "artifact" in tl or "enchantment" in tl or "planeswalker" in tl or "battle" in tl:
+				var mv := int(round(float(c.get("cmc", 0.0))))
+				if mv > 2:
+					return {"valid": false, "reason": "Companion (Lurrus): %s has mana value %d (> 2)" % [str(c.get("name", "Card")), mv]}
+	elif "cat, elemental, nightmare, dinosaur, or beast" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			var tl := get_card_type_line(c).to_lower()
+			if "creature" in tl:
+				if not ("cat" in tl or "elemental" in tl or "nightmare" in tl or "dinosaur" in tl or "beast" in tl or has_changeling(c)):
+					return {"valid": false, "reason": "Companion (Kaheera): %s is not a Cat/Elemental/Nightmare/Dinosaur/Beast" % str(c.get("name", "Creature"))}
+	elif "more than one of the same mana symbol" in comp_line:
+		var sym_rx := rx("\\{([^}]+)\\}")
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			var mc := str(get_card_attribute(c, "mana_cost", "")).to_upper()
+			var seen := {}
+			for m in sym_rx.search_all(mc):
+				var s := m.get_string(1)
+				if seen.has(s):
+					return {"valid": false, "reason": "Companion (Jegantha): %s repeats {%s}" % [str(c.get("name", "Card")), s]}
+				seen[s] = true
+	elif "at least twenty cards more" in comp_line or "at least 20 cards more" in comp_line:
+		return {"valid": false, "reason": "Companion (Yorion): Commander decks are fixed at 100 cards"}
+	elif "activated ability" in comp_line:
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			var tl := get_card_type_line(c).to_lower()
+			if "creature" in tl or "artifact" in tl or "enchantment" in tl or "planeswalker" in tl or "battle" in tl:
+				var c_ol := str(get_card_attribute(c, "oracle_text", ""))
+				if not (":" in c_ol):
+					return {"valid": false, "reason": "Companion (Zirda): %s lacks an activated ability" % str(c.get("name", "Card"))}
+	elif "shares a card type" in comp_line:
+		var shared := ["creature", "artifact", "enchantment", "planeswalker", "instant", "sorcery", "battle"]
+		for c in deck_cards:
+			if not (c is Dictionary): continue
+			if is_land(c): continue
+			var tl := get_card_type_line(c).to_lower()
+			var kept: Array[String] = []
+			for st in shared:
+				if st in tl: kept.append(st)
+			shared = kept
+		if shared.is_empty():
+			return {"valid": false, "reason": "Companion (Umori): nonland cards do not share a card type"}
+	return {"valid": true, "reason": ""}

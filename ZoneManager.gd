@@ -39,12 +39,42 @@ func untap_single_card(card_node: Node3D) -> void:
 		engine.event_ledger.log_event(GameEventLedger.EventType.CARD_UNTAPPED, {"card_name": card_node.card_data.get("name", "")})
 		update_battlefield_positions(true)
 
+static func is_untap_prevented(card: Node3D, is_ctrl_untap_step: bool = true) -> bool:
+	if not is_instance_valid(card): return false
+	if not ("abilities_removed" in card and bool(card.abilities_removed)):
+		var ol := OracleParser.get_active_oracle_text_for_permanent(card).to_lower()
+		if "doesn't untap during" in ol or "does not untap during" in ol:
+			if "your untap step" in ol or "its controller's untap step" in ol:
+				if is_ctrl_untap_step: return true
+			else:
+				return true
+	var atts: Variant = card.get("attachments")
+	if atts is Array:
+		for att in atts:
+			if not is_instance_valid(att): continue
+			if att.has_meta("phased_out") and bool(att.get_meta("phased_out")): continue
+			if "abilities_removed" in att and bool(att.abilities_removed): continue
+			var att_ol := OracleParser.get_active_oracle_text_for_permanent(att).to_lower()
+			if "doesn't untap during" in att_ol or "does not untap during" in att_ol:
+				if "its controller's untap step" in att_ol or "your untap step" in att_ol:
+					if is_ctrl_untap_step: return true
+				else:
+					return true
+	return false
+
 func untap_all(target_player_id: int = 1) -> void:
+	var is_ctrl_untap_step: bool = (engine.turn_manager != null and int(engine.turn_manager.active_player_id) == target_player_id)
 	for card in engine.battlefield_lands + engine.battlefield_non_lands:
-		if is_instance_valid(card) and not (card.has_meta("phased_out") and bool(card.get_meta("phased_out"))) and engine.get_card_owner_id(card) == target_player_id:
+		if is_instance_valid(card) and not (card.has_meta("phased_out") and bool(card.get_meta("phased_out"))) and engine.get_card_controller_id(card) == target_player_id:
 			card.has_summoning_sickness = false
-			if card.is_tapped and card.has_method("get_named_counter") and card.get_named_counter("stun") > 0:
+			if card.is_tapped and card.has_meta("exerted_skip_untap") and bool(card.get_meta("exerted_skip_untap")):
+				card.remove_meta("exerted_skip_untap")
+			elif card.is_tapped and card.has_meta("skip_next_untap") and bool(card.get_meta("skip_next_untap")):
+				card.remove_meta("skip_next_untap")
+			elif card.is_tapped and card.has_method("get_named_counter") and card.get_named_counter("stun") > 0:
 				card.modify_named_counter("stun", -1)
+			elif card.is_tapped and is_untap_prevented(card, is_ctrl_untap_step):
+				pass
 			else:
 				card.is_tapped = false
 
@@ -68,6 +98,7 @@ func shuffle_library() -> void:
 func draw_card() -> void:
 	if engine.library_stack.is_empty():
 		if not engine.mulligan_phase_active and engine.turn_manager != null and engine.turn_manager.turn_number >= 1:
+			if _check_empty_library_win_replacement(engine.local_player_id): return
 			engine.drawn_from_empty_library[engine.local_player_id] = true
 			engine.run_state_based_actions()
 		return
@@ -114,6 +145,7 @@ func draw_opponent_card(player_id: int) -> void:
 
 	if opp_lib.is_empty():
 		if not engine.mulligan_phase_active and engine.turn_manager != null and engine.turn_manager.turn_number >= 1:
+			if _check_empty_library_win_replacement(player_id): return
 			engine.drawn_from_empty_library[player_id] = true
 			engine.run_state_based_actions()
 		return
@@ -416,8 +448,10 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 							atk_offset = dir_local.normalized() * 0.65 + Vector3(0.0, 0.06, 0.0)
 				var jit := _get_card_jitter(card)
 				var lk_cnt: int = (card.get_meta("linked_exiled_cards") as Array).size() if card.has_meta("linked_exiled_cards") else 0
-				var linked_lift: float = (0.010 + 0.010 * float(lk_cnt)) if lk_cnt > 0 else 0.0
-				var target_pos := Vector3(base_x + float(jit["dx"]), y_pos + linked_lift, z_pos + float(jit["dz"])) + cascade_offset + atk_offset
+				var att_cnt: int = card.attachments.size() if ("attachments" in card) else 0
+				var linked_lift: float = (0.010 + 0.008 * float(lk_cnt)) if lk_cnt > 0 else 0.0
+				var att_lift: float = 0.005 * float(att_cnt)
+				var target_pos := Vector3(base_x + float(jit["dx"]), y_pos + linked_lift + att_lift, z_pos + float(jit["dz"])) + cascade_offset + atk_offset
 				var target_rot := Vector3(0.0, (deg_to_rad(-90.0) if card.is_tapped else 0.0) + float(jit["dyaw"]), 0.0)
 				if animated and card.has_meta("_pending_etb_anim"):
 					var anim_st := str(card.get_meta("_pending_etb_anim"))
@@ -439,7 +473,7 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 							att.reparent(parent_anchor, true)
 							att.global_transform = gt_att
 						att.is_tapped = false
-						var att_pos := target_pos + Vector3(-0.08 * float(a_idx + 1), -0.004 * float(a_idx + 1), -0.14 * float(a_idx + 1))
+						var att_pos := target_pos + Vector3(-0.08 * float(a_idx + 1), -0.0045 * float(a_idx + 1), -0.14 * float(a_idx + 1))
 						var att_rot := Vector3.ZERO
 						if animated:
 							_start_card_tween(att, att_pos, att_rot, 0.35)
@@ -447,12 +481,33 @@ func _arrange_cards_in_row(cards: Array[Node3D], spacing: float, y_pos: float, z
 							_kill_card_tweens(att)
 							att.position = att_pos
 							att.rotation = att_rot
+				if card.has_meta("linked_exile_proxies"):
+					var lp_arr: Array = card.get_meta("linked_exile_proxies")
+					for p_i in range(lp_arr.size()):
+						var pr: Node3D = lp_arr[p_i]
+						if not is_instance_valid(pr): continue
+						var stack_step: int = att_cnt + p_i + 1
+						var pr_pos := target_pos + Vector3(-0.08 * float(stack_step), -0.005 * float(att_cnt) - 0.008 * float(p_i + 1), -0.14 * float(stack_step))
+						if animated:
+							_start_card_tween(pr, pr_pos, Vector3.ZERO, 0.35)
+						else:
+							pr.position = pr_pos
+							pr.rotation = Vector3.ZERO
 
 var _next_timestamp_seq: int = 1
 
 func remove_from_battlefield(card_node: Node3D) -> void:
 	if card_node and is_instance_valid(card_node) and card_node.has_meta("copy_of_card_data"):
 		card_node.remove_meta("copy_of_card_data")
+		for cm_k in ["copy_except_nonlegendary", "copy_except_pt", "copy_except_extra_types", "copy_except_extra_keywords", "copy_except_name"]:
+			if card_node.has_meta(cm_k): card_node.remove_meta(cm_k)
+		if card_node.has_meta("base_card_data_before_copy"):
+			var orig_cd: Variant = card_node.get_meta("base_card_data_before_copy")
+			card_node.remove_meta("base_card_data_before_copy")
+			if orig_cd is Dictionary and not orig_cd.is_empty():
+				card_node.card_data = orig_cd.duplicate(true)
+				if "parsed_abilities" in card_node:
+					card_node.parsed_abilities = OracleParser.parse_oracle_text(str(card_node.card_data.get("oracle_text", "")))
 	_release_linked_exile_for_host(card_node)
 	var was_on_bf_rem: bool = card_node != null and is_instance_valid(card_node) and bool(card_node.get("is_on_battlefield"))
 	if was_on_bf_rem:
@@ -533,8 +588,40 @@ func _erase_from_non_battlefield_zones(card_node: Node3D) -> void:
 			p_hand.erase(card_node)
 			update_opponent_hand_positions(pid, true)
 
+func _is_non_token_bf_attraction(card_node: Node3D) -> bool:
+	return card_node != null and is_instance_valid(card_node) and card_node.is_on_battlefield and not bool(card_node.get("is_token")) and MagicRules.is_attraction(card_node.card_data)
+
+func move_to_junkyard(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	var owner_id: int = engine.get_card_owner_id(card_node)
+	if card_node.get("attached_to") != null: detach_card(card_node)
+	if "attachments" in card_node:
+		for att in card_node.attachments.duplicate():
+			if is_instance_valid(att): detach_card(att)
+	if card_node.has_method("clear_counters"): card_node.clear_counters()
+	card_node.is_on_battlefield = false
+	card_node.is_tapped = false
+	card_node.rotation = Vector3.ZERO
+	for arr in [engine.battlefield_lands, engine.battlefield_non_lands, engine.hand_cards, engine.library_stack, engine.graveyard_stack, engine.exile_stack, engine.command_zone_cards, engine.active_stack]:
+		if card_node in arr: arr.erase(card_node)
+	for d in [engine.player_battlefield_lands, engine.player_battlefield_non_lands, engine.player_hands, engine.player_libraries, engine.player_graveyards, engine.player_exile, engine.player_command_zones]:
+		if d.has(owner_id) and card_node in d[owner_id]: d[owner_id].erase(card_node)
+	if "player_junkyards" in engine:
+		if not engine.player_junkyards.has(owner_id): engine.player_junkyards[owner_id] = []
+		var jy: Array = engine.player_junkyards[owner_id]
+		if not (card_node in jy): jy.append(card_node)
+		var ex_anc: Node3D = engine.exile_anchor if owner_id == engine.local_player_id else engine.player_stations[owner_id]["exile"]
+		_animate_to_pile(card_node, ex_anc, (jy.size() - 1) * engine.card_thickness, jy.size() - 1)
+		card_node.visible = false
+	update_zone_counters()
+
 func move_to_hand(card_node: Node3D) -> void:
+	if _handle_meld_leave_battlefield(card_node, "move_to_hand"): return
+	if _is_non_token_bf_attraction(card_node):
+		move_to_junkyard(card_node)
+		return
 	if _destroy_if_token(card_node): return
+	if _check_commander_redirect(card_node, "Hand", func(c): move_to_hand(c)): return
 	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
 
@@ -558,7 +645,12 @@ func move_to_hand(card_node: Node3D) -> void:
 	update_zone_counters()
 
 func move_to_top_library(card_node: Node3D) -> void:
+	if _handle_meld_leave_battlefield(card_node, "move_to_top_library"): return
+	if _is_non_token_bf_attraction(card_node):
+		move_to_junkyard(card_node)
+		return
 	if _destroy_if_token(card_node): return
+	if _check_commander_redirect(card_node, "Library", func(c): move_to_top_library(c)): return
 	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
 
@@ -577,7 +669,12 @@ func move_to_top_library(card_node: Node3D) -> void:
 	update_zone_counters()
 
 func move_to_bottom_library(card_node: Node3D) -> void:
+	if _handle_meld_leave_battlefield(card_node, "move_to_bottom_library"): return
+	if _is_non_token_bf_attraction(card_node):
+		move_to_junkyard(card_node)
+		return
 	if _destroy_if_token(card_node): return
+	if _check_commander_redirect(card_node, "Library", func(c): move_to_bottom_library(c)): return
 	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
 
@@ -599,9 +696,11 @@ func move_to_bottom_library(card_node: Node3D) -> void:
 	update_zone_counters()
 
 func move_to_command_zone(card_node: Node3D) -> void:
+	if card_node and is_instance_valid(card_node) and card_node.has_meta("cmd_sba_declined"):
+		card_node.remove_meta("cmd_sba_declined")
 	if _destroy_if_token(card_node): return
-	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
+	remove_from_battlefield(card_node)
 
 	card_node.is_on_battlefield = false; card_node.is_tapped = false
 	if card_node.collision_shape: card_node.collision_shape.disabled = false
@@ -622,42 +721,71 @@ func move_to_command_zone(card_node: Node3D) -> void:
 	update_zone_counters(); update_commander_tax_counter()
 	if _get_eb(): _get_eb().notify_stack(engine.active_stack.size())
 
-func move_to_stack(card_node: Node3D) -> void:
+func announce_spell_to_stack(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	if card_node.has_meta("_cast_announced_on_stack") and bool(card_node.get_meta("_cast_announced_on_stack")):
+		return
+	var origin := "hand"
+	if card_node in engine.command_zone_cards: origin = "command"
+	elif card_node in engine.graveyard_stack: origin = "graveyard"
+	elif card_node in engine.exile_stack: origin = "exile"
+	card_node.set_meta("_cast_origin_zone", origin)
+	card_node.set_meta("_cast_announced_on_stack", true)
 	remove_from_battlefield(card_node)
-	engine.graveyard_stack.erase(card_node); engine.hand_cards.erase(card_node); engine.command_zone_cards.erase(card_node)
+	engine.graveyard_stack.erase(card_node); engine.hand_cards.erase(card_node); engine.command_zone_cards.erase(card_node); engine.exile_stack.erase(card_node)
 	var owner_id: int = engine.get_card_owner_id(card_node)
 	if owner_id != engine.local_player_id:
 		engine.player_hands.get(owner_id, []).erase(card_node)
 		engine.player_command_zones.get(owner_id, []).erase(card_node)
 		update_opponent_hand_positions(owner_id, true)
-
 	card_node.is_on_battlefield = false; card_node.is_tapped = false
 	if card_node.collision_shape: card_node.collision_shape.disabled = false
 	if card_node.has_method("set_highlight"): card_node.set_highlight(true)
-
-	engine.active_stack.append(card_node)
-	engine.turn_manager.priority_passes_count = 0
-
+	if not (card_node in engine.active_stack):
+		engine.active_stack.append(card_node)
 	var global_trans := card_node.global_transform
 	card_node.reparent(engine.central_stack_anchor, true)
 	card_node.global_transform = global_trans
+	update_hand_positions(true)
+	var idx: int = maxi(0, engine.active_stack.size() - 1)
+	_start_card_tween(card_node, Vector3(idx * 0.2, idx * 0.03, idx * 0.2), Vector3(0, deg_to_rad(idx * 5.0), 0), 0.25)
+	update_zone_counters()
 
+func cancel_announced_spell(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	var origin := str(card_node.get_meta("_cast_origin_zone")) if card_node.has_meta("_cast_origin_zone") else "hand"
+	for mk in ["_cast_origin_zone", "_cast_announced_on_stack", "chosen_target", "target_requirement", "target_requirements", "target_divisions", "chosen_x", "was_kicked", "kicked_count", "replicate_count", "squad_count", "cast_buyback", "cast_offspring", "cast_overload", "cast_cleave", "cast_evoke", "cast_dash", "cast_blitz", "cast_bestow", "cast_prototype", "cast_impending", "cast_surge", "cast_spectacle", "cast_sneak", "cast_warp", "cast_web_slinging", "spliced_oracle_texts", "used_teamwork", "chosen_modal_text", "_alt_cost_chosen", "gift_prompted", "gift_promised"]:
+		if card_node.has_meta(mk): card_node.remove_meta(mk)
+	if card_node.has_method("set_highlight"): card_node.set_highlight(false)
+	engine.active_stack.erase(card_node)
+	if origin == "command": move_to_command_zone(card_node)
+	elif origin == "graveyard": move_to_graveyard(card_node)
+	elif origin == "exile": move_to_exile(card_node)
+	else: move_to_hand(card_node)
+	update_zone_counters()
+	if _get_eb(): _get_eb().notify_stack(engine.active_stack.size())
+
+func finalize_announced_spell_cast(card_node: Node3D) -> void:
+	if not is_instance_valid(card_node): return
+	for mk in ["_cast_origin_zone", "_cast_announced_on_stack"]:
+		if card_node.has_meta(mk): card_node.remove_meta(mk)
+	if not (card_node in engine.active_stack):
+		announce_spell_to_stack(card_node)
+		for mk2 in ["_cast_origin_zone", "_cast_announced_on_stack"]:
+			if card_node.has_meta(mk2): card_node.remove_meta(mk2)
+	engine.turn_manager.priority_passes_count = 0
 	var sp_tgt: Variant = card_node.get_meta("chosen_target") if card_node.has_meta("chosen_target") else null
 	var sp_tdesc: String = engine.describe_target_for_log(sp_tgt) if engine.has_method("describe_target_for_log") else ""
 	engine.event_ledger.log_event(GameEventLedger.EventType.STACK_PUSHED, {"kind": "spell", "player_id": engine.get_card_owner_id(card_node), "card_name": card_node.card_data.get("name", ""), "target_desc": sp_tdesc})
-	update_hand_positions(true)
-
-	var idx: int = engine.active_stack.size() - 1
-	var target_pos := Vector3(idx * 0.2, idx * 0.03, idx * 0.2)
-	var target_rot := Vector3(0, deg_to_rad(idx * 5.0), 0)
-
-	_start_card_tween(card_node, target_pos, target_rot, 0.35)
-
 	update_zone_counters()
 	if _get_eb(): _get_eb().notify_stack(engine.active_stack.size())
 	if engine.has_method("record_match_stat"): engine.record_match_stat(engine.get_card_owner_id(card_node), "spells_cast", 1)
 	engine.check_and_queue_triggers("CAST", card_node)
 	if engine.has_method("on_spell_cast_mechanics"): engine.on_spell_cast_mechanics(card_node)
+
+func move_to_stack(card_node: Node3D) -> void:
+	announce_spell_to_stack(card_node)
+	finalize_announced_spell_cast(card_node)
 
 func _check_commander_redirect(card_node: Node3D, dest_name: String, leave_fn: Callable) -> bool:
 	if not card_node or not is_instance_valid(card_node): return false
@@ -687,6 +815,10 @@ func _check_commander_redirect(card_node: Node3D, dest_name: String, leave_fn: C
 	return false
 
 func move_to_graveyard(card_node: Node3D) -> void:
+	if _handle_meld_leave_battlefield(card_node, "move_to_graveyard"): return
+	if _is_non_token_bf_attraction(card_node):
+		move_to_junkyard(card_node)
+		return
 	if card_node and is_instance_valid(card_node):
 		if card_node.has_meta("exiled_under_card"): card_node.remove_meta("exiled_under_card")
 		if card_node.has_method("set_exiled_under_tint"): card_node.set_exiled_under_tint(false)
@@ -746,7 +878,6 @@ func move_to_graveyard(card_node: Node3D) -> void:
 					break
 	var pre_ol: String = str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "")).to_lower() if card_node else ""
 	if _destroy_if_token(card_node): return
-	if _check_commander_redirect(card_node, "Graveyard", func(c): move_to_graveyard(c)): return
 	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
 	card_node.is_on_battlefield = false; card_node.is_tapped = false
@@ -850,6 +981,7 @@ func _clear_earthbend_state(card_node: Node3D) -> void:
 	if "type_overrides" in card_node: card_node.type_overrides.erase("Creature")
 
 func move_to_exile(card_node: Node3D) -> void:
+	if _handle_meld_leave_battlefield(card_node, "move_to_exile"): return
 	if _get_eb(): _get_eb().play_sfx("exile")
 	var was_bf_ex: bool = card_node != null and is_instance_valid(card_node) and card_node.is_on_battlefield
 	if _destroy_if_token(card_node, true): return
@@ -858,7 +990,7 @@ func move_to_exile(card_node: Node3D) -> void:
 		_spawn_vfx_ring(ex_wpos, Color(0.68, 0.42, 1.0, 0.88), 0.14, 0.94, 0.90)
 		_spawn_vfx_motes(ex_wpos, Color(0.82, 0.65, 1.0, 0.88), 10, 0.48, 0.72, 0.90)
 		card_node.set_meta("_exile_arc", true)
-	if _check_commander_redirect(card_node, "Exile", func(c): move_to_exile(c)): return
+
 	remove_from_battlefield(card_node)
 	_erase_from_non_battlefield_zones(card_node)
 
@@ -1145,7 +1277,18 @@ func move_to_battlefield_from_zone(card_node: Node3D, controller_id: int, enter_
 		for pid_g in [2, 3, 4]:
 			if card_node in engine.player_graveyards.get(pid_g, []):
 				from_gy = true; break
+	var from_lib: bool = (card_node in engine.library_stack)
+	if not from_lib:
+		for pid_l in [2, 3, 4]:
+			if card_node in engine.player_libraries.get(pid_l, []):
+				from_lib = true; break
+	var z_src := "graveyard" if from_gy else ("library" if from_lib else "exile")
+	if not RulesReplacementAndStatic.can_enter_from_zone(card_node, z_src, engine):
+		if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+			engine.hud_manager.show_toast("Cannot enter the battlefield from %s" % z_src, Color(0.95, 0.55, 0.30, 1.0))
+		return
 	engine.graveyard_stack.erase(card_node)
+	engine.library_stack.erase(card_node)
 	engine.exile_stack.erase(card_node)
 	engine.hand_cards.erase(card_node)
 	for pid in [1, 2, 3, 4]:
@@ -1240,3 +1383,30 @@ func detach_card(attachment: Node3D, skip_layout: bool = false) -> void:
 		attachment.global_transform = global_trans
 		if not attachment in engine.battlefield_non_lands: engine.battlefield_non_lands.append(attachment)
 		update_battlefield_positions(true)
+
+func _handle_meld_leave_battlefield(card_node: Node3D, dest_method: String) -> bool:
+	if card_node == null or not is_instance_valid(card_node) or not card_node.has_meta("meld_source_cards"):
+		return false
+	var srcs: Variant = card_node.get_meta("meld_source_cards")
+	card_node.remove_meta("meld_source_cards")
+	engine.battlefield_non_lands.erase(card_node)
+	engine.battlefield_lands.erase(card_node)
+	card_node.is_on_battlefield = false
+	card_node.queue_free()
+	if srcs is Array:
+		for s in srcs:
+			if s is Node3D and is_instance_valid(s):
+				call(dest_method, s)
+	return true
+
+func _check_empty_library_win_replacement(pid: int) -> bool:
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		if engine.get_card_controller_id(p) != pid: continue
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if "library has no cards" in ol and "win the game instead" in ol:
+			if engine.has_method("declare_player_wins"):
+				engine.declare_player_wins(pid, "%s wins from an empty library!" % engine.get_player_display_name(pid))
+			return true
+	return false

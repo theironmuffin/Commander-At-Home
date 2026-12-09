@@ -74,6 +74,23 @@ static func validate_commander_deck(deck_dict: Dictionary) -> Dictionary:
 						warnings.append("Color Identity (CR 903.4): %s has {%s}" % [str(entry.get("name", "Card")), cs])
 						break
 
+	var comp_nm := str(deck_dict.get("companion", "")).strip_edges().to_lower() if deck_dict.has("companion") else ""
+	if not comp_nm.is_empty():
+		var comp_entry: Dictionary = {}
+		for e in cards:
+			if e is Dictionary and str(e.get("name", "")).strip_edges().to_lower() == comp_nm:
+				comp_entry = e; break
+		if not comp_entry.is_empty():
+			if has_ci_data and comp_entry.get("color_identity") is Array:
+				for c_ci in (comp_entry["color_identity"] as Array):
+					var cs_c := str(c_ci).to_upper()
+					if not cs_c.is_empty() and not (cs_c in cmd_ci):
+						warnings.append("Companion Color Identity: %s has {%s}" % [str(comp_entry.get("name", "Companion")), cs_c])
+						break
+			var comp_chk := MagicRules.validate_companion_restriction(comp_entry, cards)
+			if not bool(comp_chk.get("valid", true)):
+				warnings.append(str(comp_chk.get("reason", "Companion restriction failed")))
+
 	var summary := "✓ Legal 100-card Commander deck" if warnings.is_empty() else ("⚠ " + " | ".join(warnings.slice(0, 3)))
 	return {"valid": warnings.is_empty(), "warnings": warnings, "total_count": total_count, "summary": summary}
 
@@ -174,10 +191,10 @@ func import_deck_from_url_multi(url: String, line_edit: LineEdit, import_btn: Bu
 
 
 
-func _save_deck_entry_with_status(cache_key: String, deck_name: String, commander: String, cards_array: Array, updated_at: String) -> Dictionary:
+func _save_deck_entry_with_status(cache_key: String, deck_name: String, commander: String, cards_array: Array, updated_at: String, attractions_array: Array = []) -> Dictionary:
 	if cards_array.is_empty():
 		return {"status": "error", "name": ""}
-	var deck_hash: String = str((deck_name + "|" + commander + "|" + JSON.stringify(cards_array)).hash())
+	var deck_hash: String = str((deck_name + "|" + commander + "|" + JSON.stringify(cards_array) + "|" + JSON.stringify(attractions_array)).hash())
 	var cache := _load_deck_cache()
 	var status := "new"
 	if cache.has(cache_key) and cache[cache_key] is Dictionary:
@@ -190,6 +207,7 @@ func _save_deck_entry_with_status(cache_key: String, deck_name: String, commande
 		"deckName": deck_name,
 		"commander": commander,
 		"cards": cards_array,
+		"attractions": attractions_array,
 		"updated_at": updated_at,
 		"deck_hash": deck_hash
 	}
@@ -229,6 +247,7 @@ func _cache_archidekt_deck_dict(deck_id: String, data: Dictionary) -> Dictionary
 	var deck_name: String = str(data.get("name", "Archidekt Deck"))
 	var updated_at: String = str(data.get("updatedAt", "")).strip_edges()
 	var cards_array := []
+	var attractions_array := []
 	var commander := ""
 	for item in data.get("cards", []):
 		var qty: int = item.get("quantity", 1)
@@ -236,7 +255,8 @@ func _cache_archidekt_deck_dict(deck_id: String, data: Dictionary) -> Dictionary
 		var oracle: Dictionary = c_data.get("oracleCard", {})
 		var c_name: String = oracle.get("name", c_data.get("name", ""))
 		if c_name.is_empty(): continue
-		if "Commander" in item.get("categories", []):
+		var cats: Array = item.get("categories", [])
+		if "Commander" in cats:
 			commander = c_name if commander.is_empty() else (commander + " | " + c_name)
 		var entry := {"name": c_name, "quantity": qty}
 		var s_id: String = str(c_data.get("uid", "")).strip_edges()
@@ -247,8 +267,12 @@ func _cache_archidekt_deck_dict(deck_id: String, data: Dictionary) -> Dictionary
 		if not s_cn.is_empty(): entry["collector_number"] = s_cn
 		var mod_str: String = str(item.get("modifier", "")).strip_edges().to_lower()
 		if "foil" in mod_str or "etched" in mod_str: entry["is_foil"] = true
-		cards_array.append(entry)
-	return _save_deck_entry_with_status("archidekt_" + deck_id, deck_name, commander, cards_array, updated_at)
+		var is_attr: bool = ("Attraction" in cats) or ("Attractions" in cats) or ("attraction" in str(oracle.get("type", "")).to_lower())
+		if is_attr:
+			attractions_array.append(entry)
+		else:
+			cards_array.append(entry)
+	return _save_deck_entry_with_status("archidekt_" + deck_id, deck_name, commander, cards_array, updated_at, attractions_array)
 
 
 func _cache_moxfield_deck_dict(deck_id: String, data: Dictionary) -> Dictionary:
@@ -257,6 +281,7 @@ func _cache_moxfield_deck_dict(deck_id: String, data: Dictionary) -> Dictionary:
 	var deck_name: String = str(data.get("name", "Moxfield Deck"))
 	var updated_at: String = str(data.get("lastUpdatedAtUtc", "")).strip_edges()
 	var cards_array := []
+	var attractions_array := []
 	var commander := ""
 	for c_name in data.get("commanders", {}).keys():
 		commander = c_name if commander.is_empty() else (commander + " | " + c_name)
@@ -285,7 +310,22 @@ func _cache_moxfield_deck_dict(deck_id: String, data: Dictionary) -> Dictionary:
 		var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
 		if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
 		cards_array.append(entry)
-	return _save_deck_entry_with_status("moxfield_" + deck_id, deck_name, commander, cards_array, updated_at)
+	var mox_attr: Variant = data.get("attractions", {})
+	if mox_attr is Dictionary:
+		for a_name in (mox_attr as Dictionary).keys():
+			var m_entry: Dictionary = mox_attr[a_name]
+			var m_card: Dictionary = m_entry.get("card", {})
+			var entry := {"name": a_name, "quantity": m_entry.get("quantity", 1)}
+			var s_id: String = str(m_card.get("scryfall_id", "")).strip_edges()
+			var s_set: String = str(m_card.get("set", "")).strip_edges().to_lower()
+			var s_cn: String = str(m_card.get("cn", "")).strip_edges()
+			if not s_id.is_empty(): entry["scryfall_id"] = s_id
+			if not s_set.is_empty(): entry["set"] = s_set
+			if not s_cn.is_empty(): entry["collector_number"] = s_cn
+			var f_str: String = str(m_entry.get("finish", "")).strip_edges().to_lower()
+			if f_str == "foil" or f_str == "etched": entry["is_foil"] = true
+			attractions_array.append(entry)
+	return _save_deck_entry_with_status("moxfield_" + deck_id, deck_name, commander, cards_array, updated_at, attractions_array)
 
 
 func _http_get_json(url: String, headers: Array, status_lbl: Label = null) -> Dictionary:
@@ -589,8 +629,10 @@ func _on_moxfield_loaded_multi(res: int, code: int, body: PackedByteArray, deck_
 
 func _import_plain_text_decklist(raw_text: String, line_edit: LineEdit, import_btn: Button, refresh_callback: Callable) -> void:
 	var cards_array := []
+	var attractions_array := []
 	var commander := ""
 	var in_cmd_section := false
+	var in_attr_section := false
 	var line_rx := MagicRules.rx("^(\\d+)x?\\s+([^(\\r\\n]+?)(?:\\s+\\(([A-Za-z0-9]+)\\)\\s+(\\S+))?(?:\\s+\\*([FE])\\*)?$")
 	for raw_line in raw_text.split("\n"):
 		var l := raw_line.strip_edges()
@@ -598,9 +640,15 @@ func _import_plain_text_decklist(raw_text: String, line_edit: LineEdit, import_b
 		var lower := l.to_lower()
 		if lower.begins_with("commander"):
 			in_cmd_section = true
+			in_attr_section = false
+			continue
+		if lower.begins_with("attraction"):
+			in_cmd_section = false
+			in_attr_section = true
 			continue
 		if lower.begins_with("deck") or lower.begins_with("mainboard") or lower.begins_with("sideboard"):
 			in_cmd_section = false
+			in_attr_section = false
 			continue
 		var m := line_rx.search(l)
 		if m:
@@ -613,7 +661,10 @@ func _import_plain_text_decklist(raw_text: String, line_edit: LineEdit, import_b
 			if not s_set.is_empty(): entry["set"] = s_set
 			if not s_cn.is_empty(): entry["collector_number"] = s_cn
 			if foil_tag == "F" or foil_tag == "E": entry["is_foil"] = true
-			cards_array.append(entry)
+			if in_attr_section:
+				attractions_array.append(entry)
+			else:
+				cards_array.append(entry)
 			if in_cmd_section:
 				commander = c_name if commander.is_empty() else (commander + " | " + c_name)
 	if cards_array.is_empty():
@@ -626,7 +677,7 @@ func _import_plain_text_decklist(raw_text: String, line_edit: LineEdit, import_b
 	var deck_name := "Imported (%s)" % commander.split(" | ")[0]
 	var cache_key := "text_" + str(Time.get_unix_time_from_system())
 	var cache := _load_deck_cache()
-	var new_deck := {"deckName": deck_name, "commander": commander, "cards": cards_array}
+	var new_deck := {"deckName": deck_name, "commander": commander, "cards": cards_array, "attractions": attractions_array}
 	cache[cache_key] = new_deck
 	_save_deck_cache(cache)
 	var val_res := validate_commander_deck(new_deck)

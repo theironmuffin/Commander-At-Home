@@ -16,7 +16,9 @@ func is_modal_ui_open() -> bool:
 		if engine.hud_manager.match_log_canvas and is_instance_valid(engine.hud_manager.match_log_canvas): return true
 		if engine.hud_manager.controller_help_canvas and is_instance_valid(engine.hud_manager.controller_help_canvas): return true
 		if engine.hud_manager.tracker_canvas and is_instance_valid(engine.hud_manager.tracker_canvas): return true
-	for n_name in ["DeckSelectorUI", "ScrollablePickerUI", "ActivatedAbilitiesUI", "XStepperUI", "ModalChoiceUI", "ScrySurveilUI", "ManaPopupUI", "GenericChoiceUI", "FaceChoiceUI"]:
+		if engine.hud_manager.token_canvas and is_instance_valid(engine.hud_manager.token_canvas): return true
+		if engine.hud_manager.mulligan_canvas and is_instance_valid(engine.hud_manager.mulligan_canvas): return true
+	for n_name in ["DeckSelectorUI", "ScrollablePickerUI", "ActivatedAbilitiesUI", "XStepperUI", "ModalChoiceUI", "ScrySurveilUI", "ManaPopupUI", "GenericChoiceUI", "FaceChoiceUI", "AudioSettingsUI", "TriggerOrderUI", "DungeonTrackerUI", "LookAndPickUI", "GameOverUI", "PlanechaseUI"]:
 		var n := engine.get_node_or_null(n_name)
 		if n and is_instance_valid(n): return true
 	return false
@@ -349,49 +351,72 @@ func _handle_joypad_button(btn_idx: int) -> void:
 
 
 
-func close_top_modal_or_cancel() -> void:
+func close_top_modal_or_cancel() -> bool:
 	var focus_ctrl := engine.get_viewport().gui_get_focus_owner()
-	if focus_ctrl is LineEdit:
+	if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
 		focus_ctrl.release_focus()
 		if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 			DisplayServer.virtual_keyboard_hide()
-		return
+		return true
 	var open_popup := _find_visible_popup_menu(engine.get_tree().root)
 	if open_popup != null:
 		open_popup.hide()
-		return
-	if engine.hud_manager.settings_canvas and is_instance_valid(engine.hud_manager.settings_canvas):
-		engine.hud_manager.toggle_settings_menu()
-		return
-	if engine.hud_manager.tracker_canvas and is_instance_valid(engine.hud_manager.tracker_canvas):
-		engine.hud_manager.toggle_table_trackers()
-		return
-	if engine.hud_manager.match_log_canvas and is_instance_valid(engine.hud_manager.match_log_canvas):
-		engine.hud_manager.toggle_match_log()
-		return
-	if engine.hud_manager.controller_help_canvas and is_instance_valid(engine.hud_manager.controller_help_canvas):
-		engine.hud_manager.toggle_controller_help()
-		return
+		return true
+	for sub_n in ["KeybindsUI", "AudioSettingsUI"]:
+		var sn := engine.get_node_or_null(sub_n)
+		if sn and is_instance_valid(sn) and not sn.is_queued_for_deletion():
+			sn.queue_free()
+			return true
 	var dismissibles := engine.get_tree().get_nodes_in_group("dismissible_popup")
 	if not dismissibles.is_empty():
 		var top_p: Node = dismissibles[dismissibles.size() - 1]
-		if is_instance_valid(top_p):
+		if is_instance_valid(top_p) and not top_p.is_queued_for_deletion():
+			if top_p.name in ["XStepperUI", "ModalChoiceUI", "FaceChoiceUI", "GenericChoiceUI"]:
+				engine.set_meta("_last_cancel_was_action", true)
 			top_p.queue_free()
-			return
-	var act_popup := engine.get_node_or_null("ActivatedAbilitiesUI")
-	if act_popup:
-		act_popup.queue_free()
-		return
+			return true
+	var mana_pop := engine.get_node_or_null("ManaPopupUI")
+	if mana_pop and is_instance_valid(mana_pop) and not mana_pop.is_queued_for_deletion():
+		if mana_pop.has_meta("cancel_untap_card_id"):
+			var c_id_m: int = int(mana_pop.get_meta("cancel_untap_card_id"))
+			var c_ref_m := instance_from_id(c_id_m) as Node3D if c_id_m != 0 else null
+			if c_ref_m and is_instance_valid(c_ref_m) and c_ref_m.is_tapped:
+				c_ref_m.toggle_tap()
+		engine.set_meta("_last_cancel_was_action", true)
+		mana_pop.queue_free()
+		return true
+	for ui_n in ["ActivatedAbilitiesUI", "StackInspectorUI", "CardZoomUI", "ZoneViewerUI", "GraveyardViewerUI", "CommanderDamageUI", "PlanechaseUI", "DungeonTrackerUI"]:
+		var un := engine.get_node_or_null(ui_n)
+		if un and is_instance_valid(un) and not un.is_queued_for_deletion():
+			if ui_n == "ActivatedAbilitiesUI":
+				engine.set_meta("_last_cancel_was_action", true)
+			un.queue_free()
+			return true
+	if engine.hud_manager.settings_canvas and is_instance_valid(engine.hud_manager.settings_canvas):
+		engine.hud_manager.toggle_settings_menu()
+		return true
+	if engine.hud_manager.tracker_canvas and is_instance_valid(engine.hud_manager.tracker_canvas):
+		engine.hud_manager.toggle_table_trackers()
+		return true
+	if engine.hud_manager.match_log_canvas and is_instance_valid(engine.hud_manager.match_log_canvas):
+		engine.hud_manager.toggle_match_log()
+		return true
+	if engine.hud_manager.controller_help_canvas and is_instance_valid(engine.hud_manager.controller_help_canvas):
+		engine.hud_manager.toggle_controller_help()
+		return true
 	if engine.hud_manager.search_canvas and engine.hud_manager.search_canvas.is_inside_tree():
 		engine.hud_manager.search_canvas.queue_free(); engine.hud_manager.search_canvas = null
-		return
+		return true
 	if engine.hud_manager.targeting_attachment != null or engine.hud_manager.active_target_callback.is_valid():
+		engine.set_meta("_last_cancel_was_action", true)
 		engine.hud_manager.cancel_attachment_targeting()
-		return
+		return true
 	if engine.combat_manager.selected_blocker != null:
 		if is_instance_valid(engine.combat_manager.selected_blocker) and engine.combat_manager.selected_blocker.has_method("set_highlight"):
 			engine.combat_manager.selected_blocker.set_highlight(false)
 		engine.combat_manager.selected_blocker = null
+		return true
+	return false
 
 
 

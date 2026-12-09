@@ -20,7 +20,7 @@ func open_zone_viewer(zone_title: String, zone_cards: Array, zone_owner_id: int 
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud.search_canvas.add_child(bg_overlay)
 	bg_overlay.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed:
+		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
 			hud.search_canvas.queue_free()
 			hud.search_canvas = null
 	)
@@ -30,7 +30,8 @@ func open_zone_viewer(zone_title: String, zone_cards: Array, zone_owner_id: int 
 	hud.search_canvas.add_child(center_container)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(1000, 700)
+	var vp_zv := engine.get_viewport().get_visible_rect().size
+	panel.custom_minimum_size = Vector2(minf(1000.0, vp_zv.x - 24.0), minf(680.0, vp_zv.y - 28.0))
 	center_container.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -275,7 +276,7 @@ func open_token_spawner() -> void:
 	hud.token_canvas.add_child(bg_overlay)
 
 	bg_overlay.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed: hud.token_canvas.queue_free(); hud.token_canvas = null
+		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed): hud.token_canvas.queue_free(); hud.token_canvas = null
 	)
 
 	var center := CenterContainer.new()
@@ -445,24 +446,42 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 	popup.add_child(bg_overlay)
 	bg_overlay.gui_input.connect(func(event):
 		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
-			popup.queue_free()
+			engine.handle_escape_or_backdrop_cancel()
 	)
 
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(center)
 
+	var vp_sz_a := engine.get_viewport().get_visible_rect().size
+	var max_w_a := minf(600.0, vp_sz_a.x - 32.0)
+	var max_h_a := minf(560.0, vp_sz_a.y - 48.0)
+
 	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(minf(400.0, max_w_a), 0.0)
 	center.add_child(panel)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
-	panel.add_child(vbox)
+	var outer_v := VBoxContainer.new()
+	outer_v.add_theme_constant_override("separation", 10)
+	panel.add_child(outer_v)
 
 	var title := Label.new()
 	title.text = "ACTIVATED ABILITIES — %s" % card_node.card_data.get("name", "").to_upper()
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(title)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title.custom_minimum_size = Vector2(max_w_a - 36.0, 0.0)
+	outer_v.add_child(title)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.custom_minimum_size = Vector2(max_w_a - 24.0, 0.0)
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_v.add_child(scroll)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 10)
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(vbox)
 
 	if card_node.has_meta("is_manifested") and bool(card_node.get_meta("is_manifested")):
 		var real_d: Dictionary = card_node.get_meta("manifested_card_data") if card_node.has_meta("manifested_card_data") else {}
@@ -534,6 +553,8 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 		var fd_pa: Dictionary = card_node.parsed_abilities if "parsed_abilities" in card_node else {}
 		var fd_kws: Dictionary = fd_pa.get("kw_costs", {})
 		var flip_cost: String = str(fd_kws.get("morph", fd_kws.get("megamorph", fd_kws.get("disguise", ""))))
+		if flip_cost.is_empty() and MagicRules.is_creature(card_node.card_data):
+			flip_cost = str(card_node.card_data.get("mana_cost", ""))
 		if not flip_cost.is_empty():
 			var flip_btn := Button.new()
 			flip_btn.text = "Turn Face Up (%s)" % flip_cost
@@ -787,13 +808,16 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 				var sym: String = m.get_string(1).to_upper()
 				if sym != "T" and sym != "Q":
 					mana_cost += "{" + sym + "}"
+			var ab_red_h := ContinuousEffectsEngine.get_activated_ability_cost_reduction(card_node, engine.local_player_id, engine.battlefield_lands, engine.battlefield_non_lands)
+			if ab_red_h > 0:
+				mana_cost = ContinuousEffectsEngine.apply_activated_cost_reduction(mana_cost, ab_red_h)
 
 			popup.queue_free()
 
 			var finalize_with_sac = func(chosen_tgt: Variant, sac_perm: Node3D):
 				if needs_tap and card_node.is_tapped: return
 				if needs_tap_enchanted and (ench_host == null or not is_instance_valid(ench_host) or ench_host.is_tapped): return
-				if not mana_cost.is_empty() and not engine.can_pay_and_drain_cost(mana_cost, engine.local_player_id, {"is_activated": true}): return
+				if not mana_cost.is_empty() and not engine.can_pay_and_drain_cost(mana_cost, engine.local_player_id, {"is_activated": true, "exclude_source": card_node if needs_tap else null}): return
 				if rem_cnt > 0 and not rem_type.is_empty():
 					if rem_type == "+1/+1" and card_node.has_method("modify_counters"): card_node.modify_counters(-rem_cnt)
 					elif rem_type == "-1/-1" and card_node.has_method("modify_counters"): card_node.modify_counters(rem_cnt)
@@ -882,7 +906,7 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 					hud.open_x_stepper_popup(str(card_node.card_data.get("name", "Ability")), cost_raw, max_x, func(x_val: int):
 						var x_cost := cost_raw.replace("{X}", "{%d}" % x_val).replace("{x}", "{%d}" % x_val)
 						var x_eff := OracleParser.substitute_x_in_text(effect_raw, x_val)
-						if engine.can_pay_and_drain_cost(x_cost, engine.local_player_id, {"is_activated": true}):
+						if engine.can_pay_and_drain_cost(x_cost, engine.local_player_id, {"is_activated": true, "exclude_source": card_node if needs_tap else null}):
 							if needs_tap: card_node.toggle_tap()
 							var x_ab: Dictionary = ab.duplicate(); x_ab["effect_raw"] = x_eff
 							engine._push_ability_to_stack(card_node, x_ab, "Activated (X=%d)" % x_val, chosen_tgt)
@@ -1026,8 +1050,12 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 				popup.queue_free(); return
 			popup.queue_free()
 			card_node.unlocked_rooms.append(door_idx)
+			if card_node.has_method("refresh_visual_status"):
+				card_node.refresh_visual_status()
 			var door_oracle := str(door_face.get("oracle_text", ""))
 			AbilityResolver.execute_effect_text(door_oracle, card_node, null, engine)
+			if engine.has_method("check_and_queue_triggers"):
+				engine.check_and_queue_triggers("UNLOCK_DOOR", card_node)
 			engine.run_state_based_actions()
 		)
 		vbox.add_child(door_btn)
@@ -1036,13 +1064,33 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 
 
 
+	var first_focus_btn: Button = null
+	var est_items_h := 0
+	for ch_b in vbox.get_children():
+		if ch_b is Button:
+			var b_act := ch_b as Button
+			b_act.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			b_act.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b_act.custom_minimum_size = Vector2(0.0, maxf(40.0, b_act.custom_minimum_size.y))
+			if first_focus_btn == null and not b_act.disabled:
+				first_focus_btn = b_act
+			est_items_h += 58
+		else:
+			est_items_h += 32
+	scroll.custom_minimum_size = Vector2(max_w_a - 24.0, minf(max_h_a - 110.0, float(maxi(60, est_items_h))))
+
 	var close_btn := Button.new()
 	close_btn.text = "Close"
 	close_btn.custom_minimum_size = Vector2(140, 38)
+	close_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	close_btn.pressed.connect(func(): popup.queue_free())
-	vbox.add_child(close_btn)
+	outer_v.add_child(close_btn)
 
 	hud.apply_custom_font(popup)
+	if first_focus_btn != null:
+		first_focus_btn.call_deferred("grab_focus")
+	else:
+		close_btn.call_deferred("grab_focus")
 
 
 func open_counter_manager(card_node: Node3D) -> void:
@@ -1059,7 +1107,7 @@ func open_counter_manager(card_node: Node3D) -> void:
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	popup.add_child(bg_overlay)
 	bg_overlay.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed: popup.queue_free()
+		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed): popup.queue_free()
 	)
 
 	var center := CenterContainer.new()
@@ -1145,7 +1193,7 @@ func open_commander_damage_matrix() -> void:
 	bg.color = Color(0, 0, 0, 0.72)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.gui_input.connect(func(ev):
-		if ev is InputEventMouseButton and ev.pressed: canvas.queue_free()
+		if (ev is InputEventMouseButton and ev.pressed) or (ev is InputEventScreenTouch and ev.pressed): canvas.queue_free()
 	)
 	canvas.add_child(bg)
 
@@ -1227,7 +1275,7 @@ func open_card_zoom_popup(card_node: Node3D) -> void:
 	bg.color = Color(0, 0, 0, 0.78)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.gui_input.connect(func(ev):
-		if ev is InputEventMouseButton and ev.pressed: canvas.queue_free()
+		if (ev is InputEventMouseButton and ev.pressed) or (ev is InputEventScreenTouch and ev.pressed): canvas.queue_free()
 	)
 	canvas.add_child(bg)
 

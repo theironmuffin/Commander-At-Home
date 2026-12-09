@@ -111,6 +111,7 @@ var commander_damage: Dictionary = {1: {}, 2: {}, 3: {}, 4: {}}
 var mana_pool: Dictionary = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
 var restricted_mana: Array[Dictionary] = []
 var land_played_this_turn: bool = false
+var lands_played_this_turn: int = 0
 var game_started: bool = false
 var mulligan_phase_active: bool = false
 var touch_attack_mode: bool = false
@@ -146,6 +147,7 @@ var monarch_player_id: int = 0
 var initiative_player_id: int = 0
 var battlefield_day_night: String = ""
 var player_dungeons: Dictionary = {1: {}, 2: {}, 3: {}, 4: {}}
+var completed_dungeons: Dictionary = {1: 0, 2: 0, 3: 0, 4: 0}
 @export var controller_cursor_speed: float = 950.0
 var _popup_nav_cooldown: float = 0.0
 var _virtual_cursor_pos: Vector2 = Vector2(-1.0, -1.0)
@@ -185,6 +187,8 @@ var player_battlefield_non_lands: Dictionary = {}
 var player_hand_containers: Dictionary = {}
 var player_cameras: Dictionary = {}
 var player_zone_labels: Dictionary = {}
+var player_attraction_decks: Dictionary = {1: [], 2: [], 3: [], 4: []}
+var player_junkyards: Dictionary = {1: [], 2: [], 3: [], 4: []}
 var command_info_stations: Dictionary = {}
 var _sba_queued: bool = false
 var _cached_mana_sources_pid: int = -1
@@ -230,6 +234,7 @@ var targeting_arcs := TargetingArcManager.new()
 var controller_input := ControllerInputHandler.new()
 var table_visuals := TableVisualsManager.new()
 var commander_cast_counts: Dictionary = {}
+var player_companion_used: Dictionary = {1: false, 2: false, 3: false, 4: false}
 var commander_mana_bonus_pool: Dictionary = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
 var last_mana_colors_spent: Array[String] = []
 var last_phyrexian_life_paid: int = 0
@@ -241,6 +246,24 @@ var epic_spells_by_player: Dictionary = {}
 var permanents_put_into_graveyard_this_turn: int = 0
 var combat_damage_subtypes_by_player: Dictionary = {}
 var combat_damage_assassin_or_cmdr: Dictionary = {}
+var action_delay_seconds: float = 1.0
+const GAMEPLAY_SETTINGS_PATH := "user://gameplay_settings.json"
+
+func _load_gameplay_settings() -> void:
+	if not FileAccess.file_exists(GAMEPLAY_SETTINGS_PATH): return
+	var f := FileAccess.open(GAMEPLAY_SETTINGS_PATH, FileAccess.READ)
+	if not f: return
+	var data: Variant = JSON.parse_string(f.get_as_text())
+	f.close()
+	if data is Dictionary and data.has("action_delay_seconds"):
+		action_delay_seconds = clampf(float(data["action_delay_seconds"]), 0.5, 5.0)
+
+func set_action_delay_seconds(val: float) -> void:
+	action_delay_seconds = clampf(val, 0.5, 5.0)
+	var f := FileAccess.open(GAMEPLAY_SETTINGS_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify({"action_delay_seconds": action_delay_seconds}))
+		f.close()
 
 func get_commander_color_identity(pid: int) -> Array[String]:
 	return mana_system.get_commander_color_identity(pid)
@@ -267,6 +290,8 @@ func _ready() -> void:
 
 	setup_tabletop_layout()
 	_load_table_settings()
+	_load_gameplay_settings()
+	_load_keybinds()
 	apply_playmat_theme(current_playmat_theme)
 	_setup_room_environment()
 
@@ -380,22 +405,79 @@ func set_inactive_players(inactive_pids: Array) -> void:
 func is_player_eliminated(pid: int) -> bool:
 	return bool(eliminated_players.get(pid, false))
 
+func get_apnap_player_order(only_living: bool = true) -> Array[int]:
+	var order: Array[int] = []
+	var cur_p: int = turn_manager.active_player_id if turn_manager else 1
+	for _i in range(4):
+		if not (cur_p in order):
+			if not only_living or (not is_player_eliminated(cur_p) and int(player_life.get(cur_p, 0)) > 0):
+				order.append(cur_p)
+		cur_p = turn_manager.get_next_player_id(cur_p) if turn_manager else ((cur_p % 4) + 1)
+	return order
+
+func concede_game(pid: int = -1) -> void:
+	if pid <= 0: pid = local_player_id
+	if is_player_eliminated(pid): return
+	# CR 101.1 / 104.3a: A player can concede the game at any time regardless of card effects
+	_eliminate_player(pid)
+	if hud_manager and hud_manager.has_method("show_toast"):
+		hud_manager.show_toast("%s conceded the game." % get_player_display_name(pid), Color(0.95, 0.55, 0.35, 1.0))
+	var alive_pids: Array[int] = []
+	for p_chk in [1, 2, 3, 4]:
+		if not is_player_eliminated(p_chk) and int(player_life.get(p_chk, 0)) > 0:
+			alive_pids.append(p_chk)
+	if pid == local_player_id or alive_pids.size() <= 1:
+		game_over_shown = true
+		var winner_pid: int = alive_pids[0] if alive_pids.size() == 1 else (2 if pid == 1 else 1)
+		var won: bool = (pid != local_player_id and local_player_id in alive_pids)
+		if event_ledger:
+			event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "Game Over — %s wins (Concession)" % get_player_display_name(winner_pid)})
+		if hud_manager and hud_manager.has_method("show_game_over_screen"):
+			hud_manager.show_game_over_screen(won, "%s conceded the game." % get_player_display_name(pid), match_stats if "match_stats" in self else {})
+
 func _eliminate_player(pid: int) -> void:
 	eliminated_players[pid] = true
 	if ai_controller and ai_controller.has_method("record_player_eliminated"):
 		ai_controller.record_player_eliminated(pid, turn_manager.turn_number if turn_manager else 1)
 	player_life[pid] = mini(0, int(player_life.get(pid, 0)))
+	# CR 800.4a: End control effects pid created, exile permanents pid put onto BF from others, remove owned objects
 	for perm in (battlefield_lands + battlefield_non_lands).duplicate():
-		if is_instance_valid(perm) and get_card_owner_id(perm) == pid:
+		if not is_instance_valid(perm): continue
+		var own_p: int = get_card_owner_id(perm)
+		var ctrl_p: int = get_card_controller_id(perm)
+		if own_p == pid:
 			zone_manager.remove_from_battlefield(perm)
 			perm.visible = false
+		elif perm.has_meta("control_override_player_id") and int(perm.get_meta("control_override_player_id")) == pid:
+			perm.remove_meta("control_override_player_id")
+			if "layer_controller_id" in perm: perm.layer_controller_id = -1
+		elif ctrl_p == pid:
+			zone_manager.move_to_exile(perm)
+	for z_arr in [player_hands.get(pid, []), player_graveyards.get(pid, []), player_exile.get(pid, []), player_libraries.get(pid, []), player_command_zones.get(pid, [])]:
+		if z_arr is Array:
+			for zc in z_arr:
+				if zc is Node3D and is_instance_valid(zc): zc.visible = false
+			z_arr.clear()
 	for s_item in active_stack.duplicate():
 		if s_item is Node3D and is_instance_valid(s_item) and get_card_owner_id(s_item) == pid:
 			active_stack.erase(s_item)
 			s_item.visible = false
 		elif not (s_item is Node3D) and int(s_item.controller_id) == pid:
 			active_stack.erase(s_item)
+	# CR 722.4 / 725.4: Pass Monarch or Initiative if held by eliminated player
+	var fallback_p: int = turn_manager.active_player_id if turn_manager else 1
+	if is_player_eliminated(fallback_p):
+		fallback_p = 0
+		for cand_p in [1, 2, 3, 4]:
+			if not is_player_eliminated(cand_p):
+				fallback_p = cand_p; break
+	if monarch_player_id == pid:
+		set_monarch(fallback_p)
+	if initiative_player_id == pid:
+		initiative_player_id = fallback_p
+	ContinuousEffectsEngine.recalculate_layers(battlefield_lands, battlefield_non_lands, self)
 	zone_manager.update_battlefield_positions(true)
+	zone_manager.update_zone_counters()
 	refresh_command_info_stations()
 	EventBus.notify_stack(active_stack.size())
 
@@ -459,17 +541,9 @@ func set_day_night(state_str: String, from_network: bool = false) -> void:
 	if hud_manager: hud_manager.update_phase_ui()
 	if changed: run_state_based_actions()
 
-func advance_dungeon_for_player(pid: int, dungeon_name: String = "Undercity") -> void:
-	var cur_d: Dictionary = player_dungeons.get(pid, {})
-	if cur_d.is_empty():
-		set_player_dungeon(pid, dungeon_name, 1)
-	else:
-		var next_rm: int = int(cur_d.get("room", 1)) + 1
-		if next_rm > 4:
-			player_dungeons.erase(pid)
-			refresh_command_info_stations()
-		else:
-			set_player_dungeon(pid, str(cur_d.get("name", dungeon_name)), next_rm)
+func advance_dungeon_for_player(pid: int, dungeon_name: String = "") -> void:
+	DungeonManager.venture(self, pid, dungeon_name)
+	refresh_command_info_stations()
 
 func set_player_dungeon(pid: int, dungeon_name: String, room_num: int) -> void:
 	if dungeon_name.is_empty():
@@ -795,8 +869,10 @@ func has_controlled_commander(pid: int) -> bool:
 func modify_life(player_id: int, amount: int, from_network: bool = false) -> void:
 	if amount != 0 and "Life Locked" in player_statuses.get(player_id, []):
 		return
-	if amount > 0 and not RulesReplacementAndStatic.can_player_gain_life(player_id, self):
-		return
+	if amount > 0:
+		if not RulesReplacementAndStatic.can_player_gain_life(player_id, self):
+			return
+		amount = RulesReplacementAndStatic.apply_life_gain_replacements(player_id, amount, self)
 	if amount < 0 and turn_manager and player_id != turn_manager.active_player_id:
 		opponents_lost_life_this_turn = true
 		var act_p := turn_manager.active_player_id
@@ -834,7 +910,16 @@ func _run_queued_sba() -> void:
 	_sba_queued = false
 	run_state_based_actions()
 
+var _is_running_sba: bool = false
+
 func run_state_based_actions() -> void:
+	if _is_running_sba:
+		return
+	_is_running_sba = true
+	_run_state_based_actions_inner()
+	_is_running_sba = false
+
+func _run_state_based_actions_inner() -> void:
 	for st_pid in [1, 2, 3, 4]:
 		if is_player_eliminated(st_pid): continue
 		var has_storied := false
@@ -883,70 +968,48 @@ func run_state_based_actions() -> void:
 			if not ("City's Blessing" in player_statuses.get(pid_a, [])):
 				toggle_player_status(pid_a, "City's Blessing")
 
-	var dead_creatures: Array[Node3D] = []
-	var unattached_auras: Array[Node3D] = []
+	# CR 704.3: Loop core SBAs until no SBA is performed (max 8 iterations)
+	for _sba_iter in range(8):
+		if _sba_iter > 0:
+			ContinuousEffectsEngine.recalculate_layers(battlefield_lands, battlefield_non_lands, self)
+		var sba_did_act := _run_core_sba_pass()
+		if not sba_did_act:
+			break
 
-	for card in battlefield_non_lands + battlefield_lands:
-		if not is_instance_valid(card): continue
-		var type_line := MagicRules.get_card_type_line(card.card_data).to_lower()
-		if "aura" in type_line:
-			var host: Node3D = card.get("attached_to")
-			var enchant_req: String = str(card.parsed_abilities.get("enchant_target", ""))
-			if host == null or not is_instance_valid(host) or not host.is_on_battlefield:
-				unattached_auras.append(card)
-				continue
-			elif MagicRules.has_protection_from(host, card):
-				unattached_auras.append(card)
-				continue
-			elif not enchant_req.is_empty() and not MagicRules.is_legal_target(host, enchant_req, get_card_owner_id(card), card):
-				zone_manager.detach_card(card)
-				continue
-		if "custom_counters" in card and card.custom_counters is Dictionary:
-			var p1_c: int = int(card.custom_counters.get("+1/+1", 0)) + maxi(0, int(card.get("counter_amount")))
-			var m1_c: int = int(card.custom_counters.get("-1/-1", 0)) + maxi(0, -int(card.get("counter_amount")))
-			var ann_c: int = mini(p1_c, m1_c)
-			if ann_c > 0 and card.has_method("modify_counters"):
-				card.custom_counters.erase("+1/+1")
-				card.custom_counters.erase("-1/-1")
-				card.counter_amount = p1_c - m1_c
-				card.plus_counters = card.counter_amount
-				card.refresh_visual_status()
-		if MagicRules.is_creature(card.card_data, 0, card):
-			var tou: int = card.dynamic_toughness
-			var dmg: int = card.marked_damage
-			var is_indestructible: bool = card.has_method("has_keyword") and bool(card.has_keyword("indestructible"))
-			var lethal_damage: bool = (dmg >= tou and tou > 0) or bool(card.get("has_deathtouch_damage"))
-			if lethal_damage and not is_indestructible and card.has_method("get_named_counter") and card.get_named_counter("shield") > 0:
-				card.modify_named_counter("shield", -1)
-				card.marked_damage = 0
-				card.has_deathtouch_damage = false
-				lethal_damage = false
-				card.refresh_visual_status()
-			if tou <= 0 or (lethal_damage and not is_indestructible):
-				dead_creatures.append(card)
-		if "attachments" in card and not card.attachments.is_empty():
-			var card_is_creat := MagicRules.is_creature(card.card_data, 0, card)
-			for att_c in card.attachments.duplicate():
-				if is_instance_valid(att_c) and "equipment" in MagicRules.get_card_type_line(att_c.card_data).to_lower():
-					if not card_is_creat or MagicRules.has_protection_from(card, att_c):
-						zone_manager.detach_card(att_c)
-		if "planeswalker" in type_line:
-			var loy: int = card.get_named_counter("loyalty") if card.has_method("get_named_counter") else 0
-			if loy <= 0:
-				dead_creatures.append(card)
-		if "battle" in type_line:
-			var def_c: int = card.get_named_counter("defense") if card.has_method("get_named_counter") else 0
-			if def_c <= 0:
-				dead_creatures.append(card)
-
-	for aura in unattached_auras:
-		zone_manager.move_to_graveyard(aura)
-
-	for dead in dead_creatures:
-		RulesReplacementAndStatic.snapshot_lki(dead, self)
-		EventBus.notify_die(dead)
-		check_and_queue_triggers("DIE", dead)
-		zone_manager.move_to_graveyard(dead)
+	# CR 903.9a: Commander in Graveyard or Exile moves to Command Zone as a State-Based Action (after DIE triggers fire)
+	var cmd_pools: Array = [
+		[graveyard_stack, "Graveyard", local_player_id],
+		[exile_stack, "Exile", local_player_id]
+	]
+	for op_c in [1, 2, 3, 4]:
+		if op_c != local_player_id:
+			cmd_pools.append([player_graveyards.get(op_c, []), "Graveyard", op_c])
+			cmd_pools.append([player_exile.get(op_c, []), "Exile", op_c])
+	for cp in cmd_pools:
+		var arr_c: Array = cp[0]
+		var z_name_c: String = str(cp[1])
+		var p_c: int = int(cp[2])
+		for c_sba in arr_c.duplicate():
+			if not is_instance_valid(c_sba): continue
+			if c_sba.has_meta("is_commander") and bool(c_sba.get_meta("is_commander")) and not (c_sba.has_meta("cmd_sba_declined") and bool(c_sba.get_meta("cmd_sba_declined"))):
+				if p_c != local_player_id:
+					zone_manager.move_to_command_zone(c_sba)
+				elif not has_meta("_cmd_sba_pending") and hud_manager and hud_manager.has_method("open_choice_popup"):
+					set_meta("_cmd_sba_pending", true)
+					var c_ref: Node3D = c_sba as Node3D
+					hud_manager.open_choice_popup(
+						"COMMANDER ZONE SBA (%s)" % str(c_sba.card_data.get("name", "Commander")).to_upper(),
+						["Move to Command Zone", "Leave in %s" % z_name_c],
+						func(c_idx: int):
+							remove_meta("_cmd_sba_pending")
+							if not is_instance_valid(c_ref): return
+							if c_idx == 0:
+								zone_manager.move_to_command_zone(c_ref)
+							else:
+								c_ref.set_meta("cmd_sba_declined", true)
+							sync_network_state()
+					)
+					break
 
 	# Legend Rule (CR 704.5j, with Mirror Box / Mirror Gallery bypass)
 	if not _legend_rule_pending:
@@ -998,7 +1061,7 @@ func run_state_based_actions() -> void:
 					break
 			var lost_by_poison: bool = int(player_counters.get(pid, {}).get("poison", 0)) >= 10
 			var lost_by_deck: bool = bool(drawn_from_empty_library.get(pid, false))
-			if player_life[pid] <= 0 or lost_by_cmd or lost_by_poison or lost_by_deck:
+			if (player_life[pid] <= 0 or lost_by_cmd or lost_by_poison or lost_by_deck) and can_player_lose(pid):
 				if hud_manager.life_labels.has(pid):
 					hud_manager.life_labels[pid].text = "DEAD"
 				if not is_player_eliminated(pid):
@@ -1009,24 +1072,32 @@ func run_state_based_actions() -> void:
 		if not is_instance_valid(perm_sba) or not perm_sba.is_on_battlefield: continue
 		var tl_sba := MagicRules.get_card_type_line(perm_sba.card_data).to_lower()
 		if "battle" in tl_sba and perm_sba.has_method("get_named_counter"):
+			if "siege" in tl_sba:
+				var b_ctrl_chk: int = get_card_controller_id(perm_sba)
+				var prot_id: int = int(perm_sba.get_meta("battle_protector_id")) if perm_sba.has_meta("battle_protector_id") else -1
+				if prot_id <= 0 or prot_id == b_ctrl_chk or is_player_eliminated(prot_id):
+					var new_prot := -1
+					for op in [1, 2, 3, 4]:
+						if op != b_ctrl_chk and not is_player_eliminated(op):
+							new_prot = op
+							break
+					if new_prot > 0:
+						perm_sba.set_meta("battle_protector_id", new_prot)
+					else:
+						zone_manager.move_to_graveyard(perm_sba)
+						continue
 			if perm_sba.get_named_counter("defense") <= 0 and int(MagicRules.get_card_attribute(perm_sba.card_data, "defense", "0").to_int()) > 0:
 				RulesReplacementAndStatic.snapshot_lki(perm_sba, self)
 				var b_ctrl := get_card_owner_id(perm_sba)
+				if perm_sba.has_meta("battle_protector_id"):
+					perm_sba.remove_meta("battle_protector_id")
 				if MagicRules.has_multiple_faces(perm_sba.card_data):
 					zone_manager.move_to_exile(perm_sba)
 					if perm_sba.has_method("set_active_face"): perm_sba.set_active_face(1)
+					perm_sba.set_meta("owner_player_id", b_ctrl)
 					perm_sba.set_meta("cast_without_paying_mana_cost", true)
-					var b_tl := MagicRules.get_card_type_line(perm_sba.card_data, 1).to_lower()
-					if "instant" in b_tl or "sorcery" in b_tl:
-						exile_stack.erase(perm_sba)
-						zone_manager.move_to_stack(perm_sba)
-					else:
-						exile_stack.erase(perm_sba)
-						perm_sba.is_on_battlefield = true
-						perm_sba.set_meta("owner_player_id", b_ctrl)
-						battlefield_non_lands.append(perm_sba)
-						check_and_queue_triggers("ETB", perm_sba)
-						zone_manager.update_battlefield_positions(true)
+					exile_stack.erase(perm_sba)
+					zone_manager.move_to_stack(perm_sba)
 				else:
 					zone_manager.move_to_graveyard(perm_sba)
 				continue
@@ -1128,7 +1199,13 @@ func _on_blocker_declared_triggers(blocker: Node3D, _attacker: Node3D) -> void:
 
 func _on_damage_dealt_triggers(source: Node3D, target: Variant, amount: int) -> void:
 	if amount > 0 and target is int and is_instance_valid(source):
-		check_and_queue_triggers("COMBAT_DAMAGE_PLAYER", source)
+		set_meta("last_combat_damage_amount", amount)
+		set_meta("last_combat_damage_player_id", int(target))
+		if initiative_player_id > 0 and int(target) == initiative_player_id:
+			var atk_ctrl: int = get_card_controller_id(source)
+			if atk_ctrl > 0 and atk_ctrl != initiative_player_id:
+				set_initiative(atk_ctrl)
+		check_and_queue_triggers("COMBAT_DAMAGE_PLAYER", source, int(target), amount)
 
 func register_delayed_end_step_trigger(effect_raw: String, source_card: Node3D, target_ref: Variant, controller_id: int, only_owners_end_step: bool = false) -> void:
 	delayed_end_step_triggers.append({
@@ -1166,6 +1243,19 @@ func _trigger_saga_chapters(perm: Node3D, lore_val: int) -> void:
 		if lore_val in ch_nums:
 			_push_ability_to_stack(perm, ch_data, "Saga Ch.%d" % lore_val)
 
+func roll_to_visit_attractions(pid: int) -> int:
+	var has_attr := false
+	for p in battlefield_non_lands:
+		if is_instance_valid(p) and p.is_on_battlefield and get_card_controller_id(p) == pid and MagicRules.is_attraction(p.card_data):
+			has_attr = true
+			break
+	if not has_attr: return 0
+	var roll_val: int = roll_3d_die_for_player(pid, 6, "Visit Attractions")
+	if hud_manager and hud_manager.has_method("show_toast"):
+		hud_manager.show_toast("P%d (%s) rolled %d to Visit Attractions!" % [pid, get_player_display_name(pid), roll_val], Color(0.96, 0.78, 0.36, 1.0))
+	check_and_queue_triggers("VISIT", null, pid, roll_val)
+	return roll_val
+
 func advance_sagas_for_player(pid: int) -> void:
 	for perm in battlefield_non_lands.duplicate():
 		if not is_instance_valid(perm) or not perm.is_on_battlefield: continue
@@ -1176,10 +1266,12 @@ func advance_sagas_for_player(pid: int) -> void:
 		var cur_lore: int = perm.get_named_counter("lore") if perm.has_method("get_named_counter") else 1
 		_trigger_saga_chapters(perm, cur_lore)
 
-func check_and_queue_triggers(event_name: String, source_card: Node3D = null, event_player_id: int = -1) -> void:
+func check_and_queue_triggers(event_name: String, source_card: Node3D = null, event_player_id: int = -1, amount_val: int = 0) -> void:
 	if turn_manager and turn_manager.turn_number != _trigger_last_turn:
 		_trigger_last_turn = turn_manager.turn_number
 		_trigger_fire_counts_this_turn.clear()
+	if event_name == "ETB":
+		set_meta("trigger_event_amount", maxi(1, amount_val))
 	var all_permanents := battlefield_lands + battlefield_non_lands
 	var src_valid := source_card != null and is_instance_valid(source_card)
 	var src_type := MagicRules.get_card_type_line(source_card.card_data).to_lower() if src_valid else ""
@@ -1230,11 +1322,16 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				if is_self:
 					if perm == source_card: matched = true
 				elif not ("another" in event_raw and perm == source_card):
+					var is_generic_etb: bool = ("a creature" in event_raw or "an artifact" in event_raw or "a land" in event_raw or "a permanent" in event_raw or "an enchantment" in event_raw or "a planeswalker" in event_raw or "another " in event_raw or "one or more " in event_raw or "creature you" in event_raw or "creatures you" in event_raw or "land you" in event_raw or "lands you" in event_raw or "permanent you" in event_raw or "permanents you" in event_raw or "artifact you" in event_raw or "artifacts you" in event_raw or "enchantment you" in event_raw or "enchantments you" in event_raw or "token" in event_raw or "enters under your control" in event_raw or "enters an opponent" in event_raw)
+					if not is_generic_etb: continue
 					if "you control" in event_raw and src_owner != perm_owner: continue
 					if "an opponent controls" in event_raw and src_owner == perm_owner: continue
 					if not MagicRules.matches_event_type_filter(event_raw, source_card): continue
 					matched = true
-					if "it connives" in str(trig.get("effect_raw", "")).to_lower() or "have it connive" in str(trig.get("effect_raw", "")).to_lower():
+					var eff_etb_l := str(trig.get("effect_raw", "")).to_lower()
+					if "it connives" in eff_etb_l or "have it connive" in eff_etb_l:
+						def_tgt = source_card
+					elif not ("target" in eff_etb_l) and (eff_etb_l.begins_with("it ") or " it " in eff_etb_l or " it." in eff_etb_l or " it," in eff_etb_l or "that creature" in eff_etb_l or "that permanent" in eff_etb_l or "that artifact" in eff_etb_l or "that enchantment" in eff_etb_l or "that land" in eff_etb_l):
 						def_tgt = source_card
 			elif event_name == "DIE" and src_valid and ("dies" in event_raw or "put into a graveyard" in event_raw):
 				if source_card == perm and not ("another" in event_raw):
@@ -1247,6 +1344,7 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				if ("each opponent's draw step" in event_raw or "an opponent's draw step" in event_raw) and perm_owner == turn_manager.active_player_id: continue
 				var eff_ds := str(trig.get("effect_raw", "")).to_lower()
 				if "is untapped" in eff_ds and bool(perm.is_tapped): continue
+				if "is tapped" in eff_ds and not ("is untapped" in eff_ds) and not bool(perm.is_tapped): continue
 				def_tgt = turn_manager.active_player_id
 				matched = true
 			elif event_name == "TRANSFORM" and src_valid and "transforms" in event_raw:
@@ -1310,7 +1408,8 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 					def_tgt = source_card if (not ("target" in eff_l)) else null
 					matched = true
 			elif event_name == "COMBAT_DAMAGE_PLAYER" and src_valid and "combat damage" in event_raw and "player" in event_raw:
-				if perm == source_card or ("creature you control deals combat damage" in event_raw and src_owner == perm_owner):
+				var is_att_cd: bool = ("enchanted creature" in event_raw or "equipped creature" in event_raw) and ("attached_to" in perm and perm.attached_to == source_card)
+				if perm == source_card or is_att_cd or ("creature you control deals combat damage" in event_raw and src_owner == perm_owner):
 					matched = true
 			elif event_name == "CAST" and src_valid:
 				var cast_subj_ok := false
@@ -1385,6 +1484,12 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 					if "noncreature, nonland" in event_raw and (MagicRules.is_creature(source_card.card_data) or MagicRules.is_land(source_card.card_data)): continue
 				matched = true
 				if src_valid: def_tgt = source_card
+			elif event_name == "VISIT" and (str(trig.get("condition_type", "")) == "VISIT" or event_raw == "visit"):
+				var v_pid: int = event_player_id if event_player_id > 0 else turn_manager.active_player_id
+				if perm_owner == v_pid:
+					var lights: Array = perm.card_data.get("attraction_lights", [])
+					if lights.is_empty() or (amount_val in lights):
+						matched = true
 			elif event_name == "CONNIVE" and src_valid and ("connives" in event_raw):
 				var face_n_c := perm_name.split(" // ")[0].strip_edges()
 				var short_n_c := face_n_c.split(",")[0].strip_edges() if "," in face_n_c else face_n_c
@@ -1420,27 +1525,55 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				var iif_cond := event_raw.substr(if_pos + 5).strip_edges()
 				if not iif_cond.is_empty() and not AbilityResolver.evaluate_condition(iif_cond, perm, self, perm_owner):
 					matched = false
+			if matched and " while " in event_raw:
+				var wh_pos := event_raw.find(" while ")
+				var wh_cond := event_raw.substr(wh_pos + 7).strip_edges()
+				if not wh_cond.is_empty() and not AbilityResolver.evaluate_condition(wh_cond, perm, self, perm_owner):
+					matched = false
 
 			if matched:
 				if event_name == "ETB" and src_valid and is_etb_trigger_suppressed(source_card, perm_owner):
 					continue
 				if event_name == "DIE" and src_valid and is_die_trigger_suppressed(source_card):
 					continue
-				var mult := 1
-				if event_name == "ETB" and src_valid:
-					mult = get_etb_trigger_multiplier(source_card, perm_owner)
-				elif event_name == "DIE" and src_valid:
-					mult = get_die_trigger_multiplier(source_card)
 				var t_key := "%d|%s" % [perm.get_instance_id(), event_name]
 				var t_cnt := int(_trigger_fire_counts_this_turn.get(t_key, 0))
 				var trig_eff_l := str(trig.get("effect_raw", "")).to_lower()
 				var max_per_turn := 1 if ("only once each turn" in event_raw or "only once each turn" in trig_eff_l) else 16
 				if t_cnt >= max_per_turn:
 					continue
+				var mult := 1 if max_per_turn == 1 else get_trigger_multiplier(perm, perm_owner, event_name, source_card)
 				_trigger_fire_counts_this_turn[t_key] = t_cnt + 1
 				for _m_i in range(mult):
 					collected_by_pid[perm_owner].append({"perm": perm, "trig": trig, "def_tgt": def_tgt})
 
+	if _trigger_batch_depth > 0:
+		for pid_b in [1, 2, 3, 4]:
+			var arr_b: Array = collected_by_pid.get(pid_b, [])
+			if not arr_b.is_empty():
+				(_trigger_batch_collected[pid_b] as Array).append_array(arr_b)
+		return
+	_flush_collected_triggers_apnap(collected_by_pid)
+
+var _trigger_batch_depth: int = 0
+var _trigger_batch_collected: Dictionary = {1: [], 2: [], 3: [], 4: []}
+
+func begin_trigger_batch() -> void:
+	if _trigger_batch_depth == 0:
+		_trigger_batch_collected = {1: [], 2: [], 3: [], 4: []}
+	_trigger_batch_depth += 1
+
+func flush_trigger_batch() -> void:
+	if _trigger_batch_depth <= 0:
+		return
+	_trigger_batch_depth -= 1
+	if _trigger_batch_depth > 0:
+		return
+	var batch_copy: Dictionary = {1: (_trigger_batch_collected[1] as Array).duplicate(), 2: (_trigger_batch_collected[2] as Array).duplicate(), 3: (_trigger_batch_collected[3] as Array).duplicate(), 4: (_trigger_batch_collected[4] as Array).duplicate()}
+	_trigger_batch_collected = {1: [], 2: [], 3: [], 4: []}
+	_flush_collected_triggers_apnap(batch_copy)
+
+func _flush_collected_triggers_apnap(collected_by_pid: Dictionary) -> void:
 	# Push in APNAP order (Active Player first, then clockwise)
 	var apnap_order: Array[int] = []
 	var cur_p: int = turn_manager.active_player_id
@@ -1456,20 +1589,41 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 	if any_queued and turn_manager:
 		turn_manager.invalidate_auto_pass()
 		turn_manager.priority_player_id = turn_manager.active_player_id
-	for pid in apnap_order:
-		var arr: Array = collected_by_pid.get(pid, [])
-		if arr.is_empty(): continue
-		if pid == local_player_id and arr.size() >= 2 and hud_manager and hud_manager.has_method("open_trigger_order_popup"):
-			hud_manager.open_trigger_order_popup(arr, func(ordered_arr: Array):
-				for item in ordered_arr:
-					if is_instance_valid(item["perm"]):
-						_push_ability_to_stack(item["perm"], item["trig"], "Triggered", item["def_tgt"])
-			)
-		else:
-			for item in arr:
-				_push_ability_to_stack(item["perm"], item["trig"], "Triggered", item["def_tgt"])
+	_push_apnap_triggers_sequentially(apnap_order, collected_by_pid, 0)
 
-func _push_ability_to_stack(source_card: Node3D, ability_data: Dictionary, ability_type: String, default_target: Variant = null) -> void:
+func _push_apnap_triggers_sequentially(apnap_order: Array[int], collected_by_pid: Dictionary, p_idx: int) -> void:
+	if p_idx >= apnap_order.size():
+		return
+	var pid: int = apnap_order[p_idx]
+	var arr: Array = collected_by_pid.get(pid, [])
+	if arr.is_empty():
+		_push_apnap_triggers_sequentially(apnap_order, collected_by_pid, p_idx + 1)
+		return
+	if pid == local_player_id and arr.size() >= 2 and DisplayServer.get_name() != "headless" and hud_manager and hud_manager.has_method("open_trigger_order_popup"):
+		hud_manager.open_trigger_order_popup(arr, func(ordered_arr: Array):
+			_push_player_triggers_sequentially(ordered_arr, 0, func():
+				_push_apnap_triggers_sequentially(apnap_order, collected_by_pid, p_idx + 1)
+			)
+		)
+	else:
+		_push_player_triggers_sequentially(arr, 0, func():
+			_push_apnap_triggers_sequentially(apnap_order, collected_by_pid, p_idx + 1)
+		)
+
+func _push_player_triggers_sequentially(items: Array, idx: int, on_done: Callable) -> void:
+	if idx >= items.size():
+		if on_done.is_valid(): on_done.call()
+		return
+	var item: Dictionary = items[idx]
+	var perm_v: Variant = item.get("perm", null)
+	if not (perm_v is Node3D and is_instance_valid(perm_v)):
+		_push_player_triggers_sequentially(items, idx + 1, on_done)
+		return
+	_push_ability_to_stack(perm_v as Node3D, item["trig"], "Triggered", item["def_tgt"], func():
+		_push_player_triggers_sequentially(items, idx + 1, on_done)
+	)
+
+func _push_ability_to_stack(source_card: Node3D, ability_data: Dictionary, ability_type: String, default_target: Variant = null, on_pushed: Callable = Callable()) -> void:
 	var effect_raw: String = str(ability_data.get("effect_raw", ""))
 	var ctrl_id: int = get_card_owner_id(source_card)
 	var eff_l := effect_raw.to_lower()
@@ -1482,19 +1636,24 @@ func _push_ability_to_stack(source_card: Node3D, ability_data: Dictionary, abili
 		if req_cnt > 0 and not req.is_empty() and MagicRules.count_legal_targets(req, ctrl_id, self, source_card) < req_cnt:
 			if hud_manager:
 				hud_manager.show_toast("%s trigger has no legal targets — fizzled" % str(source_card.card_data.get("name", "Trigger")), Color(0.95, 0.65, 0.30, 1.0))
+			if on_pushed.is_valid(): on_pushed.call()
 			return
 		if ctrl_id == local_player_id:
 			hud_manager.start_generic_targeting("SELECT TARGET (%s) — %s" % [req.to_upper() if not req.is_empty() else "ANY", str(source_card.card_data.get("name", "Card"))], func(chosen_target):
 				_finalize_push_ability_to_stack(source_card, ability_data, ability_type, chosen_target)
+				if on_pushed.is_valid(): on_pushed.call()
 			, req, source_card, effect_raw)
 			return
 		elif ai_controller:
 			var ai_tgt = ai_controller.pick_ai_target(ctrl_id, req if not req.is_empty() else eff_l)
 			if ai_tgt == null and req_cnt > 0:
+				if on_pushed.is_valid(): on_pushed.call()
 				return
 			_finalize_push_ability_to_stack(source_card, ability_data, ability_type, ai_tgt)
+			if on_pushed.is_valid(): on_pushed.call()
 			return
 	_finalize_push_ability_to_stack(source_card, ability_data, ability_type, default_target)
+	if on_pushed.is_valid(): on_pushed.call()
 
 func _finalize_push_ability_to_stack(source_card: Node3D, ability_data: Dictionary, ability_type: String, target_ref: Variant) -> void:
 	var stack_obj := StackObject.new()
@@ -1526,6 +1685,9 @@ func _finalize_push_ability_to_stack(source_card: Node3D, ability_data: Dictiona
 			return
 	active_stack.append(stack_obj)
 	turn_manager.priority_passes_count = 0
+	if stack_obj.controller_id != local_player_id and turn_manager and turn_manager.has_method("break_yield_on_threat"):
+		var tgt_me: bool = (stack_obj.target_ref is int and int(stack_obj.target_ref) == local_player_id) or (stack_obj.target_ref is Node3D and is_instance_valid(stack_obj.target_ref) and get_card_controller_id(stack_obj.target_ref as Node3D) == local_player_id)
+		turn_manager.break_yield_on_threat("Targeted by opponent!" if tgt_me else "Opponent added to the stack")
 	event_ledger.log_event(GameEventLedger.EventType.STACK_PUSHED, {"kind": "ability", "player_id": stack_obj.controller_id, "card_name": stack_obj.name, "effect_text": stack_obj.effect_text.strip_edges().replace("\n", " "), "target_desc": describe_target_for_log(stack_obj.target_ref)})
 	zone_manager.update_zone_counters()
 	EventBus.notify_stack(active_stack.size())
@@ -1629,9 +1791,12 @@ func resolve_top_stack_card() -> void:
 		if chosen_target is Array and not target_req.is_empty():
 			var legal_tgts: Array = []
 			var caster_pid := get_card_owner_id(card_node)
-			for t_cand in chosen_target:
+			var pos_reqs: Array = card_node.get_meta("target_requirements") if card_node.has_meta("target_requirements") and card_node.get_meta("target_requirements") is Array else []
+			for t_idx in range(chosen_target.size()):
+				var t_cand = chosen_target[t_idx]
+				var req_i: String = str(pos_reqs[t_idx]) if t_idx < pos_reqs.size() else target_req
 				if t_cand is Node3D and is_instance_valid(t_cand):
-					if MagicRules.is_legal_target(t_cand, target_req, caster_pid, card_node):
+					if MagicRules.is_legal_target(t_cand, req_i, caster_pid, card_node):
 						legal_tgts.append(t_cand)
 				elif t_cand is int and not is_player_eliminated(int(t_cand)):
 					legal_tgts.append(t_cand)
@@ -1804,6 +1969,119 @@ func resolve_top_stack_card() -> void:
 			run_state_based_actions()
 			return
 
+		var copy_spec: Dictionary = _parse_etb_copy_spec(oracle_text.to_lower())
+		if not copy_spec.is_empty():
+			var etb_owner_c: int = get_card_owner_id(card_node)
+			var copy_cands: Array[Node3D] = []
+			for cand_p in battlefield_non_lands + battlefield_lands:
+				if not is_instance_valid(cand_p) or cand_p == card_node: continue
+				if MagicRules.matches_permanent_filter(cand_p, str(copy_spec.get("filter_req", "creature")), etb_owner_c, card_node):
+					copy_cands.append(cand_p)
+			if not copy_cands.is_empty():
+				if etb_owner_c != local_player_id or DisplayServer.get_name() == "headless" or has_meta("is_soak_test") or hud_manager == null or not hud_manager.has_method("open_choice_popup"):
+					var best_c: Node3D = copy_cands[0]
+					var best_score: float = -1.0
+					for cp in copy_cands:
+						var sc_v: float = float(cp.card_data.get("cmc", 0.0)) + (float(cp.get("dynamic_power")) if "dynamic_power" in cp else 0.0) * 0.5
+						if sc_v > best_score:
+							best_score = sc_v
+							best_c = cp
+					_apply_etb_copy_target(card_node, best_c, copy_spec)
+					_finish_permanent_etb_resolution(card_node, face_idx)
+					return
+				else:
+					var c_opts: Array[String] = []
+					for cp in copy_cands:
+						var cp_name := str(cp.card_data.get("name", "Permanent"))
+						var cp_ctrl := get_card_controller_id(cp)
+						var cp_who := "You" if cp_ctrl == etb_owner_c else ("P%d" % cp_ctrl)
+						if MagicRules.is_creature(cp.card_data, 0, cp):
+							c_opts.append("%s (%d/%d — %s)" % [cp_name, int(cp.dynamic_power), int(cp.dynamic_toughness), cp_who])
+						else:
+							c_opts.append("%s (%s)" % [cp_name, cp_who])
+					if bool(copy_spec.get("is_optional", true)):
+						c_opts.append("Do Not Copy (Enter Normally)")
+					var c_host := card_node
+					hud_manager.open_choice_popup("CHOOSE COPY — %s" % str(card_node.card_data.get("name", "Clone")).to_upper(), c_opts, func(c_idx: int):
+						if not is_instance_valid(c_host): return
+						if c_idx >= 0 and c_idx < copy_cands.size():
+							_apply_etb_copy_target(c_host, copy_cands[c_idx], copy_spec)
+						_finish_permanent_etb_resolution(c_host, face_idx)
+					)
+					return
+		_finish_permanent_etb_resolution(card_node, face_idx)
+		return
+	EventBus.play_sfx("resolve")
+	sync_network_state()
+	event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": card_node.card_data.get("name", "")})
+	run_state_based_actions()
+
+func _parse_etb_copy_spec(face_lower: String) -> Dictionary:
+	var marker := ""
+	for m_cand in ["enters the battlefield as a copy of ", "enter the battlefield as a copy of ", "enters as a copy of ", "enter as a copy of "]:
+		if m_cand in face_lower:
+			marker = m_cand
+			break
+	if marker.is_empty():
+		return {}
+	var pos := face_lower.find(marker) + marker.length()
+	var rest := face_lower.substr(pos).strip_edges()
+	var filter_raw := rest
+	var except_str := ""
+	var exc_idx := rest.find(", except ")
+	var dot_idx := rest.find(".")
+	if exc_idx != -1 and (dot_idx == -1 or exc_idx < dot_idx):
+		filter_raw = rest.substr(0, exc_idx).strip_edges()
+		except_str = rest.substr(exc_idx + 9).strip_edges()
+		if "." in except_str:
+			except_str = except_str.substr(0, except_str.find(".")).strip_edges()
+	elif dot_idx != -1:
+		filter_raw = rest.substr(0, dot_idx).strip_edges()
+	for art_p in ["any ", "an ", "a "]:
+		if filter_raw.begins_with(art_p):
+			filter_raw = filter_raw.substr(art_p.length()).strip_edges()
+			break
+	filter_raw = filter_raw.replace(" on the battlefield", "").strip_edges()
+	if filter_raw.is_empty():
+		filter_raw = "creature"
+	var extra_kws: Array[String] = []
+	for kw in ["flying", "haste", "trample", "vigilance", "deathtouch", "lifelink", "first strike", "double strike", "menace", "reach", "hexproof", "indestructible"]:
+		if ("has " + kw) in except_str or ("gains " + kw) in except_str:
+			extra_kws.append(kw)
+	var extra_types := ""
+	var et_rx := MagicRules.rx("is (?:an? )?([a-z]+) in addition to its other types")
+	var et_m := et_rx.search(except_str)
+	if et_m:
+		extra_types = et_m.get_string(1).capitalize()
+	var non_leg := ("isn't legendary" in except_str or "not legendary" in except_str)
+	return {
+		"filter_req": filter_raw,
+		"is_optional": ("you may" in face_lower),
+		"nonlegendary": non_leg,
+		"extra_types": extra_types,
+		"extra_keywords": extra_kws
+	}
+
+func _apply_etb_copy_target(card_node: Node3D, chosen_perm: Node3D, spec: Dictionary) -> void:
+	if not is_instance_valid(card_node) or not is_instance_valid(chosen_perm): return
+	card_node.set_meta("copy_of_card_data", chosen_perm.card_data.duplicate(true))
+	if bool(spec.get("nonlegendary", false)):
+		card_node.set_meta("copy_except_nonlegendary", true)
+	var ext_t := str(spec.get("extra_types", ""))
+	if not ext_t.is_empty():
+		card_node.set_meta("copy_except_extra_types", ext_t)
+	var ext_kws: Array = spec.get("extra_keywords", [])
+	if not ext_kws.is_empty():
+		card_node.set_meta("copy_except_extra_keywords", ext_kws)
+	ContinuousEffectsEngine._apply_layer_1_copies([card_node])
+	if card_node.has_method("refresh_visual_status"):
+		card_node.refresh_visual_status()
+
+func _finish_permanent_etb_resolution(card_node: Node3D, face_idx: int) -> void:
+	if not is_instance_valid(card_node): return
+	var type_line := MagicRules.get_card_type_line(card_node.card_data, face_idx).to_lower()
+	var oracle_text: String = str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx))
+	if true:
 		var global_trans := card_node.global_transform
 		var l_anc: Node3D = player_stations[local_player_id]["lands_anchor"] if player_stations.has(local_player_id) else self
 		card_node.reparent(l_anc, true)
@@ -2068,6 +2346,26 @@ func resolve_top_stack_card() -> void:
 				card_node.remove_meta("phyrexian_life_paid_count")
 			if start_loy > 0:
 				card_node.modify_named_counter("loyalty", start_loy)
+		if MagicRules.is_battle(card_node.card_data, face_idx) and card_node.has_method("modify_named_counter"):
+			var start_def: int = str(MagicRules.get_card_attribute(card_node.card_data, "defense", "0", face_idx)).to_int()
+			if start_def > 0:
+				card_node.modify_named_counter("defense", start_def)
+			if MagicRules.is_siege(card_node.card_data, face_idx):
+				var opps_b: Array[int] = []
+				for op_b in [1, 2, 3, 4]:
+					if op_b != etb_owner and not is_player_eliminated(op_b):
+						opps_b.append(op_b)
+				if not opps_b.is_empty():
+					card_node.set_meta("battle_protector_id", opps_b[0])
+					if opps_b.size() >= 2 and etb_owner == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+						var prot_opts: Array[String] = []
+						for op_b in opps_b:
+							prot_opts.append(get_player_display_name(op_b))
+						var b_ref := card_node
+						hud_manager.open_choice_popup("CHOOSE PROTECTOR — %s" % str(card_node.card_data.get("name", "Siege")).to_upper(), prot_opts, func(p_idx: int):
+							if is_instance_valid(b_ref) and p_idx >= 0 and p_idx < opps_b.size():
+								b_ref.set_meta("battle_protector_id", opps_b[p_idx])
+						)
 
 		if "land" in type_line: battlefield_lands.append(card_node)
 		elif card_node.get("attached_to") == null: battlefield_non_lands.append(card_node)
@@ -2156,18 +2454,7 @@ func resolve_top_stack_card() -> void:
 			card_node.unlocked_rooms = [face_idx]
 			AbilityResolver.execute_effect_text(oracle_text, card_node, null, self)
 
-		if "enters as a copy of" in face_lower or "enters the battlefield as a copy of" in face_lower:
-			var p_owner := get_card_owner_id(card_node)
-			if p_owner != local_player_id:
-				var best_c = ai_controller.pick_ai_target(p_owner, "creature")
-				if best_c is Node3D and is_instance_valid(best_c):
-					card_node.set_meta("copy_of_card_data", best_c.card_data.duplicate(true))
-			else:
-				hud_manager.start_generic_targeting("CHOOSE CREATURE TO COPY", func(copy_tgt):
-					if copy_tgt is Node3D and is_instance_valid(copy_tgt):
-						card_node.set_meta("copy_of_card_data", copy_tgt.card_data.duplicate(true))
-						run_state_based_actions()
-				, "creature", card_node)
+
 
 		if card_node.has_meta("cast_prototype") and bool(card_node.get_meta("cast_prototype")):
 			var proto_pt := str(card_node.parsed_abilities.get("prototype_pt", ""))
@@ -2279,7 +2566,7 @@ func _reorder_hand_card(card_node: Node3D, dir: int) -> void:
 	hand_cards.remove_at(idx)
 	hand_cards.insert(new_idx, card_node)
 	zone_manager.update_hand_positions(true)
-	EventBus.play_sfx("draw")
+	EventBus.play_sfx("reorder")
 
 func is_etb_trigger_suppressed(entering_card: Node3D, perm_owner: int) -> bool:
 	if RulesReplacementAndStatic.are_etb_triggers_suppressed(entering_card, self): return true
@@ -2296,18 +2583,114 @@ func is_etb_trigger_suppressed(entering_card: Node3D, perm_owner: int) -> bool:
 			if is_art and "artifacts" in ol and "entering" in ol: return true
 	return false
 
-func get_etb_trigger_multiplier(entering_card: Node3D, perm_owner: int) -> int:
+func get_trigger_multiplier(perm: Node3D, perm_owner: int, event_name: String, source_card: Node3D = null) -> int:
 	var mult := 1
-	var is_creat := MagicRules.is_creature(entering_card.card_data)
-	var is_art := "artifact" in MagicRules.get_card_type_line(entering_card.card_data).to_lower()
+	var src_valid := source_card != null and is_instance_valid(source_card)
+	var src_tl := MagicRules.get_effective_type_line(source_card.card_data, 0, source_card).to_lower() if src_valid else ""
+	var src_is_creat := MagicRules.is_creature(source_card.card_data, 0, source_card) if src_valid else false
+	var src_is_art := "artifact" in src_tl
+	var src_is_ench := "enchantment" in src_tl
+	var src_is_land := MagicRules.is_land(source_card.card_data) if src_valid else false
+	var src_is_pw := MagicRules.is_planeswalker(source_card.card_data) if src_valid else false
+	var src_is_ch := MagicRules.has_changeling(source_card.card_data, 0, source_card) and src_is_creat if src_valid else false
+	var perm_valid := perm != null and is_instance_valid(perm)
+	var perm_tl := MagicRules.get_effective_type_line(perm.card_data, 0, perm).to_lower() if perm_valid else ""
+	var perm_is_creat := MagicRules.is_creature(perm.card_data, 0, perm) if perm_valid else false
+	var perm_is_ch := MagicRules.has_changeling(perm.card_data, 0, perm) and perm_is_creat if perm_valid else false
 	for p in battlefield_lands + battlefield_non_lands:
 		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		if p.has_meta("phased_out") and bool(p.get_meta("phased_out")): continue
 		if get_card_controller_id(p) != perm_owner: continue
-		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
-		if "triggers an additional time" in ol and "entering" in ol:
-			if "permanent" in ol or (is_creat and "creature" in ol) or (is_art and "artifact" in ol):
-				mult += 1
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if not ("triggers an additional time" in ol): continue
+		for ln in ol.split("\n"):
+			if not ("triggers an additional time" in ln): continue
+			if "triggered ability of another " in ln and p == perm: continue
+			if "of the chosen type" in ln:
+				var chosen_t := str(p.get_meta("chosen_creature_type")).to_lower() if p.has_meta("chosen_creature_type") else ""
+				if not chosen_t.is_empty() and perm_valid and (not ("creature" in ln) or perm_is_creat) and (chosen_t in perm_tl or perm_is_ch):
+					mult += 1
+				continue
+			if "triggered ability of a legendary " in ln:
+				if perm_valid and ("legendary" in perm_tl) and (not ("creature" in ln) or perm_is_creat):
+					mult += 1
+				continue
+			if "entering" in ln:
+				if event_name == "ETB" and src_valid:
+					if "you control entering" in ln and get_card_controller_id(source_card) != perm_owner: continue
+					var etb_ok := false
+					if "legendary" in ln and "artifact" in ln:
+						etb_ok = ("legendary" in src_tl) or src_is_art
+					elif "permanent" in ln:
+						etb_ok = true
+					else:
+						if src_is_creat and "creature" in ln: etb_ok = true
+						if src_is_art and "artifact" in ln: etb_ok = true
+						if src_is_ench and "enchantment" in ln: etb_ok = true
+						if src_is_land and "land" in ln: etb_ok = true
+						if src_is_pw and "planeswalker" in ln: etb_ok = true
+						if not etb_ok:
+							for sub_k in ["wizard", "shaman", "elf", "goblin", "zombie", "dragon", "angel", "sliver", "ally", "pirate", "knight", "soldier", "cleric", "rogue", "warrior", "merfolk", "vampire", "beast", "elemental", "human", "spirit", "cat", "bird", "snake", "dinosaur", "artificer", "druid", "monk", "assassin", "ninja", "samurai"]:
+								if sub_k in ln and (sub_k in src_tl or src_is_ch):
+									etb_ok = true; break
+					if etb_ok: mult += 1
+				continue
+			if "dying" in ln or "put into a graveyard" in ln or "leaves the battlefield" in ln or "leaving the battlefield" in ln:
+				if (event_name == "DIE" or event_name == "LTB") and src_valid:
+					var ltb_ok := false
+					if "legendary" in ln and "artifact" in ln:
+						ltb_ok = ("legendary" in src_tl) or src_is_art
+					elif "permanent" in ln:
+						ltb_ok = true
+					elif "creature" in ln and src_is_creat:
+						ltb_ok = true
+					elif "artifact" in ln and src_is_art:
+						ltb_ok = true
+					if ltb_ok: mult += 1
+				continue
+			if "attacking" in ln or "attacks" in ln:
+				if event_name == "ATTACK" and src_valid and (src_is_creat or "permanent" in ln):
+					mult += 1
+				continue
+			if "gaining life" in ln or "gain life" in ln:
+				if event_name == "LIFE_GAIN":
+					mult += 1
+				continue
+			if "drawing a card" in ln or "draw a card" in ln:
+				if event_name == "DRAW":
+					mult += 1
+				continue
+			if "discarding" in ln:
+				if event_name == "DISCARD":
+					mult += 1
+				continue
+			if "becomes tapped" in ln or "tapping" in ln:
+				if event_name == "BECOMES_TAPPED":
+					mult += 1
+				continue
+			if ("putting" in ln or "placed" in ln) and "counter" in ln:
+				if event_name == "COUNTER_ADDED":
+					mult += 1
+				continue
+			if ("cast" in ln or "copy" in ln) and ("instant" in ln or "sorcery" in ln or "spell" in ln):
+				if (event_name == "CAST" or event_name == "SPELL_COPIED") and src_valid:
+					var sp_ok := false
+					if "instant or sorcery" in ln: sp_ok = ("instant" in src_tl) or ("sorcery" in src_tl)
+					elif "instant" in ln: sp_ok = ("instant" in src_tl)
+					elif "sorcery" in ln: sp_ok = ("sorcery" in src_tl)
+					elif "noncreature" in ln: sp_ok = not ("creature" in src_tl)
+					else: sp_ok = true
+					if sp_ok: mult += 1
+				continue
+			if "triggered ability of " in ln and perm_valid:
+				for sub_k2 in ["wizard", "shaman", "elf", "goblin", "zombie", "dragon", "angel", "sliver", "ally", "pirate", "knight", "soldier", "cleric", "rogue", "warrior", "merfolk", "vampire", "beast", "elemental", "human", "spirit", "cat", "bird", "snake", "dinosaur", "artificer", "druid", "monk", "assassin", "ninja", "samurai"]:
+					if sub_k2 in ln and (sub_k2 in perm_tl or perm_is_ch):
+						mult += 1; break
 	return mult
+
+func get_etb_trigger_multiplier(entering_card: Node3D, perm_owner: int) -> int:
+	return get_trigger_multiplier(entering_card, perm_owner, "ETB", entering_card)
 
 func is_die_trigger_suppressed(dying_card: Node3D) -> bool:
 	if not is_instance_valid(dying_card): return false
@@ -2319,15 +2702,9 @@ func is_die_trigger_suppressed(dying_card: Node3D) -> bool:
 			return true
 	return false
 
-func get_die_trigger_multiplier(dying_card: Node3D) -> int:
-	var mult := 1
-	var is_creat := MagicRules.is_creature(dying_card.card_data)
-	for p in battlefield_lands + battlefield_non_lands:
-		if not is_instance_valid(p) or not p.is_on_battlefield: continue
-		var ol := str(MagicRules.get_card_attribute(p.card_data, "oracle_text", "")).to_lower()
-		if "creature dying" in ol and "triggers an additional time" in ol and is_creat:
-			mult += 1
-	return mult
+func get_die_trigger_multiplier(dying_card: Node3D, perm_owner: int = -1) -> int:
+	var owner_chk := perm_owner if perm_owner > 0 else get_card_owner_id(dying_card)
+	return get_trigger_multiplier(dying_card, owner_chk, "DIE", dying_card)
 
 func is_activated_ability_suppressed(card_node: Node3D) -> bool:
 	if not is_instance_valid(card_node) or not card_node.is_on_battlefield: return false
@@ -2383,116 +2760,208 @@ func _input(event: InputEvent) -> void:
 				open_popup.hide()
 				vp.set_input_as_handled()
 
+const KEYBINDS_PATH := "user://keybinds.json"
+const KEYBIND_ORDER: Array[String] = [
+	"pass_priority", "pass_turn", "auto_yield", "undo",
+	"interact_card", "attack_block_card", "cycle_attacker",
+	"view_graveyard", "view_exile", "view_command_zone",
+	"view_log", "view_trackers", "cycle_seat_camera", "reset_camera"
+]
+const DEFAULT_KEYBINDS: Dictionary = {
+	"pass_priority": KEY_SPACE,
+	"pass_turn": KEY_P,
+	"auto_yield": KEY_F6,
+	"undo": KEY_Z,
+	"interact_card": KEY_F,
+	"attack_block_card": KEY_A,
+	"cycle_attacker": KEY_TAB,
+	"view_graveyard": KEY_G,
+	"view_exile": KEY_E,
+	"view_command_zone": KEY_C,
+	"view_log": KEY_L,
+	"view_trackers": KEY_K,
+	"cycle_seat_camera": KEY_V,
+	"reset_camera": KEY_HOME
+}
+const KEYBIND_LABELS: Dictionary = {
+	"pass_priority": "Pass Priority / Continue",
+	"pass_turn": "Pass Turn (Until End Step)",
+	"auto_yield": "Toggle Auto-Yield (F6)",
+	"undo": "Undo Last Action / Mana Tap",
+	"interact_card": "Play / Activate Hovered Card",
+	"attack_block_card": "Attack / Block / Target Hovered",
+	"cycle_attacker": "Cycle Next Attacker",
+	"view_graveyard": "View Graveyard",
+	"view_exile": "View Exile",
+	"view_command_zone": "View Command Zone",
+	"view_log": "Toggle Match Event Log",
+	"view_trackers": "Toggle Table Trackers",
+	"cycle_seat_camera": "Cycle Seat Camera",
+	"reset_camera": "Reset Camera to Your Seat"
+}
+var keybinds: Dictionary = {}
+var _camera_cycle_pid: int = 1
+
+func _load_keybinds() -> void:
+	keybinds = DEFAULT_KEYBINDS.duplicate(true)
+	if FileAccess.file_exists(KEYBINDS_PATH):
+		var f := FileAccess.open(KEYBINDS_PATH, FileAccess.READ)
+		if f:
+			var j := JSON.new()
+			if j.parse(f.get_as_text()) == OK and j.get_data() is Dictionary:
+				var d: Dictionary = j.get_data()
+				for act_k in DEFAULT_KEYBINDS.keys():
+					if d.has(act_k) and int(d[act_k]) > 0:
+						keybinds[act_k] = int(d[act_k])
+
+func _save_keybinds() -> void:
+	var f := FileAccess.open(KEYBINDS_PATH, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(keybinds))
+
+func get_keybind(action_id: String) -> int:
+	return int(keybinds.get(action_id, DEFAULT_KEYBINDS.get(action_id, 0)))
+
+func set_keybind(action_id: String, new_keycode: int) -> void:
+	if not DEFAULT_KEYBINDS.has(action_id) or new_keycode <= 0 or new_keycode == KEY_ESCAPE:
+		return
+	var old_kc: int = get_keybind(action_id)
+	for other_act in keybinds.keys():
+		if other_act != action_id and int(keybinds[other_act]) == new_keycode:
+			keybinds[other_act] = old_kc
+	keybinds[action_id] = new_keycode
+	_save_keybinds()
+
+func reset_keybinds() -> void:
+	keybinds = DEFAULT_KEYBINDS.duplicate(true)
+	_save_keybinds()
+
+func _trigger_modal_number_shortcut(num_idx: int) -> bool:
+	var candidate_names := ["GenericChoiceUI", "ModalChoiceUI", "FaceChoiceUI", "ManaPopupUI", "ActivatedAbilitiesUI", "TriggerOrderUI"]
+	for m_name in candidate_names:
+		var modal := get_node_or_null(m_name)
+		if modal and is_instance_valid(modal) and not modal.is_queued_for_deletion():
+			var btns: Array[Button] = []
+			_collect_visible_buttons(modal, btns)
+			if num_idx >= 0 and num_idx < btns.size():
+				btns[num_idx].pressed.emit()
+				return true
+			return false
+	return false
+
+func _collect_visible_buttons(root_n: Node, out_btns: Array[Button]) -> void:
+	for ch in root_n.get_children():
+		if ch is Button and (ch as Button).visible and not (ch as Button).disabled:
+			out_btns.append(ch as Button)
+		else:
+			_collect_visible_buttons(ch, out_btns)
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventJoypadButton and event.pressed:
 		_handle_joypad_button(event.button_index)
 		return
-	if not (event is InputEventKey and event.pressed): return
+	if not (event is InputEventKey and event.pressed) or event.echo: return
 	var k: int = event.keycode
+	var kb_ui := get_node_or_null("KeybindsUI")
+	if kb_ui and is_instance_valid(kb_ui) and kb_ui.has_meta("_keybind_listening"):
+		return
+	var fo := get_viewport().gui_get_focus_owner()
+	if fo is LineEdit or fo is TextEdit:
+		if k == KEY_ESCAPE:
+			fo.release_focus()
+			get_viewport().set_input_as_handled()
+		return
 
-	match k:
-		KEY_SPACE:
-			if hud_manager.phase_ui_label:
-				turn_manager.request_primary_action()
-				get_viewport().set_input_as_handled()
-			return
-		KEY_TAB:
-			if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
-				combat_manager.cycle_next_attacker()
-				get_viewport().set_input_as_handled()
-			return
-		KEY_P:
-			turn_manager.pass_until_end_step = false
-			turn_manager.advance_turn_phase(true)
+	if k == KEY_ESCAPE:
+		var closed_anything: bool = handle_escape_or_backdrop_cancel()
+		if not closed_anything and game_started and not mulligan_phase_active and hud_manager:
+			hud_manager.toggle_settings_menu()
+		get_viewport().set_input_as_handled()
+		return
+
+	if k >= KEY_1 and k <= KEY_9:
+		if _trigger_modal_number_shortcut(k - KEY_1):
 			get_viewport().set_input_as_handled()
 			return
-		KEY_BACKSPACE:
-			empty_mana_pool()
-			get_viewport().set_input_as_handled()
-			return
-		KEY_F:
-			hud_manager.open_zone_viewer("Library (Tutor)", library_stack)
-			get_viewport().set_input_as_handled()
-			return
-		KEY_G:
-			if hovered_card == null:
-				hud_manager.open_zone_viewer("Graveyard", graveyard_stack)
-				get_viewport().set_input_as_handled()
-				return
-		KEY_E:
-			if hovered_card == null:
-				hud_manager.open_zone_viewer("Exile", exile_stack)
-				get_viewport().set_input_as_handled()
-				return
-		KEY_ENTER:
-			resolve_top_stack_card()
-			get_viewport().set_input_as_handled()
-			return
-		KEY_ESCAPE:
-			close_top_modal_or_cancel()
+	if k >= KEY_KP_1 and k <= KEY_KP_9:
+		if _trigger_modal_number_shortcut(k - KEY_KP_1):
 			get_viewport().set_input_as_handled()
 			return
 
-	match k:
-		KEY_Z:
-			undo_last_action(); get_viewport().set_input_as_handled()
-		KEY_D:
-			if turn_manager.is_local_player_turn(): zone_manager.draw_card(); get_viewport().set_input_as_handled()
-		KEY_U:
-			if turn_manager.is_local_player_turn():
-				if hovered_card and hovered_card.is_on_battlefield: zone_manager.untap_single_card(hovered_card)
-				else: zone_manager.untap_all(local_player_id)
-				get_viewport().set_input_as_handled()
-		KEY_S:
-			if turn_manager.is_local_player_turn(): zone_manager.shuffle_library(); get_viewport().set_input_as_handled()
-		KEY_T:
-			if not hovered_card and turn_manager.is_local_player_turn():
-				hud_manager.open_token_spawner(); get_viewport().set_input_as_handled()
-			elif hovered_card and hovered_card.is_on_battlefield:
-				_on_card_clicked_on_battlefield(hovered_card, MOUSE_BUTTON_LEFT); get_viewport().set_input_as_handled()
+	if is_decision_popup_open():
+		return
 
-	if hovered_card:
-		match k:
-			KEY_E: zone_manager.move_to_exile(hovered_card); get_viewport().set_input_as_handled()
-			KEY_Y:
-				if turn_manager.is_local_player_turn(): spawn_token_copy(hovered_card); get_viewport().set_input_as_handled()
-			KEY_EQUAL:
-				if hovered_card.has_method("modify_counters"):
-					hovered_card.modify_counters(5 if event.shift_pressed else 1); run_state_based_actions(); get_viewport().set_input_as_handled()
-			KEY_MINUS:
-				if hovered_card.has_method("modify_counters"):
-					hovered_card.modify_counters(-5 if event.shift_pressed else -1); run_state_based_actions(); get_viewport().set_input_as_handled()
-			KEY_DELETE:
-				if event.shift_pressed and hovered_card.has_method("clear_counters"):
-					hovered_card.clear_counters(); run_state_based_actions(); get_viewport().set_input_as_handled()
-			KEY_C:
-				if hovered_card in command_zone_cards or hovered_card.is_on_battlefield or hovered_card in graveyard_stack or hovered_card in hand_cards:
-					zone_manager.move_to_command_zone(hovered_card); get_viewport().set_input_as_handled()
-			KEY_H:
-				if hovered_card.is_on_battlefield or hovered_card in graveyard_stack:
-					zone_manager.move_to_hand(hovered_card); get_viewport().set_input_as_handled()
-			KEY_L:
-				if hovered_card.is_on_battlefield: zone_manager.remove_from_battlefield(hovered_card)
-				elif hovered_card in hand_cards: hand_cards.erase(hovered_card); zone_manager.update_hand_positions(true)
-				elif hovered_card in graveyard_stack: graveyard_stack.erase(hovered_card)
-				if event.shift_pressed: zone_manager.move_to_bottom_library(hovered_card)
-				else: zone_manager.move_to_top_library(hovered_card)
-				get_viewport().set_input_as_handled()
-			KEY_G:
-				if not hovered_card in graveyard_stack:
-					if hovered_card in hand_cards: hand_cards.erase(hovered_card); zone_manager.update_hand_positions(true)
-					zone_manager.move_to_graveyard(hovered_card); get_viewport().set_input_as_handled()
-			KEY_A:
-				if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
-					combat_manager.handle_declare_attacker_key(hovered_card, event.shift_pressed)
-				elif hud_manager.targeting_attachment != null:
-					if hovered_card != hud_manager.targeting_attachment and hovered_card.is_on_battlefield:
-						zone_manager.attach_card_to_creature(hud_manager.targeting_attachment, hovered_card)
-					else: hud_manager.cancel_attachment_targeting()
-				else:
-					if event.shift_pressed and hovered_card.get("attached_to") != null: zone_manager.detach_card(hovered_card)
-					else: hud_manager.start_attachment_targeting(hovered_card)
-				get_viewport().set_input_as_handled()
+	if k == get_keybind("pass_priority"):
+		if hud_manager and hud_manager.phase_ui_label and turn_manager:
+			turn_manager.request_primary_action()
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("pass_turn"):
+		if turn_manager and turn_manager.has_method("request_pass_turn"):
+			turn_manager.request_pass_turn()
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("auto_yield"):
+		if turn_manager and turn_manager.has_method("toggle_yield_until_my_turn"):
+			turn_manager.toggle_yield_until_my_turn()
+			if hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Auto-Yield: ON" if turn_manager.pass_until_my_turn else "Auto-Yield: OFF", Color(0.70, 0.90, 1.0, 1.0))
+		get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("undo"):
+		undo_last_action()
+		get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("cycle_attacker"):
+		if turn_manager and turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
+			combat_manager.cycle_next_attacker()
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("view_graveyard"):
+		if hud_manager:
+			hud_manager.open_zone_viewer("Graveyard", graveyard_stack)
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("view_exile"):
+		if hud_manager:
+			hud_manager.open_zone_viewer("Exile", exile_stack)
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("view_command_zone"):
+		if hud_manager:
+			hud_manager.open_zone_viewer("Command Zone", command_zone_cards)
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("view_log"):
+		if hud_manager:
+			hud_manager.toggle_match_log()
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("view_trackers"):
+		if hud_manager:
+			hud_manager.toggle_table_trackers()
+			get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("cycle_seat_camera"):
+		_camera_cycle_pid = (_camera_cycle_pid % 4) + 1
+		move_local_camera_to_seat(_camera_cycle_pid)
+		get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("interact_card") and hovered_card != null and is_instance_valid(hovered_card):
+		var can_exile_play: bool = hovered_card.has_meta("playable_from_exile") and bool(hovered_card.get_meta("playable_from_exile"))
+		if (hovered_card in hand_cards) or (hovered_card in command_zone_cards) or can_exile_play:
+			_on_card_played(hovered_card)
+		elif hovered_card.is_on_battlefield:
+			_on_card_clicked_on_battlefield(hovered_card, MOUSE_BUTTON_LEFT)
+		get_viewport().set_input_as_handled()
+		return
+	if k == get_keybind("attack_block_card") and hovered_card != null and is_instance_valid(hovered_card):
+		if turn_manager and turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and turn_manager.is_local_player_turn():
+			combat_manager.handle_declare_attacker_key(hovered_card, event.shift_pressed)
+		elif hovered_card.is_on_battlefield:
+			_on_card_clicked_on_battlefield(hovered_card, MOUSE_BUTTON_LEFT)
+		get_viewport().set_input_as_handled()
+		return
 
 var _mana_preview_cards: Array[Node3D] = []
 
@@ -2586,9 +3055,11 @@ func _on_card_clicked_on_battlefield(card_node: Node3D, button_index: int = MOUS
 		return
 
 	if turn_manager.current_turn_phase == TurnManager.TurnPhase.COMBAT_DECLARE_ATTACKERS and button_index == MOUSE_BUTTON_LEFT and turn_manager.is_local_player_turn():
-		if combat_manager.pending_attacker != null and card_node != combat_manager.pending_attacker and get_card_controller_id(card_node) != local_player_id:
-			var t_l := MagicRules.get_card_type_line(card_node.card_data).to_lower()
-			if MagicRules.is_planeswalker(card_node.card_data) or "battle" in t_l:
+		if combat_manager.pending_attacker != null and card_node != combat_manager.pending_attacker:
+			var is_pw_tgt: bool = MagicRules.is_planeswalker(card_node.card_data) and get_card_controller_id(card_node) != local_player_id
+			var b_prot_id: int = int(card_node.get_meta("battle_protector_id")) if card_node.has_meta("battle_protector_id") else get_card_controller_id(card_node)
+			var is_bat_tgt: bool = MagicRules.is_battle(card_node.card_data) and b_prot_id != local_player_id
+			if is_pw_tgt or is_bat_tgt:
 				if combat_manager.assign_attacker_target(combat_manager.pending_attacker, card_node):
 					if hud_manager: hud_manager.show_toast("Attacking %s" % str(card_node.card_data.get("name", "Target")), Color(0.95, 0.78, 0.35, 1.0))
 					sync_network_state()
@@ -2599,7 +3070,15 @@ func _on_card_clicked_on_battlefield(card_node: Node3D, button_index: int = MOUS
 					var living_opps := 0
 					for op in [1, 2, 3, 4]:
 						if op != local_player_id and not is_player_eliminated(op): living_opps += 1
-					if living_opps >= 2:
+					var has_pw_or_bat := false
+					for p_atk in battlefield_non_lands:
+						if not is_instance_valid(p_atk): continue
+						if MagicRules.is_planeswalker(p_atk.card_data) and get_card_controller_id(p_atk) != local_player_id:
+							has_pw_or_bat = true; break
+						var p_b_prot: int = int(p_atk.get_meta("battle_protector_id")) if p_atk.has_meta("battle_protector_id") else get_card_controller_id(p_atk)
+						if MagicRules.is_battle(p_atk.card_data) and p_b_prot != local_player_id:
+							has_pw_or_bat = true; break
+					if living_opps >= 2 or has_pw_or_bat:
 						combat_manager.pending_attacker = card_node
 						if hud_manager: hud_manager.show_toast("Tap an opponent's Placard, Planeswalker, or Battle to aim attack", Color(1.0, 0.85, 0.4, 1.0))
 				sync_network_state()
@@ -2965,6 +3444,20 @@ func _should_enter_tapped_from_statics(card_node: Node3D, face_index: int = 0) -
 	return false
 
 func _apply_etb_tapped_replacement(card_node: Node3D, face_index: int = 0) -> void:
+	var owner_id_rep: int = get_card_owner_id(card_node)
+	var tl_rep: String = MagicRules.get_effective_type_line(card_node.card_data, face_index, card_node).to_lower()
+	for p_rep in battlefield_lands + battlefield_non_lands:
+		if not is_instance_valid(p_rep) or not p_rep.is_on_battlefield: continue
+		if get_card_controller_id(p_rep) != owner_id_rep: continue
+		if "abilities_removed" in p_rep and bool(p_rep.abilities_removed): continue
+		var rep_ol: String = OracleParser.get_active_oracle_text_for_permanent(p_rep).to_lower()
+		if "untapped instead" in rep_ol:
+			if ("if a gate would enter" in rep_ol or "gates you control enter" in rep_ol) and ("gate" in tl_rep):
+				card_node.is_tapped = false
+				return
+			if ("if a land would enter" in rep_ol or "lands you control enter" in rep_ol) and ("land" in tl_rep):
+				card_node.is_tapped = false
+				return
 	if _should_enter_tapped_from_statics(card_node, face_index):
 		card_node.is_tapped = true
 		return
@@ -2996,7 +3489,8 @@ func _apply_etb_tapped_replacement(card_node: Node3D, face_index: int = 0) -> vo
 							zone_manager.update_battlefield_positions(true)
 				)
 		_:
-			card_node.is_tapped = false
+			if not bool(card_node.card_data.get("etb_tapped", false)) and not bool(card_node.get("is_attacking")):
+				card_node.is_tapped = false
 
 func cast_revealed_spell_immediately(card_node: Node3D, caster_id: int, without_paying_mana: bool = true) -> void:
 	if not card_node or not is_instance_valid(card_node): return
@@ -3191,13 +3685,15 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 	var is_land := "land" in type_line
 	var is_instant := MagicRules.can_cast_at_instant_speed(card_node.card_data, face_index, local_player_id, self)
 
-	if (card_node in command_zone_cards) and not card_node.has_meta("is_commander") and "parsed_abilities" in card_node and not str(card_node.parsed_abilities.get("companion_text", "")).is_empty():
+	if (card_node in command_zone_cards) and not card_node.has_meta("is_commander") and ((card_node.has_meta("is_companion") and bool(card_node.get_meta("is_companion"))) or ("parsed_abilities" in card_node and not str(card_node.parsed_abilities.get("companion_text", "")).is_empty())):
+		if bool(player_companion_used.get(local_player_id, false)):
+			if hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Companion special action can only be used once per game (CR 702.139c).", Color(0.95, 0.55, 0.35, 1.0))
+			return
 		if turn_manager and turn_manager.can_act_sorcery_speed(local_player_id) and can_player_potentially_afford("{3}", local_player_id) and hud_manager and hud_manager.has_method("open_choice_popup"):
-			hud_manager.open_choice_popup("COMPANION — %s" % str(card_node.card_data.get("name", "Companion")).to_upper(), ["Put into Hand ({3} — Sorcery)", "Cancel"], func(ci_c: int):
-				if ci_c == 0 and is_instance_valid(card_node) and can_pay_and_drain_cost("{3}", local_player_id, {"is_activated": true}):
-					command_zone_cards.erase(card_node)
-					zone_manager.move_to_hand(card_node)
-					zone_manager.update_zone_counters()
+			hud_manager.open_choice_popup("COMPANION — %s" % str(card_node.card_data.get("name", "Companion")).to_upper(), ["Put into Hand ({3} — Special Action)", "Cancel"], func(ci_c: int):
+				if ci_c == 0 and is_instance_valid(card_node):
+					activate_companion_special_action(card_node, local_player_id)
 			)
 		return
 	if not is_land and bool(player_epic_locked.get(local_player_id, false)):
@@ -3223,8 +3719,9 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			)
 			return
 	if is_land:
-		if not turn_manager.can_act_sorcery_speed(local_player_id) or land_played_this_turn: return
-		land_played_this_turn = true
+		if not turn_manager.can_act_sorcery_speed(local_player_id) or lands_played_this_turn >= get_max_lands_per_turn(local_player_id): return
+		lands_played_this_turn += 1
+		land_played_this_turn = (lands_played_this_turn >= get_max_lands_per_turn(local_player_id))
 		graveyard_stack.erase(card_node); exile_stack.erase(card_node); hand_cards.erase(card_node)
 		zone_manager.update_hand_positions(true)
 
@@ -3283,9 +3780,15 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 						hud_manager.show_toast("Cannot cast %s — not enough legal targets (%d needed)" % [face_name, req_cnt])
 					return
 		var add_cost: Dictionary = parsed_face.get("additional_cost", {})
+		var _was_in_command_zone: bool = (card_node in command_zone_cards)
+		# CR 601.2a: Announce spell and place it on the stack before choices/targets/costs
+		_pending_cast_card = card_node
+		zone_manager.announce_spell_to_stack(card_node)
 
 		var step_pay_and_push = func(raw_mana_cost: String, sac_node: Node3D, add_discard_amt: int, add_life_amt: int):
-			if not is_instant and not (card_node.has_meta("cast_sneak") and bool(card_node.get_meta("cast_sneak"))) and not turn_manager.can_act_sorcery_speed(local_player_id): return
+			if not is_instant and not (card_node.has_meta("cast_sneak") and bool(card_node.get_meta("cast_sneak"))) and not turn_manager.can_act_sorcery_speed(local_player_id, card_node):
+				zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null
+				return
 			var ol_cmdr_free := str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_index)).to_lower()
 			var is_cmdr_free_cast: bool = ("if you control a commander, you may cast this spell without paying its mana cost" in ol_cmdr_free) and has_controlled_commander(local_player_id)
 			if is_cmdr_free_cast or (card_node.has_meta("cast_without_paying_mana_cost") and bool(card_node.get_meta("cast_without_paying_mana_cost"))):
@@ -3296,6 +3799,7 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			var cast_inc := ContinuousEffectsEngine.get_cost_increase(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands)
 			var net_red_cast := ContinuousEffectsEngine.get_cost_reduction(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands) - cast_inc
 			var final_mana_cost := "{0}" if is_cmdr_free_cast else ContinuousEffectsEngine.apply_cost_reduction(raw_mana_cost, net_red_cast)
+			final_mana_cost = ContinuousEffectsEngine.apply_trinisphere_floor(final_mana_cost, battlefield_lands, battlefield_non_lands)
 			var alt_cands := ContinuousEffectsEngine.get_alternative_cast_options(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands, card_node in hand_cards)
 			var awk_cost_c: String = str(parsed_face.get("kw_costs", {}).get("awaken", ""))
 			var awk_num_c: int = int(parsed_face.get("kw_numbers", {}).get("awaken", 0))
@@ -3342,7 +3846,7 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			if not is_cmdr_free_cast and not alt_cands.is_empty() and not card_node.has_meta("_alt_cost_chosen") and hud_manager and hud_manager.has_method("open_choice_popup"):
 				var ch_labels: Array = ["Normal Cost (%s)" % (final_mana_cost if not final_mana_cost.is_empty() else "Unpayable")]
 				var ch_costs: Array[String] = [final_mana_cost]
-				var cmd_tax_c := int(commander_cast_counts.get(card_node, 0)) * 2 if (card_node in command_zone_cards) else 0
+				var cmd_tax_c := int(commander_cast_counts.get(card_node, 0)) * 2 if _was_in_command_zone else 0
 				for ac in alt_cands:
 					var eff_ac := ContinuousEffectsEngine.apply_cost_reduction(str(ac.get("cost", "{0}")), -(cast_inc + cmd_tax_c))
 					ch_labels.append(str(ac.get("label", "Pay {0}")))
@@ -3357,12 +3861,14 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 						if card_node.has_meta("cast_bestow"): card_node.remove_meta("cast_bestow")
 						if card_node.has_meta("cast_sneak"): card_node.remove_meta("cast_sneak")
 					var _self_ref := card_node
-					if not is_instant and not turn_manager.can_act_sorcery_speed(local_player_id):
-						_self_ref.remove_meta("_alt_cost_chosen"); return
-					var pay_ctx := {"type_line": type_line, "is_commander": _self_ref in command_zone_cards, "is_activated": false, "is_multicolored": _self_ref.card_data.get("colors", []).size() > 1}
+					if not is_instant and not turn_manager.can_act_sorcery_speed(local_player_id, _self_ref):
+						_self_ref.remove_meta("_alt_cost_chosen")
+						zone_manager.cancel_announced_spell(_self_ref); _pending_cast_card = null
+						return
+					var pay_ctx := {"type_line": type_line, "is_commander": _was_in_command_zone, "is_activated": false, "is_multicolored": _self_ref.card_data.get("colors", []).size() > 1}
 					if not can_pay_and_drain_cost(picked_c, local_player_id, pay_ctx):
 						_self_ref.remove_meta("_alt_cost_chosen")
-						if _self_ref.has_meta("chosen_target"): _self_ref.remove_meta("chosen_target")
+						zone_manager.cancel_announced_spell(_self_ref); _pending_cast_card = null
 						return
 					_self_ref.set_meta("colors_spent_to_cast", last_mana_colors_spent.duplicate())
 					_self_ref.set_meta("mana_spent_to_cast", last_mana_spent_amount)
@@ -3397,7 +3903,7 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 								zone_manager.move_to_graveyard(off_sac_n as Node3D)
 					if sac_node != null and is_instance_valid(sac_node): zone_manager.move_to_graveyard(sac_node)
 					if add_life_amt > 0: modify_life(local_player_id, -add_life_amt)
-					if _self_ref in command_zone_cards:
+					if _was_in_command_zone:
 						commander_cast_counts[_self_ref] = int(commander_cast_counts.get(_self_ref, 0)) + 1
 						var op_st1 := 0
 						for bk in commander_mana_bonus_pool.keys():
@@ -3408,74 +3914,32 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 								commander_mana_bonus_pool[bk] = rem_b
 						if op_st1 > 0: _self_ref.set_meta("opal_palace_bonus_stacks", op_st1)
 						zone_manager.update_commander_tax_counter()
-					if _self_ref in hand_cards: _self_ref.set_meta("cast_from_hand", true)
-					exile_stack.erase(_self_ref)
-					zone_manager.move_to_stack(_self_ref)
+					if _self_ref.get_meta("_cast_origin_zone", "") == "hand": _self_ref.set_meta("cast_from_hand", true)
+					zone_manager.finalize_announced_spell_cast(_self_ref)
+					_pending_cast_card = null
 					if add_discard_amt > 0: hud_manager.open_discard_choice(add_discard_amt)
 					sync_network_state()
 				)
 				return
 			if add_life_amt > 0 and int(player_life.get(local_player_id, 0)) <= add_life_amt:
+				zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null
 				return
 			if card_node.has_method("has_keyword") and bool(card_node.has_keyword("assist")):
 				for ap_id in [2, 3, 4]:
 					if not is_player_eliminated(ap_id) and can_pay_and_drain_cost("{1}", ap_id):
 						final_mana_cost = ContinuousEffectsEngine.apply_cost_reduction(final_mana_cost, 1)
 						break
-			if not can_pay_and_drain_cost(final_mana_cost, local_player_id, {"type_line": type_line, "is_commander": card_node in command_zone_cards, "is_activated": false, "is_multicolored": card_node.card_data.get("colors", []).size() > 1}):
-				if card_node.has_meta("chosen_target"): card_node.remove_meta("chosen_target")
+			if not can_pay_and_drain_cost(final_mana_cost, local_player_id, {"type_line": type_line, "is_commander": _was_in_command_zone, "is_activated": false, "is_multicolored": card_node.card_data.get("colors", []).size() > 1}):
+				zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null
 				return
 			card_node.set_meta("colors_spent_to_cast", last_mana_colors_spent.duplicate())
 			card_node.set_meta("mana_spent_to_cast", last_mana_spent_amount)
-			var tw_n: int = int(parsed_face.get("kw_numbers", {}).get("teamwork", 0))
-			if tw_n > 0 and hud_manager and hud_manager.has_method("open_choice_popup"):
-				var tw_cands: Array[Node3D] = []
-				var tw_pow := 0
-				for twc in battlefield_non_lands:
-					if is_instance_valid(twc) and twc.is_on_battlefield and get_card_controller_id(twc) == local_player_id and MagicRules.is_creature(twc.card_data, 0, twc) and not twc.is_tapped:
-						tw_cands.append(twc)
-						tw_pow += maxi(0, int(twc.dynamic_power))
-				if tw_pow >= tw_n:
-					var tw_ref := card_node
-					hud_manager.open_choice_popup("TEAMWORK %d" % tw_n, ["Tap Creatures (Total Power >= %d)" % tw_n, "Decline"], func(twi: int):
-						if twi == 0 and is_instance_valid(tw_ref):
-							var acc_p := 0
-							for tc_n in tw_cands:
-								if is_instance_valid(tc_n) and not tc_n.is_tapped:
-									tc_n.toggle_tap(); acc_p += maxi(0, int(tc_n.dynamic_power))
-									if acc_p >= tw_n: break
-							tw_ref.set_meta("used_teamwork", true)
-							zone_manager.update_battlefield_positions(true)
-					)
 			if last_phyrexian_life_paid > 0: card_node.set_meta("phyrexian_life_paid_count", int(last_phyrexian_life_paid / 2))
-			if ("instant" in type_line or "sorcery" in type_line) and hud_manager and hud_manager.has_method("open_choice_popup"):
-				for sp_hc in hand_cards:
-					if not is_instance_valid(sp_hc) or sp_hc == card_node or not ("parsed_abilities" in sp_hc): continue
-					var sp_c_str: String = str(sp_hc.parsed_abilities.get("kw_costs", {}).get("splice", ""))
-					var sp_t_req: String = str(sp_hc.parsed_abilities.get("splice_type", ""))
-					if sp_c_str.is_empty(): continue
-					var sp_type_ok: bool = (sp_t_req.is_empty()) or (sp_t_req in type_line) or ("instant or sorcery" in sp_t_req and ("instant" in type_line or "sorcery" in type_line))
-					if sp_type_ok and can_player_potentially_afford(sp_c_str, local_player_id):
-						var sp_name: String = str(sp_hc.card_data.get("name", "Card"))
-						var sp_ol: String = str(MagicRules.get_card_attribute(sp_hc.card_data, "oracle_text", ""))
-						var sp_clean_lines: Array[String] = []
-						for sl in sp_ol.split("\n"):
-							if not sl.to_lower().strip_edges().begins_with("splice"):
-								sp_clean_lines.append(sl)
-						var sp_eff_txt: String = "\n".join(sp_clean_lines)
-						var sp_host_ref := card_node
-						hud_manager.open_choice_popup("SPLICE %s (%s)?" % [sp_name.to_upper(), sp_c_str], ["Splice (%s)" % sp_c_str, "Do Not Splice"], func(si: int):
-							if si == 0 and is_instance_valid(sp_host_ref) and can_pay_and_drain_cost(sp_c_str, local_player_id, {"is_activated": false}):
-								var arr_s: Array = sp_host_ref.get_meta("spliced_oracle_texts") if sp_host_ref.has_meta("spliced_oracle_texts") else []
-								arr_s.append(sp_eff_txt)
-								sp_host_ref.set_meta("spliced_oracle_texts", arr_s)
-						)
-						break
 			if sac_node != null and is_instance_valid(sac_node):
 				zone_manager.move_to_graveyard(sac_node)
 			if add_life_amt > 0:
 				modify_life(local_player_id, -add_life_amt)
-			if card_node in command_zone_cards:
+			if _was_in_command_zone:
 				commander_cast_counts[card_node] = int(commander_cast_counts.get(card_node, 0)) + 1
 				var op_st2 := 0
 				for bk in commander_mana_bonus_pool.keys():
@@ -3486,10 +3950,10 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 						commander_mana_bonus_pool[bk] = rem_b
 				if op_st2 > 0: card_node.set_meta("opal_palace_bonus_stacks", op_st2)
 				zone_manager.update_commander_tax_counter()
-			if card_node in hand_cards:
+			if card_node.get_meta("_cast_origin_zone", "") == "hand":
 				card_node.set_meta("cast_from_hand", true)
-			exile_stack.erase(card_node)
-			zone_manager.move_to_stack(card_node)
+			zone_manager.finalize_announced_spell_cast(card_node)
+			_pending_cast_card = null
 			if add_discard_amt > 0:
 				hud_manager.open_discard_choice(add_discard_amt)
 			sync_network_state()
@@ -3510,11 +3974,74 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 				if not is_aura_spell and req_cnt > 0 and not req.is_empty() and MagicRules.count_legal_targets(req, local_player_id, self, card_node) < req_cnt:
 					if hud_manager: hud_manager.show_toast("No legal targets for %s" % face_name, Color(0.98, 0.35, 0.30, 1.0))
 					return
-				hud_manager.start_generic_targeting("SELECT TARGET (%s) FOR %s" % [req.to_upper() if not req.is_empty() else "ANY", face_name], func(chosen_target):
-					card_node.set_meta("chosen_target", chosen_target)
-					card_node.set_meta("target_requirement", req)
-					step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
-				, req, card_node)
+				var div_spec: Dictionary = OracleParser.extract_division_spec(effect_scope_lower) if not is_aura_spell else {}
+				if not div_spec.is_empty():
+					var total_div: int = int(card_node.get_meta("chosen_x")) if bool(div_spec.get("is_x", false)) else int(div_spec.get("amount", 1))
+					var max_div_tgts: int = mini(int(div_spec.get("max_targets", 3)), maxi(1, total_div))
+					var picked_div_tgts: Array = []
+					var pick_next_div_tgt := [Callable()]
+					var finish_div_tgts := func():
+						if picked_div_tgts.is_empty():
+							zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null; return
+						card_node.set_meta("chosen_target", picked_div_tgts)
+						card_node.set_meta("target_requirement", req)
+						if picked_div_tgts.size() == 1:
+							card_node.set_meta("target_divisions", [total_div])
+							step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
+							return
+						var div_allocs: Array[int] = []
+						var alloc_step := [Callable()]
+						alloc_step[0] = func(a_idx: int, rem_amt: int):
+							if a_idx >= picked_div_tgts.size() - 1:
+								div_allocs.append(rem_amt)
+								card_node.set_meta("target_divisions", div_allocs)
+								step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
+								return
+							var rem_tgts: int = picked_div_tgts.size() - a_idx - 1
+							var max_for_this: int = maxi(1, rem_amt - rem_tgts)
+							var tgt_lbl: String = describe_target_for_log(picked_div_tgts[a_idx])
+							hud_manager.open_x_stepper_popup("ASSIGN TO %s (1-%d)" % [tgt_lbl.to_upper(), max_for_this], "{%d}" % rem_amt, max_for_this, func(amt_pick: int):
+								var clamped_a: int = clampi(amt_pick, 1, max_for_this)
+								div_allocs.append(clamped_a)
+								alloc_step[0].call(a_idx + 1, rem_amt - clamped_a)
+							)
+						alloc_step[0].call(0, total_div)
+					pick_next_div_tgt[0] = func():
+						var idx_n := picked_div_tgts.size() + 1
+						hud_manager.start_generic_targeting("SELECT TARGET %d/%d (%s) FOR %s" % [idx_n, max_div_tgts, req.to_upper() if not req.is_empty() else "ANY", face_name], func(ch_d):
+							if ch_d != null and not (ch_d in picked_div_tgts):
+								picked_div_tgts.append(ch_d)
+							if picked_div_tgts.size() >= max_div_tgts:
+								finish_div_tgts.call()
+							else:
+								hud_manager.open_choice_popup("%s — TARGETS (%d/%d)" % [face_name, picked_div_tgts.size(), max_div_tgts], ["Add Another Target", "Done (Assign %d)" % total_div], func(d_ci: int):
+									if d_ci == 0: pick_next_div_tgt[0].call()
+									else: finish_div_tgts.call()
+								)
+						, req, card_node)
+					pick_next_div_tgt[0].call()
+					return
+				var all_reqs: Array[String] = OracleParser.extract_target_requirements(effect_scope_lower)
+				if not is_aura_spell and all_reqs.size() >= 2:
+					var r1_h: String = all_reqs[0]
+					var r2_h: String = all_reqs[1]
+					if MagicRules.count_legal_targets(r1_h, local_player_id, self, card_node) < 1 or MagicRules.count_legal_targets(r2_h, local_player_id, self, card_node) < 1:
+						if hud_manager: hud_manager.show_toast("No legal targets for %s" % face_name, Color(0.98, 0.35, 0.30, 1.0))
+						return
+					hud_manager.start_generic_targeting("SELECT TARGET 1 (%s) FOR %s" % [r1_h.to_upper(), face_name], func(t1_h):
+						hud_manager.start_generic_targeting("SELECT TARGET 2 (%s) FOR %s" % [r2_h.to_upper(), face_name], func(t2_h):
+							card_node.set_meta("chosen_target", [t1_h, t2_h])
+							card_node.set_meta("target_requirement", r1_h)
+							card_node.set_meta("target_requirements", all_reqs)
+							step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
+						, r2_h, card_node)
+					, r1_h, card_node)
+				else:
+					hud_manager.start_generic_targeting("SELECT TARGET (%s) FOR %s" % [req.to_upper() if not req.is_empty() else "ANY", face_name], func(chosen_target):
+						card_node.set_meta("chosen_target", chosen_target)
+						card_node.set_meta("target_requirement", req)
+						step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
+					, req, card_node)
 			else:
 				step_pay_and_push.call(final_mana_cost, sac_node, add_discard_amt, add_life_amt)
 
@@ -3559,19 +4086,37 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 				var max_red: int = helpers.size() + max_delve
 				if max_red > 0:
 					var kw_nm := "Convoke" if has_conv else ("Improvise" if has_imp else "Delve")
-					hud_manager.open_choice_popup("%s — REDUCE COST?" % kw_nm.to_upper(), ["Pay Normally (%s)" % cur_cost, "Use %s (Up to %d)" % [kw_nm, max_red]], func(ri: int):
+					var apply_conv_count := func(want_n: int):
+						var rem_use := clampi(want_n, 0, max_red)
+						var red_c := cur_cost
+						var gen_used := 0
+						for h in helpers:
+							if rem_use <= 0: break
+							if is_instance_valid(h) and not h.is_tapped:
+								h.toggle_tap(); rem_use -= 1
+								var paid_pip := false
+								if has_conv:
+									var h_cols: Array = h.card_data.get("colors", [])
+									for hc in h_cols:
+										var pip := "{%s}" % str(hc).to_upper()
+										if pip in red_c:
+											var p_idx := red_c.find(pip)
+											red_c = red_c.substr(0, p_idx) + red_c.substr(p_idx + pip.length())
+											paid_pip = true; break
+								if not paid_pip: gen_used += 1
+						while rem_use > 0 and not graveyard_stack.is_empty():
+							zone_manager.move_to_exile(graveyard_stack.pop_back()); rem_use -= 1; gen_used += 1
+						red_c = ContinuousEffectsEngine.apply_cost_reduction(red_c, gen_used)
+						next_fn.call(red_c, effect_scope_lower)
+					hud_manager.open_choice_popup("%s — REDUCE COST?" % kw_nm.to_upper(), ["Pay Normally (%s)" % cur_cost, "Use %s (Choose 1-%d)" % [kw_nm, max_red]], func(ri: int):
 						if ri == 0:
 							next_fn.call(cur_cost, effect_scope_lower)
+						elif max_red == 1:
+							apply_conv_count.call(1)
 						else:
-							var used := 0
-							for h in helpers:
-								if is_instance_valid(h) and not h.is_tapped:
-									h.toggle_tap(); used += 1
-							for _di in range(max_delve):
-								if not graveyard_stack.is_empty():
-									zone_manager.move_to_exile(graveyard_stack.pop_back()); used += 1
-							var red_c := ContinuousEffectsEngine.apply_cost_reduction(cur_cost, used)
-							next_fn.call(red_c, effect_scope_lower)
+							hud_manager.open_x_stepper_popup("%s — HOW MANY? (MAX %d)" % [kw_nm.to_upper(), max_red], cur_cost, max_red, func(c_amt: int):
+								apply_conv_count.call(c_amt)
+							)
 					)
 					return
 			next_fn.call(cur_cost, effect_scope_lower)
@@ -3632,15 +4177,66 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 				if can_player_potentially_afford(oc, local_player_id):
 					single_opts.append("Pay Offspring (+%s → %s)" % [off_c, oc])
 					single_meta.append({"cost": oc, "meta": "cast_offspring"})
+			var run_splice_and_teamwork := func(cur_c_st: String, cur_sc_st: String):
+				var do_teamwork := func(c_tw: String, sc_tw: String):
+					var tw_n_pre: int = int(parsed_face.get("kw_numbers", {}).get("teamwork", 0))
+					if tw_n_pre > 0 and hud_manager and hud_manager.has_method("open_choice_popup"):
+						var tw_cands: Array[Node3D] = []
+						var tw_pow := 0
+						for twc in battlefield_non_lands:
+							if is_instance_valid(twc) and twc.is_on_battlefield and get_card_controller_id(twc) == local_player_id and MagicRules.is_creature(twc.card_data, 0, twc) and not twc.is_tapped:
+								tw_cands.append(twc)
+								tw_pow += maxi(0, int(twc.dynamic_power))
+						if tw_pow >= tw_n_pre:
+							hud_manager.open_choice_popup("TEAMWORK %d" % tw_n_pre, ["Tap Creatures (Total Power >= %d)" % tw_n_pre, "Decline"], func(twi: int):
+								if twi == 0 and is_instance_valid(card_node):
+									var acc_p := 0
+									for tc_n in tw_cands:
+										if is_instance_valid(tc_n) and not tc_n.is_tapped:
+											tc_n.toggle_tap(); acc_p += maxi(0, int(tc_n.dynamic_power))
+											if acc_p >= tw_n_pre: break
+									card_node.set_meta("used_teamwork", true)
+									zone_manager.update_battlefield_positions(true)
+								step_x_cost.call(c_tw, sc_tw)
+							)
+							return
+					step_x_cost.call(c_tw, sc_tw)
+				if ("instant" in type_line or "sorcery" in type_line) and hud_manager and hud_manager.has_method("open_choice_popup"):
+					for sp_hc in hand_cards:
+						if not is_instance_valid(sp_hc) or sp_hc == card_node or not ("parsed_abilities" in sp_hc): continue
+						var sp_c_str: String = str(sp_hc.parsed_abilities.get("kw_costs", {}).get("splice", ""))
+						var sp_t_req: String = str(sp_hc.parsed_abilities.get("splice_type", ""))
+						if sp_c_str.is_empty(): continue
+						var sp_type_ok: bool = (sp_t_req.is_empty()) or (sp_t_req in type_line) or ("instant or sorcery" in sp_t_req and ("instant" in type_line or "sorcery" in type_line))
+						var comb_sp := OracleParser.combine_mana_costs(cur_c_st, sp_c_str)
+						if sp_type_ok and can_player_potentially_afford(comb_sp, local_player_id):
+							var sp_name: String = str(sp_hc.card_data.get("name", "Card"))
+							var sp_ol: String = str(MagicRules.get_card_attribute(sp_hc.card_data, "oracle_text", ""))
+							var sp_clean_lines: Array[String] = []
+							for sl in sp_ol.split("\n"):
+								if not sl.to_lower().strip_edges().begins_with("splice"):
+									sp_clean_lines.append(sl)
+							var sp_eff_txt: String = "\n".join(sp_clean_lines)
+							hud_manager.open_choice_popup("SPLICE %s (%s)?" % [sp_name.to_upper(), sp_c_str], ["Splice (+%s → %s)" % [sp_c_str, comb_sp], "Do Not Splice"], func(si: int):
+								if si == 0 and is_instance_valid(card_node):
+									var arr_s: Array = card_node.get_meta("spliced_oracle_texts") if card_node.has_meta("spliced_oracle_texts") else []
+									arr_s.append(sp_eff_txt)
+									card_node.set_meta("spliced_oracle_texts", arr_s)
+									do_teamwork.call(comb_sp, cur_sc_st + "\n" + sp_eff_txt.to_lower())
+								else:
+									do_teamwork.call(cur_c_st, cur_sc_st)
+							)
+							return
+				do_teamwork.call(cur_c_st, cur_sc_st)
 			if single_opts.size() > 1:
 				hud_manager.open_choice_popup("ADDITIONAL COST — " + face_name, single_opts, func(c_idx: int):
 					var pick: Dictionary = single_meta[c_idx]
 					if not str(pick["meta"]).is_empty():
 						card_node.set_meta(str(pick["meta"]), true)
-					step_x_cost.call(str(pick["cost"]), effect_scope_lower)
+					run_splice_and_teamwork.call(str(pick["cost"]), effect_scope_lower)
 				)
 			else:
-				step_x_cost.call(base_cost, effect_scope_lower)
+				run_splice_and_teamwork.call(base_cost, effect_scope_lower)
 
 		var step_alternative_costs = func(effect_scope_lower: String):
 			var alt_labels: Array[String] = ["Normal Cost (%s)" % mana_cost]
@@ -3860,6 +4456,8 @@ func _spawn_single_token_instance(token_data: Dictionary, owner_id_override: int
 	if bool(token_data.get("etb_tapped", false)):
 		token.is_tapped = true
 		token.rotation_degrees.y = -90.0
+	if bool(token_data.get("etb_attacking", false)):
+		set_creature_entering_attacking(token, owner_id_override if owner_id_override > 0 else turn_manager.active_player_id)
 	_apply_etb_tapped_replacement(token, 0)
 	if zone_manager and zone_manager.has_method("tag_etb_animation"):
 		zone_manager.tag_etb_animation(token, "token")
@@ -3915,9 +4513,10 @@ func _spawn_single_token_instance(token_data: Dictionary, owner_id_override: int
 	if "land" in type_line: battlefield_lands.append(token)
 	else: battlefield_non_lands.append(token)
 	var start_loy_tok: int = int(token_data.get("starting_loyalty_counters", 0))
-	run_state_based_actions()
 	if start_loy_tok > 0 and token.has_method("modify_named_counter"):
-		token.modify_named_counter("loyalty", start_loy_tok)
+		var eff_sl: int = RulesReplacementAndStatic.apply_counter_replacements(token, "loyalty", start_loy_tok, self)
+		if eff_sl > 0: token.modify_named_counter("loyalty", eff_sl)
+	run_state_based_actions()
 	EventBus.notify_etb(token, "TokenSpawner")
 	check_and_queue_triggers("ETB", token)
 	zone_manager.update_battlefield_positions(true)
@@ -3976,8 +4575,24 @@ func _activate_ui_control(ctrl: Control) -> bool:
 	return controller_input._activate_ui_control(ctrl)
 func _handle_joypad_button(btn_idx: int) -> void:
 	controller_input._handle_joypad_button(btn_idx)
-func close_top_modal_or_cancel() -> void:
-	controller_input.close_top_modal_or_cancel()
+func close_top_modal_or_cancel() -> bool:
+	return controller_input.close_top_modal_or_cancel()
+
+var _pending_cast_card: Node3D = null
+
+func handle_escape_or_backdrop_cancel() -> bool:
+	set_meta("_last_cancel_was_action", false)
+	var closed_anything: bool = close_top_modal_or_cancel()
+	var was_action: bool = has_meta("_last_cancel_was_action") and bool(get_meta("_last_cancel_was_action"))
+	set_meta("_last_cancel_was_action", false)
+	if closed_anything and was_action and _pending_cast_card != null and is_instance_valid(_pending_cast_card):
+		zone_manager.cancel_announced_spell(_pending_cast_card)
+		_pending_cast_card = null
+	if was_action and mana_system and mana_system.has_method("undo_recent_mana_taps"):
+		var u_cnt: int = mana_system.undo_recent_mana_taps()
+		if u_cnt > 0 and hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("Cancelled — untapped %d mana source(s)" % u_cnt, Color(0.65, 0.88, 1.0, 1.0))
+	return closed_anything
 func is_network_multiplayer() -> bool:
 	return network_manager != null and network_manager.is_network_active()
 
@@ -4557,10 +5172,37 @@ func _can_cast_via_sneak(card_node: Node3D, face_idx: int, pid: int = local_play
 	if _get_unblocked_attackers(pid).is_empty(): return false
 	return can_player_potentially_afford(sn_cost, pid)
 
+func activate_companion_special_action(card_node: Node3D, pid: int = local_player_id) -> bool:
+	if not is_instance_valid(card_node): return false
+	if bool(player_companion_used.get(pid, false)): return false
+	if not turn_manager or not turn_manager.can_act_sorcery_speed(pid): return false
+	if not can_pay_and_drain_cost("{3}", pid, {"is_activated": true}): return false
+	player_companion_used[pid] = true
+	if card_node.has_meta("is_companion"): card_node.remove_meta("is_companion")
+	command_zone_cards.erase(card_node)
+	player_command_zones.get(pid, []).erase(card_node)
+	if pid == local_player_id:
+		zone_manager.move_to_hand(card_node)
+	else:
+		if card_node.has_method("setup_library"): card_node.setup_library()
+		var p_hand: Array = player_hands.get(pid, [])
+		if not (card_node in p_hand): p_hand.append(card_node)
+		var st_d: Dictionary = player_stations.get(pid, {})
+		var h_cont: Node3D = st_d.get("hand_container", null)
+		if h_cont and is_instance_valid(h_cont):
+			card_node.reparent(h_cont, true)
+		zone_manager.update_opponent_hand_positions(pid, true)
+	zone_manager.update_zone_counters()
+	if hud_manager and hud_manager.has_method("show_toast"):
+		hud_manager.show_toast("Companion %s put into hand ({3})" % str(card_node.card_data.get("name", "Companion")), Color(0.65, 0.90, 1.0, 1.0))
+	return true
+
 func _is_card_face_playable(card_node: Node3D, face_idx: int, is_commander_zone: bool = false) -> bool:
+	if is_commander_zone and not card_node.has_meta("is_commander") and ((card_node.has_meta("is_companion") and bool(card_node.get_meta("is_companion"))) or ("parsed_abilities" in card_node and not str(card_node.parsed_abilities.get("companion_text", "")).is_empty())):
+		return (not bool(player_companion_used.get(local_player_id, false))) and turn_manager != null and turn_manager.can_act_sorcery_speed(local_player_id) and can_player_potentially_afford("{3}", local_player_id, {"is_activated": true})
 	var tl := MagicRules.get_card_type_line(card_node.card_data, face_idx).to_lower()
 	if "land" in tl and not is_commander_zone:
-		return turn_manager.can_act_sorcery_speed(local_player_id) and not land_played_this_turn
+		return turn_manager.can_act_sorcery_speed(local_player_id) and lands_played_this_turn < get_max_lands_per_turn(local_player_id)
 	if bool(player_epic_locked.get(local_player_id, false)):
 		return false
 	if not is_commander_zone and (card_node in hand_cards) and _can_activate_ninjutsu(card_node, local_player_id):
@@ -4593,6 +5235,7 @@ func _is_card_face_playable(card_node: Node3D, face_idx: int, is_commander_zone:
 	var cost_inc := ContinuousEffectsEngine.get_cost_increase(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands)
 	var net_red := ContinuousEffectsEngine.get_cost_reduction(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands) - cost_inc
 	var final_cost := "{0}" if is_cmdr_free else ContinuousEffectsEngine.apply_cost_reduction(raw_cost, net_red)
+	final_cost = ContinuousEffectsEngine.apply_trinisphere_floor(final_cost, battlefield_lands, battlefield_non_lands)
 	var can_afford_any := can_sneak_now or can_player_potentially_afford(final_cost, local_player_id, ctx)
 	if not can_afford_any:
 		var alt_opts_p := ContinuousEffectsEngine.get_alternative_cast_options(card_node.card_data, local_player_id, battlefield_lands, battlefield_non_lands, card_node in hand_cards)
@@ -4820,6 +5463,7 @@ func is_decision_popup_open() -> bool:
 	if tree != null:
 		for grp_n in tree.get_nodes_in_group("dismissible_popup"):
 			if is_instance_valid(grp_n) and not grp_n.is_queued_for_deletion():
+				if ("visible" in grp_n) and not bool(grp_n.visible): continue
 				return true
 	for n_name in [
 		"GenericChoiceUI", "LookAndPickUI", "ScrySurveilUI", "ModalChoiceUI", "FaceChoiceUI",
@@ -4831,6 +5475,7 @@ func is_decision_popup_open() -> bool:
 	]:
 		var n := get_node_or_null(n_name)
 		if n and is_instance_valid(n) and not n.is_queued_for_deletion():
+			if ("visible" in n) and not bool(n.visible): continue
 			return true
 	return false
 
@@ -4918,3 +5563,326 @@ func flip_3d_coin_for_player(pid: int, reason: String = "") -> bool:
 	return table_visuals.flip_3d_coin_for_player(pid, reason)
 func _setup_room_environment() -> void:
 	table_visuals._setup_room_environment()
+
+func try_meld_permanent(source_card: Node3D, owner_id: int) -> bool:
+	if source_card == null or not is_instance_valid(source_card) or not ("card_data" in source_card):
+		return false
+	var parts: Array = source_card.card_data.get("all_parts", []) if source_card.card_data.get("all_parts") is Array else []
+	var src_name: String = str(source_card.card_data.get("name", "")).to_lower()
+	var partner_name: String = ""
+	var result_name: String = ""
+	for ap in parts:
+		if not (ap is Dictionary): continue
+		var comp: String = str(ap.get("component", ""))
+		var n_str: String = str(ap.get("name", ""))
+		if comp == "meld_result":
+			result_name = n_str
+		elif comp == "meld_part" and n_str.to_lower() != src_name:
+			partner_name = n_str
+	if partner_name.is_empty() or result_name.is_empty():
+		return false
+	var partner_node: Node3D = null
+	for p in battlefield_non_lands + battlefield_lands:
+		if not is_instance_valid(p) or p == source_card or not p.is_on_battlefield: continue
+		if get_card_owner_id(p) == owner_id and get_card_controller_id(p) == owner_id:
+			if str(p.card_data.get("name", "")).to_lower() == partner_name.to_lower():
+				partner_node = p
+				break
+	if partner_node == null:
+		return false
+	var result_data: Dictionary = {}
+	if deck_loader and deck_loader.has_method("_load_card_cache"):
+		var c_cache: Dictionary = deck_loader._load_card_cache()
+		if c_cache.has(result_name):
+			result_data = (c_cache[result_name] as Dictionary).duplicate(true)
+	if result_data.is_empty():
+		result_data = {
+			"name": result_name,
+			"layout": "meld",
+			"type_line": "Legendary Creature",
+			"cmc": int(source_card.card_data.get("cmc", 0)) + int(partner_node.card_data.get("cmc", 0)),
+			"mana_cost": "",
+			"colors": source_card.card_data.get("colors", []),
+			"color_identity": source_card.card_data.get("color_identity", []),
+			"oracle_text": "",
+			"power": "5",
+			"toughness": "5",
+			"image_url": str(source_card.card_data.get("image_url", ""))
+		}
+	zone_manager.move_to_exile(source_card)
+	zone_manager.move_to_exile(partner_node)
+	var meld_card: Node3D = _spawn_single_token_instance(result_data, owner_id)
+	if is_instance_valid(meld_card):
+		meld_card.is_token = false
+		meld_card.set_meta("is_melded_card", true)
+		meld_card.set_meta("meld_source_cards", [source_card, partner_node])
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("Melded into %s!" % result_name, Color(0.95, 0.78, 0.35, 1.0))
+		return true
+	return false
+
+func try_save_from_destruction(card_node: Node3D) -> bool:
+	if card_node == null or not is_instance_valid(card_node): return false
+	if "regeneration_shields" in card_node and int(card_node.regeneration_shields) > 0:
+		card_node.regeneration_shields -= 1
+		if "is_tapped" in card_node and not bool(card_node.is_tapped) and card_node.has_method("toggle_tap"):
+			card_node.toggle_tap()
+		if "marked_damage" in card_node: card_node.marked_damage = 0
+		if "has_deathtouch_damage" in card_node: card_node.has_deathtouch_damage = false
+		if "is_attacking" in card_node: card_node.is_attacking = false
+		if "blocking_target_card" in card_node: card_node.blocking_target_card = null
+		if card_node.has_method("set_combat_status"): card_node.set_combat_status("")
+		if card_node.has_method("refresh_visual_status"): card_node.refresh_visual_status()
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("%s regenerated!" % str(card_node.card_data.get("name", "Creature")), Color(0.45, 0.92, 0.60, 1.0))
+		return true
+	if "attachments" in card_node:
+		for att_u in card_node.attachments.duplicate():
+			if is_instance_valid(att_u):
+				var u_ol := str(MagicRules.get_card_attribute(att_u.card_data, "oracle_text", "")).to_lower()
+				if "umbra armor" in u_ol or "totem armor" in u_ol:
+					if "marked_damage" in card_node: card_node.marked_damage = 0
+					if "has_deathtouch_damage" in card_node: card_node.has_deathtouch_damage = false
+					if card_node.has_method("refresh_visual_status"): card_node.refresh_visual_status()
+					_on_card_to_graveyard(att_u)
+					return true
+	if card_node.has_method("get_named_counter") and card_node.get_named_counter("shield") > 0:
+		card_node.modify_named_counter("shield", -1)
+		if "marked_damage" in card_node: card_node.marked_damage = 0
+		if "has_deathtouch_damage" in card_node: card_node.has_deathtouch_damage = false
+		if card_node.has_method("refresh_visual_status"): card_node.refresh_visual_status()
+		return true
+	return false
+
+func is_split_second_on_stack() -> bool:
+	for st in active_stack:
+		if st is Node3D and is_instance_valid(st):
+			if st.has_method("has_keyword") and bool(st.has_keyword("split second")):
+				return true
+			var ol_ss := str(MagicRules.get_card_attribute(st.card_data, "oracle_text", "")).to_lower()
+			if "split second" in ol_ss:
+				return true
+	return false
+
+func tempt_by_ring(pid: int) -> void:
+	modify_player_counter(pid, "ring", 1)
+	var my_creats: Array[Node3D] = []
+	for p in battlefield_non_lands:
+		if is_instance_valid(p) and p.is_on_battlefield and get_card_controller_id(p) == pid and MagicRules.is_creature(p.card_data, 0, p):
+			my_creats.append(p)
+	var set_ring_bearer := func(chosen_rb: Node3D):
+		for prev_p in battlefield_non_lands:
+			if is_instance_valid(prev_p) and get_card_controller_id(prev_p) == pid and prev_p.has_method("has_custom_status") and prev_p.has_custom_status("Ring-bearer"):
+				if prev_p != chosen_rb and prev_p.has_method("toggle_custom_status"):
+					prev_p.toggle_custom_status("Ring-bearer")
+		if is_instance_valid(chosen_rb) and chosen_rb.has_method("has_custom_status") and not chosen_rb.has_custom_status("Ring-bearer"):
+			if chosen_rb.has_method("toggle_custom_status"):
+				chosen_rb.toggle_custom_status("Ring-bearer")
+		ContinuousEffectsEngine.recalculate_layers(battlefield_lands, battlefield_non_lands, self)
+		check_and_queue_triggers("RING_TEMPTS", chosen_rb, pid)
+	if my_creats.size() == 1:
+		set_ring_bearer.call(my_creats[0])
+	elif my_creats.size() >= 2:
+		if DisplayServer.get_name() != "headless" and pid == local_player_id and hud_manager and hud_manager.has_method("open_choice_popup"):
+			var rb_opts: Array[String] = []
+			for mc in my_creats:
+				rb_opts.append("%s (%d/%d)" % [str(mc.card_data.get("name", "Creature")), int(mc.dynamic_power), int(mc.dynamic_toughness)])
+			hud_manager.open_choice_popup("CHOOSE RING-BEARER", rb_opts, func(r_idx: int):
+				if r_idx >= 0 and r_idx < my_creats.size():
+					set_ring_bearer.call(my_creats[r_idx])
+			)
+		else:
+			set_ring_bearer.call(my_creats[0])
+	else:
+		check_and_queue_triggers("RING_TEMPTS", null, pid)
+
+func _run_core_sba_pass() -> bool:
+	var did_act := false
+	var dead_creatures: Array[Node3D] = []
+	var unattached_auras: Array[Node3D] = []
+	for card in battlefield_non_lands + battlefield_lands:
+		if not is_instance_valid(card): continue
+		var type_line := MagicRules.get_card_type_line(card.card_data).to_lower()
+		if "aura" in type_line:
+			var host: Node3D = card.get("attached_to")
+			var enchant_req: String = str(card.parsed_abilities.get("enchant_target", ""))
+			if host == null or not is_instance_valid(host) or not host.is_on_battlefield:
+				unattached_auras.append(card)
+				continue
+			elif MagicRules.has_protection_from(host, card):
+				unattached_auras.append(card)
+				continue
+			elif not enchant_req.is_empty() and not MagicRules.is_legal_target(host, enchant_req, get_card_owner_id(card), card):
+				zone_manager.detach_card(card)
+				did_act = true
+				continue
+		if "custom_counters" in card and card.custom_counters is Dictionary:
+			var p1_c: int = int(card.custom_counters.get("+1/+1", 0)) + maxi(0, int(card.get("counter_amount")))
+			var m1_c: int = int(card.custom_counters.get("-1/-1", 0)) + maxi(0, -int(card.get("counter_amount")))
+			var ann_c: int = mini(p1_c, m1_c)
+			if ann_c > 0 and card.has_method("modify_counters"):
+				card.custom_counters.erase("+1/+1")
+				card.custom_counters.erase("-1/-1")
+				card.counter_amount = p1_c - m1_c
+				card.plus_counters = card.counter_amount
+				card.refresh_visual_status()
+				did_act = true
+		if MagicRules.is_creature(card.card_data, 0, card):
+			var tou: int = card.dynamic_toughness
+			var dmg: int = card.marked_damage
+			var is_indestructible: bool = card.has_method("has_keyword") and bool(card.has_keyword("indestructible"))
+			var lethal_damage: bool = (dmg >= tou and tou > 0) or bool(card.get("has_deathtouch_damage"))
+			if lethal_damage and not is_indestructible and card.has_method("get_named_counter") and card.get_named_counter("shield") > 0:
+				card.modify_named_counter("shield", -1)
+				card.marked_damage = 0
+				card.has_deathtouch_damage = false
+				lethal_damage = false
+				card.refresh_visual_status()
+				did_act = true
+			if tou <= 0 or (lethal_damage and not is_indestructible):
+				dead_creatures.append(card)
+		if "attachments" in card and not card.attachments.is_empty():
+			var card_is_creat := MagicRules.is_creature(card.card_data, 0, card)
+			for att_c in card.attachments.duplicate():
+				if is_instance_valid(att_c) and "equipment" in MagicRules.get_card_type_line(att_c.card_data).to_lower():
+					if not card_is_creat or MagicRules.has_protection_from(card, att_c):
+						zone_manager.detach_card(att_c)
+						did_act = true
+		if "planeswalker" in type_line:
+			var loy: int = card.get_named_counter("loyalty") if card.has_method("get_named_counter") else 0
+			if loy <= 0:
+				dead_creatures.append(card)
+		if "battle" in type_line:
+			var def_c: int = card.get_named_counter("defense") if card.has_method("get_named_counter") else 0
+			if def_c <= 0:
+				dead_creatures.append(card)
+	for aura in unattached_auras:
+		zone_manager.move_to_graveyard(aura)
+		did_act = true
+	# CR 704.5k: World Rule (only newest World enchantment survives)
+	var world_perms: Array[Node3D] = []
+	for wp in battlefield_non_lands + battlefield_lands:
+		if is_instance_valid(wp) and wp.is_on_battlefield:
+			var w_tl := " " + MagicRules.get_card_type_line(wp.card_data).to_lower() + " "
+			if " world " in w_tl:
+				world_perms.append(wp)
+	if world_perms.size() > 1:
+		var newest_w: Node3D = world_perms[0]
+		var max_ts: int = int(newest_w.get_meta("timestamp_id")) if newest_w.has_meta("timestamp_id") else int(newest_w.get_instance_id())
+		for wp2 in world_perms:
+			var ts2: int = int(wp2.get_meta("timestamp_id")) if wp2.has_meta("timestamp_id") else int(wp2.get_instance_id())
+			if ts2 > max_ts:
+				max_ts = ts2
+				newest_w = wp2
+		for wp3 in world_perms:
+			if wp3 != newest_w:
+				zone_manager.move_to_graveyard(wp3)
+				did_act = true
+
+	for dead in dead_creatures:
+		var tl_d := MagicRules.get_card_type_line(dead.card_data).to_lower()
+		if "creature" in tl_d and try_save_from_destruction(dead):
+			did_act = true
+			continue
+		RulesReplacementAndStatic.snapshot_lki(dead, self)
+		EventBus.notify_die(dead)
+		check_and_queue_triggers("DIE", dead)
+		zone_manager.move_to_graveyard(dead)
+		did_act = true
+	return did_act
+
+func can_player_lose(pid: int) -> bool:
+	var cant_lose_map: Variant = get_meta("cant_lose_until_eot") if has_meta("cant_lose_until_eot") else {}
+	if cant_lose_map is Dictionary and bool(cant_lose_map.get(pid, false)):
+		return false
+	for p in battlefield_non_lands + battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		var p_ctrl: int = get_card_controller_id(p)
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if "you can't lose the game" in ol and p_ctrl == pid:
+			return false
+		if "opponents can't win the game" in ol and p_ctrl != pid:
+			# Doesn't stop losing, only opponents winning
+			pass
+	return true
+
+func can_player_win(pid: int) -> bool:
+	for p in battlefield_non_lands + battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		var p_ctrl: int = get_card_controller_id(p)
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if "opponents can't win the game" in ol and p_ctrl != pid:
+			return false
+		if "players can't win the game" in ol:
+			return false
+	return true
+
+func declare_player_wins(pid: int, reason: String = "") -> void:
+	if is_player_eliminated(pid) or not can_player_win(pid):
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("Win prevented by static effect!", Color(1.0, 0.72, 0.30, 1.0))
+		return
+	for op in [1, 2, 3, 4]:
+		if op != pid and not is_player_eliminated(op) and can_player_lose(op):
+			eliminated_players[op] = true
+	if not game_over_shown:
+		game_over_shown = true
+		if ai_controller and ai_controller.has_method("record_game_outcome"):
+			ai_controller.record_game_outcome(pid)
+		if hud_manager and hud_manager.has_method("show_game_over_banner"):
+			hud_manager.show_game_over_banner(pid)
+		if hud_manager and hud_manager.has_method("show_toast") and not reason.is_empty():
+			hud_manager.show_toast(reason, Color(1.0, 0.85, 0.25, 1.0))
+
+func end_the_turn_now() -> void:
+	# CR 721: Exile all spells and abilities from the stack, end combat, skip to Cleanup
+	for st_i in active_stack.duplicate():
+		active_stack.erase(st_i)
+		if st_i is Node3D and is_instance_valid(st_i):
+			zone_manager.move_to_exile(st_i)
+	EventBus.notify_stack(active_stack.size())
+	if combat_manager:
+		combat_manager._cleanup_combat_declarations()
+	if turn_manager:
+		turn_manager.pass_until_end_step = false
+		turn_manager.current_turn_phase = TurnManager.TurnPhase.CLEANUP
+		turn_manager.invalidate_auto_pass()
+		EventBus.notify_phase(TurnManager.TurnPhase.CLEANUP)
+		if hud_manager and hud_manager.has_method("show_toast"):
+			hud_manager.show_toast("Turn ended — stack exiled, skipping to Cleanup", Color(0.65, 0.85, 1.0, 1.0))
+
+func set_creature_entering_attacking(card_node: Node3D, owner_id: int, source_card: Node3D = null) -> void:
+	if card_node == null or not is_instance_valid(card_node): return
+	card_node.is_tapped = true
+	card_node.has_summoning_sickness = false
+	card_node.set("is_attacking", true)
+	var tgt_pid := -1
+	if source_card != null and is_instance_valid(source_card) and bool(source_card.get("is_attacking")):
+		tgt_pid = int(source_card.get("attacking_target_player_id"))
+	if tgt_pid <= 0 or tgt_pid == owner_id or is_player_eliminated(tgt_pid):
+		for op_a in [1, 2, 3, 4]:
+			if op_a != owner_id and not is_player_eliminated(op_a):
+				tgt_pid = op_a; break
+	if tgt_pid > 0:
+		card_node.set("attacking_target_player_id", tgt_pid)
+		if card_node.has_method("set_combat_status"):
+			card_node.set_combat_status("ATK -> %s" % get_player_display_name(tgt_pid))
+	if zone_manager:
+		zone_manager.update_battlefield_positions(true)
+
+func get_max_lands_per_turn(pid: int) -> int:
+	var max_l := 1
+	for p in battlefield_non_lands + battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		if get_card_controller_id(p) != pid: continue
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if "play any number of lands" in ol or "play any number of additional lands" in ol:
+			return 999
+		elif "play two additional lands" in ol:
+			max_l += 2
+		elif "play an additional land" in ol:
+			max_l += 1
+	return max_l

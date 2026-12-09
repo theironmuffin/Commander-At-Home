@@ -21,7 +21,7 @@ func show_mana_ability_popup(card_node: Node3D, abilities: Array[Dictionary]) ->
 	popup.add_child(bg_overlay)
 	bg_overlay.gui_input.connect(func(event):
 		if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
-			popup.queue_free()
+			engine.handle_escape_or_backdrop_cancel()
 	)
 
 	var center := CenterContainer.new()
@@ -411,7 +411,7 @@ func open_audio_settings_dialog() -> void:
 	bg.color = Color(0.0, 0.0, 0.0, 0.75)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	bg.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+		if (ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT) or (ev is InputEventScreenTouch and ev.pressed):
 			if is_instance_valid(ac): ac.queue_free()
 	)
 	ac.add_child(bg)
@@ -423,7 +423,7 @@ func open_audio_settings_dialog() -> void:
 
 	var vp_sz := engine.get_viewport().get_visible_rect().size
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(minf(420.0, vp_sz.x - 24.0), 270.0)
+	panel.custom_minimum_size = Vector2(minf(440.0, vp_sz.x - 24.0), minf(360.0, vp_sz.y - 32.0))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -469,6 +469,82 @@ func open_audio_settings_dialog() -> void:
 		sl.value_changed.connect(cb)
 		row.add_child(sl)
 		vbox.add_child(row)
+
+	var ad_row_g := HBoxContainer.new()
+	ad_row_g.add_theme_constant_override("separation", 10)
+	var ad_lbl_g := Label.new()
+	ad_lbl_g.text = "Action Delay"
+	ad_lbl_g.custom_minimum_size = Vector2(96, 0)
+	ad_row_g.add_child(ad_lbl_g)
+	var ad_init_g: float = float(engine.action_delay_seconds) if (engine and "action_delay_seconds" in engine) else 1.0
+	var ad_sl_g := HSlider.new()
+	ad_sl_g.min_value = 0.5; ad_sl_g.max_value = 5.0; ad_sl_g.step = 0.25
+	ad_sl_g.value = ad_init_g
+	ad_sl_g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ad_row_g.add_child(ad_sl_g)
+	var ad_val_g := Label.new()
+	ad_val_g.text = "%.2fs" % ad_init_g
+	ad_val_g.custom_minimum_size = Vector2(48, 0)
+	ad_val_g.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	ad_row_g.add_child(ad_val_g)
+	ad_sl_g.value_changed.connect(func(v: float):
+		ad_val_g.text = "%.2fs" % v
+		if engine and engine.has_method("set_action_delay_seconds"): engine.set_action_delay_seconds(v)
+	)
+	vbox.add_child(ad_row_g)
+
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 10)
+	var mode_lbl := Label.new()
+	mode_lbl.text = "Music Mode"
+	mode_lbl.custom_minimum_size = Vector2(96, 0)
+	mode_row.add_child(mode_lbl)
+	var mode_opt := OptionButton.new()
+	mode_opt.add_item("Random Playlist", 0)
+	mode_opt.set_item_metadata(0, "random")
+	mode_opt.add_item("Repeat One Song", 1)
+	mode_opt.set_item_metadata(1, "repeat_one")
+	mode_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mode_opt.custom_minimum_size = Vector2(0, 34)
+	var cur_mode: String = str(engine.sound_manager.music_mode) if (engine.sound_manager and "music_mode" in engine.sound_manager) else "random"
+	mode_opt.selected = 1 if cur_mode == "repeat_one" else 0
+	mode_row.add_child(mode_opt)
+	vbox.add_child(mode_row)
+
+	var track_row := HBoxContainer.new()
+	track_row.add_theme_constant_override("separation", 10)
+	var track_lbl := Label.new()
+	track_lbl.text = "Repeat Song"
+	track_lbl.custom_minimum_size = Vector2(96, 0)
+	track_row.add_child(track_lbl)
+	var track_opt := OptionButton.new()
+	track_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	track_opt.custom_minimum_size = Vector2(0, 34)
+	var tracks: Array[String] = engine.sound_manager.get_music_tracks() if (engine.sound_manager and engine.sound_manager.has_method("get_music_tracks")) else SoundManager.GAME_MUSIC_TRACKS
+	var cur_track: String = str(engine.sound_manager.selected_music_track) if (engine.sound_manager and "selected_music_track" in engine.sound_manager) else tracks[0]
+	for ti in range(tracks.size()):
+		var tp: String = tracks[ti]
+		track_opt.add_item(SoundManager.get_track_display_name(tp), ti)
+		track_opt.set_item_metadata(ti, tp)
+		if tp == cur_track:
+			track_opt.selected = ti
+	track_opt.disabled = (cur_mode != "repeat_one")
+	track_row.modulate = Color(1, 1, 1, 1.0 if cur_mode == "repeat_one" else 0.5)
+	track_row.add_child(track_opt)
+	vbox.add_child(track_row)
+
+	mode_opt.item_selected.connect(func(idx: int):
+		var m_val: String = str(mode_opt.get_item_metadata(idx))
+		track_opt.disabled = (m_val != "repeat_one")
+		track_row.modulate = Color(1, 1, 1, 1.0 if m_val == "repeat_one" else 0.5)
+		if engine.sound_manager and engine.sound_manager.has_method("set_music_mode"):
+			engine.sound_manager.set_music_mode(m_val)
+	)
+	track_opt.item_selected.connect(func(idx: int):
+		var t_val: String = str(track_opt.get_item_metadata(idx))
+		if engine.sound_manager and engine.sound_manager.has_method("set_selected_music_track"):
+			engine.sound_manager.set_selected_music_track(t_val)
+	)
 
 	var done_btn := Button.new()
 	done_btn.text = "Close"
@@ -640,6 +716,17 @@ func toggle_settings_menu() -> void:
 		)
 		left_col.add_child(resync_btn)
 
+	var concede_btn: Button = _make_pause_btn.call("Concede Game", danger_col, bronze_col, btn_fs)
+	concede_btn.pressed.connect(func():
+		toggle_settings_menu()
+		if hud.has_method("open_choice_popup"):
+			hud.open_choice_popup("CONCEDE GAME?", ["Yes, Concede", "Cancel"], func(ci: int):
+				if ci == 0 and engine.has_method("concede_game"):
+					engine.concede_game(engine.local_player_id)
+			)
+	)
+	left_col.add_child(concede_btn)
+
 	var reset_btn: Button = _make_pause_btn.call("Return to Main Menu", gold_col, bronze_col, btn_fs)
 	reset_btn.pressed.connect(func():
 		toggle_settings_menu()
@@ -668,6 +755,10 @@ func toggle_settings_menu() -> void:
 	var audio_btn: Button = _make_pause_btn.call("Audio & Volume...", gold_col, bronze_col, btn_fs)
 	audio_btn.pressed.connect(func(): open_audio_settings_dialog())
 	right_col.add_child(audio_btn)
+
+	var kb_btn: Button = _make_pause_btn.call("Keyboard Controls...", gold_col, bronze_col, btn_fs)
+	kb_btn.pressed.connect(func(): open_keybinds_dialog())
+	right_col.add_child(kb_btn)
 
 	var _sf_label := func() -> String:
 		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "classic_felt"
@@ -754,7 +845,8 @@ func toggle_table_trackers() -> void:
 	hud.tracker_canvas.add_child(center)
 
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(680, 520)
+	var vp_tr := engine.get_viewport().get_visible_rect().size
+	panel.custom_minimum_size = Vector2(minf(680.0, vp_tr.x - 24.0), minf(520.0, vp_tr.y - 28.0))
 	center.add_child(panel)
 
 	var main_vbox := VBoxContainer.new()
@@ -856,3 +948,146 @@ func toggle_table_trackers() -> void:
 		st_row.add_child(dng_b)
 
 	hud.apply_custom_font(hud.tracker_canvas)
+
+
+
+
+
+func open_keybinds_dialog() -> void:
+	var existing := engine.get_node_or_null("KeybindsUI")
+	if existing and is_instance_valid(existing):
+		existing.queue_free()
+		return
+
+	var kc_canvas := CanvasLayer.new()
+	kc_canvas.name = "KeybindsUI"
+	kc_canvas.layer = 120
+	kc_canvas.add_to_group("dismissible_popup")
+	engine.add_child(kc_canvas)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.03, 0.05, 0.10, 0.85)
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	kc_canvas.add_child(bg)
+	bg.gui_input.connect(func(ev):
+		if (ev is InputEventMouseButton and ev.pressed) or (ev is InputEventScreenTouch and ev.pressed):
+			if not kc_canvas.has_meta("_keybind_listening"):
+				kc_canvas.queue_free()
+	)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	kc_canvas.add_child(center)
+
+	var vp_sz := engine.get_viewport().get_visible_rect().size
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(minf(560.0, vp_sz.x - 32.0), minf(520.0, vp_sz.y - 40.0))
+	panel.add_theme_stylebox_override("panel", HUDManager._make_bezier_stylebox(40, 40, 16, 16))
+	center.add_child(panel)
+
+	var outer_v := VBoxContainer.new()
+	outer_v.add_theme_constant_override("separation", 10)
+	panel.add_child(outer_v)
+
+	var title := Label.new()
+	title.text = "KEYBOARD CONTROLS (CLICK TO REBIND)"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_color_override("font_color", Color(1.0, 0.88, 0.45, 1.0))
+	outer_v.add_child(title)
+
+	var sub := Label.new()
+	sub.text = "Esc = Back / Cancel / Pause   |   1-9 = Quick-Pick Choice   |   Tab = Next Attacker"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 11)
+	sub.add_theme_color_override("font_color", Color(0.76, 0.80, 0.88, 0.9))
+	outer_v.add_child(sub)
+
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, minf(360.0, vp_sz.y - 180.0))
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_v.add_child(scroll)
+
+	var rows_v := VBoxContainer.new()
+	rows_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rows_v.add_theme_constant_override("separation", 6)
+	scroll.add_child(rows_v)
+
+	var row_btns := {}
+	var active_action := [""]
+	var refresh_labels := func():
+		for act_id in row_btns.keys():
+			var b_ref: Button = row_btns[act_id]
+			if is_instance_valid(b_ref):
+				var kc_val: int = engine.get_keybind(act_id)
+				var k_str: String = OS.get_keycode_string(kc_val)
+				b_ref.text = k_str if not k_str.is_empty() else "Unbound"
+
+	for act_id in engine.KEYBIND_ORDER:
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 10)
+		rows_v.add_child(hbox)
+		var lbl := Label.new()
+		lbl.text = str(engine.KEYBIND_LABELS.get(act_id, act_id))
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.add_theme_font_size_override("font_size", 13)
+		hbox.add_child(lbl)
+		var kbtn := Button.new()
+		kbtn.custom_minimum_size = Vector2(140, 32)
+		var act_cap: String = act_id
+		kbtn.pressed.connect(func():
+			active_action[0] = act_cap
+			kc_canvas.set_meta("_keybind_listening", true)
+			refresh_labels.call()
+			kbtn.text = "Press key..."
+		)
+		hbox.add_child(kbtn)
+		row_btns[act_id] = kbtn
+	refresh_labels.call()
+
+	var listener := Node.new()
+	var l_sc := GDScript.new()
+	l_sc.source_code = """extends Node
+var on_key: Callable
+func _input(event: InputEvent) -> void:
+	if not get_parent().has_meta("_keybind_listening"): return
+	if event is InputEventKey and event.pressed and not event.echo:
+		var kc: int = event.keycode
+		if kc in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]: return
+		if on_key.is_valid(): on_key.call(kc)
+		get_viewport().set_input_as_handled()
+"""
+	l_sc.reload()
+	listener.set_script(l_sc)
+	listener.set("on_key", func(kc: int):
+		kc_canvas.remove_meta("_keybind_listening")
+		if kc != KEY_ESCAPE and not active_action[0].is_empty():
+			engine.set_keybind(active_action[0], kc)
+		active_action[0] = ""
+		refresh_labels.call()
+	)
+	kc_canvas.add_child(listener)
+
+	var foot := HBoxContainer.new()
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	foot.add_theme_constant_override("separation", 16)
+	outer_v.add_child(foot)
+
+	var rst_btn := Button.new()
+	rst_btn.text = "Reset Defaults"
+	rst_btn.custom_minimum_size = Vector2(140, 36)
+	rst_btn.pressed.connect(func():
+		engine.reset_keybinds()
+		refresh_labels.call()
+	)
+	foot.add_child(rst_btn)
+
+	var cls_btn := Button.new()
+	cls_btn.text = "Close"
+	cls_btn.custom_minimum_size = Vector2(120, 36)
+	cls_btn.pressed.connect(func(): kc_canvas.queue_free())
+	foot.add_child(cls_btn)
+
+	hud.apply_custom_font(kc_canvas)
+	cls_btn.call_deferred("grab_focus")

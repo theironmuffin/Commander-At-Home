@@ -14,6 +14,60 @@ var combat_lunge_resolving: bool = false
 func setup(main_engine: Node) -> void:
 	engine = main_engine
 
+static func can_creature_attack_with_ascend(card_node: Node3D, pid: int, eng: Node) -> bool:
+	if not is_instance_valid(card_node) or eng == null: return true
+	var ol := OracleParser.get_active_oracle_text_for_permanent(card_node).to_lower()
+	if ("can't attack or block unless you have the city's blessing" in ol or "can't attack unless you have the city's blessing" in ol):
+		return "City's Blessing" in eng.player_statuses.get(pid, [])
+	return true
+
+static func can_creature_block_with_ascend(card_node: Node3D, pid: int, eng: Node) -> bool:
+	if not is_instance_valid(card_node) or eng == null: return true
+	var ol := OracleParser.get_active_oracle_text_for_permanent(card_node).to_lower()
+	if ("can't attack or block unless you have the city's blessing" in ol or "can't block unless you have the city's blessing" in ol):
+		return "City's Blessing" in eng.player_statuses.get(pid, [])
+	return true
+
+static func is_creature_cant_attack(card_node: Node3D) -> bool:
+	if not is_instance_valid(card_node): return false
+	if (card_node.has_meta("cant_attack_until_eot") and bool(card_node.get_meta("cant_attack_until_eot"))) or (card_node.has_meta("cant_attack") and bool(card_node.get_meta("cant_attack"))):
+		return true
+	var atts: Variant = card_node.get("attachments")
+	if atts is Array:
+		for att in atts:
+			if not is_instance_valid(att): continue
+			if att.has_meta("phased_out") and bool(att.get_meta("phased_out")): continue
+			if "abilities_removed" in att and bool(att.abilities_removed): continue
+			var att_ol := OracleParser.get_active_oracle_text_for_permanent(att).to_lower()
+			if ("can't attack" in att_ol or "cannot attack" in att_ol) and not ("unless" in att_ol) and not ("alone" in att_ol):
+				return true
+	if not ("abilities_removed" in card_node and bool(card_node.abilities_removed)):
+		var ol := OracleParser.get_active_oracle_text_for_permanent(card_node).to_lower()
+		for ln in ol.split("\n"):
+			if ("can't attack" in ln or "cannot attack" in ln) and not ("unless" in ln) and not ("alone" in ln) and not ("you control" in ln):
+				return true
+	return false
+
+static func is_creature_cant_block(card_node: Node3D) -> bool:
+	if not is_instance_valid(card_node): return false
+	if (card_node.has_meta("cant_block_until_eot") and bool(card_node.get_meta("cant_block_until_eot"))) or (card_node.has_meta("cant_block") and bool(card_node.get_meta("cant_block"))):
+		return true
+	var atts: Variant = card_node.get("attachments")
+	if atts is Array:
+		for att in atts:
+			if not is_instance_valid(att): continue
+			if att.has_meta("phased_out") and bool(att.get_meta("phased_out")): continue
+			if "abilities_removed" in att and bool(att.abilities_removed): continue
+			var att_ol := OracleParser.get_active_oracle_text_for_permanent(att).to_lower()
+			if ("can't block" in att_ol or "can't attack or block" in att_ol or "cannot block" in att_ol) and not ("unless" in att_ol) and not ("alone" in att_ol):
+				return true
+	if not ("abilities_removed" in card_node and bool(card_node.abilities_removed)):
+		var ol := OracleParser.get_active_oracle_text_for_permanent(card_node).to_lower()
+		for ln in ol.split("\n"):
+			if ("can't block" in ln or "can't attack or block" in ln or "cannot block" in ln) and not ("unless" in ln) and not ("alone" in ln) and not ("you control" in ln):
+				return true
+	return false
+
 func has_attackers_declared() -> bool:
 	for card in engine.battlefield_non_lands + engine.battlefield_lands:
 		if is_instance_valid(card) and bool(card.get("is_attacking")):
@@ -63,6 +117,14 @@ func handle_declare_attacker_key(card_node: Node3D, cycle_target: bool = false) 
 			return true
 		var has_haste: bool = card_node.has_method("has_keyword") and bool(card_node.has_keyword("haste"))
 		if card_node.has_summoning_sickness and not has_haste:
+			return true
+		if not can_creature_attack_with_ascend(card_node, engine.get_card_controller_id(card_node), engine):
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("Cannot attack without the City's Blessing (Ascend).", Color(0.95, 0.72, 0.35, 1.0))
+			return true
+		if is_creature_cant_attack(card_node):
+			if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+				engine.hud_manager.show_toast("%s can't attack." % str(card_node.card_data.get("name", "Creature")), Color(0.95, 0.45, 0.35, 1.0))
 			return true
 
 	var active_p: int = engine.turn_manager.active_player_id
@@ -125,10 +187,31 @@ func handle_declare_blocker_click(card_node: Node3D) -> bool:
 		return true
 
 	if bool(card_node.get("is_attacking")) and int(card_node.get("attacking_target_player_id")) == engine.get_card_owner_id(selected_blocker):
+		var max_blk_one := "can't be blocked by more than one creature" in str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "")).to_lower()
+		for p_mb in engine.battlefield_non_lands + engine.battlefield_lands:
+			if is_instance_valid(p_mb) and p_mb.is_on_battlefield:
+				var ol_mb := OracleParser.get_active_oracle_text_for_permanent(p_mb).to_lower()
+				if "no more than one creature can block" in ol_mb or "only one creature can block" in ol_mb:
+					max_blk_one = true; break
+		if max_blk_one:
+			var already_blk := false
+			for b_chk in engine.battlefield_non_lands + engine.battlefield_lands:
+				if is_instance_valid(b_chk) and bool(b_chk.get("is_blocking")) and b_chk.get("blocking_target_creature") == card_node:
+					already_blk = true; break
+			if already_blk:
+				if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
+					engine.hud_manager.show_toast("Only one creature can block this attacker!", Color(1.0, 0.55, 0.30, 1.0))
+				selected_blocker.set_highlight(false)
+				selected_blocker = null
+				return true
 		var evasion_ok := can_creature_block(card_node, selected_blocker)
 		if evasion_ok:
 			selected_blocker.set("is_blocking", true)
 			selected_blocker.set("blocking_target_creature", card_node)
+			if card_node.has_method("has_custom_status") and bool(card_node.has_custom_status("Ring-bearer")):
+				var rb_c_id: int = engine.get_card_controller_id(card_node)
+				if int(engine.player_counters.get(rb_c_id, {}).get("ring", 0)) >= 3:
+					selected_blocker.set_meta("sacrifice_at_eoc", true)
 			if selected_blocker.has_method("set_combat_status"):
 				var badge_tag: String = get_combat_badge_tag(card_node, selected_blocker)
 				selected_blocker.set_combat_status(badge_tag)
@@ -150,6 +233,10 @@ func _resolve_combat_damage() -> void:
 				if not blockers_by_attacker.has(atk):
 					blockers_by_attacker[atk] = []
 				blockers_by_attacker[atk].append(card)
+				if atk.has_method("has_custom_status") and bool(atk.has_custom_status("Ring-bearer")):
+					var rb_c2: int = engine.get_card_controller_id(atk)
+					if int(engine.player_counters.get(rb_c2, {}).get("ring", 0)) >= 3:
+						card.set_meta("sacrifice_at_eoc", true)
 
 	# Menace check: if an attacker with Menace has only 1 blocker, treat it as unblocked
 	for atk in blockers_by_attacker.keys():
@@ -175,7 +262,7 @@ func _resolve_combat_damage() -> void:
 			blockers_by_attacker[atk] = sorted_blks
 
 	var max_lunge_dur: float = _trigger_combat_lunges(blockers_by_attacker)
-	if max_lunge_dur > 0.0 and is_instance_valid(engine) and engine.is_inside_tree() and bool(engine.get("game_started")):
+	if DisplayServer.get_name() != "headless" and max_lunge_dur > 0.0 and is_instance_valid(engine) and engine.is_inside_tree() and bool(engine.get("game_started")):
 		combat_lunge_resolving = true
 		engine.get_tree().create_timer(max_lunge_dur).timeout.connect(func():
 			combat_lunge_resolving = false
@@ -215,8 +302,11 @@ func _apply_combat_damage_passes(blockers_by_attacker: Dictionary) -> void:
 
 func _trigger_combat_lunges(blockers_by_attacker: Dictionary) -> float:
 	var max_dur: float = 0.0
+	var played_player_atk_sfx := false
+	var played_creat_atk_sfx := false
 	if not is_instance_valid(engine) or not engine.is_inside_tree():
 		return 0.0
+	var eb_sfx: Node = engine.get_node_or_null("/root/EventBus")
 	for attacker in (engine.battlefield_non_lands + engine.battlefield_lands).duplicate():
 		if not is_instance_valid(attacker) or not attacker.is_on_battlefield: continue
 		if not bool(attacker.get("is_attacking")): continue
@@ -230,20 +320,32 @@ func _trigger_combat_lunges(blockers_by_attacker: Dictionary) -> float:
 				var target_pw: Variant = attacker.get_meta("attacking_target_planeswalker") if attacker.has_meta("attacking_target_planeswalker") else null
 				if target_pw is Node3D and is_instance_valid(target_pw) and bool(target_pw.get("is_on_battlefield")):
 					max_dur = maxf(max_dur, _start_lunge_only(attacker, target_pw))
+					if not played_player_atk_sfx and eb_sfx and eb_sfx.has_method("play_sfx"):
+						eb_sfx.play_sfx("creature_attack_player")
+						played_player_atk_sfx = true
 				else:
 					var target_pid: int = int(attacker.get("attacking_target_player_id"))
 					if target_pid > 0:
 						max_dur = maxf(max_dur, _start_lunge_only(attacker, target_pid))
+						if not played_player_atk_sfx and eb_sfx and eb_sfx.has_method("play_sfx"):
+							eb_sfx.play_sfx("creature_attack_player")
+							played_player_atk_sfx = true
 			else:
 				for blocker in alive_blockers:
 					if blocker.dynamic_power > 0:
 						max_dur = maxf(max_dur, _start_clash_lunge_only(attacker, blocker))
 					else:
 						max_dur = maxf(max_dur, _start_lunge_only(attacker, blocker))
+					if not played_creat_atk_sfx and eb_sfx and eb_sfx.has_method("play_sfx"):
+						eb_sfx.play_sfx("creature_attack_creature")
+						played_creat_atk_sfx = true
 		else:
 			for blocker in alive_blockers:
 				if blocker.dynamic_power > 0:
 					max_dur = maxf(max_dur, _start_lunge_only(blocker, attacker))
+					if not played_creat_atk_sfx and eb_sfx and eb_sfx.has_method("play_sfx"):
+						eb_sfx.play_sfx("creature_attack_creature")
+						played_creat_atk_sfx = true
 	return max_dur
 
 func _start_clash_lunge_only(attacker: Node3D, blocker: Node3D) -> float:
@@ -276,17 +378,18 @@ func _execute_combat_damage_pass(blockers_by_attacker: Dictionary, first_strike_
 			if is_instance_valid(b) and b.is_on_battlefield:
 				alive_blockers.append(b)
 
-		if attacker_strikes and attacker.dynamic_power > 0:
+		var atk_dmg_val: int = _get_combat_damage_stat(attacker)
+		if attacker_strikes and atk_dmg_val > 0:
 			if alive_blockers.is_empty():
 				var target_pw: Variant = attacker.get_meta("attacking_target_planeswalker") if attacker.has_meta("attacking_target_planeswalker") else null
 				if target_pw is Node3D and is_instance_valid(target_pw) and bool(target_pw.get("is_on_battlefield")):
 					_trigger_impact_only_vfx(target_pw)
-					_deal_combat_damage_to_planeswalker(attacker, target_pw as Node3D, attacker.dynamic_power, dmg_totals, gain_totals)
+					_deal_combat_damage_to_planeswalker(attacker, target_pw as Node3D, atk_dmg_val, dmg_totals, gain_totals)
 				else:
 					var target_pid: int = int(attacker.get("attacking_target_player_id"))
 					if target_pid > 0:
 						_trigger_impact_only_vfx(target_pid)
-						_deal_combat_damage_to_player(attacker, target_pid, attacker.dynamic_power, dmg_totals, gain_totals)
+						_deal_combat_damage_to_player(attacker, target_pid, atk_dmg_val, dmg_totals, gain_totals)
 			else:
 				if blocker_damage_order.has(attacker):
 					var ord_arr: Array = blocker_damage_order[attacker]
@@ -298,7 +401,7 @@ func _execute_combat_damage_pass(blockers_by_attacker: Dictionary, first_strike_
 						if ib != -1: return false
 						return a.dynamic_toughness < b.dynamic_toughness
 					)
-				var remaining_dmg: int = attacker.dynamic_power
+				var remaining_dmg: int = atk_dmg_val
 				var atk_deathtouch: bool = attacker.has_method("has_keyword") and bool(attacker.has_keyword("deathtouch"))
 				var atk_trample: bool = attacker.has_method("has_keyword") and bool(attacker.has_keyword("trample"))
 				for blocker in alive_blockers:
@@ -330,10 +433,11 @@ func _execute_combat_damage_pass(blockers_by_attacker: Dictionary, first_strike_
 			var blk_has_fs: bool = blocker.has_method("has_keyword") and bool(blocker.has_keyword("first strike"))
 			var blk_has_ds: bool = blocker.has_method("has_keyword") and bool(blocker.has_keyword("double strike"))
 			var blocker_strikes: bool = (blk_has_fs or blk_has_ds) if first_strike_pass else (not blk_has_fs or blk_has_ds)
-			if blocker_strikes and blocker.dynamic_power > 0:
-				if not (attacker_strikes and attacker.dynamic_power > 0):
+			var blk_dmg_val: int = _get_combat_damage_stat(blocker)
+			if blocker_strikes and blk_dmg_val > 0:
+				if not (attacker_strikes and atk_dmg_val > 0):
 					_trigger_impact_only_vfx(attacker)
-				_deal_combat_damage_to_creature(blocker, attacker, blocker.dynamic_power, dmg_totals, gain_totals)
+				_deal_combat_damage_to_creature(blocker, attacker, blk_dmg_val, dmg_totals, gain_totals)
 
 func _trigger_clash_impact_only_vfx(attacker: Node3D, blocker: Node3D) -> void:
 	if not is_instance_valid(attacker) or not is_instance_valid(blocker) or not engine: return
@@ -402,10 +506,14 @@ func _deal_combat_damage_to_creature(source: Node3D, target: Node3D, amount: int
 		gain_totals[ll_pid] = int(gain_totals.get(ll_pid, 0)) + amount
 
 func _deal_combat_damage_to_planeswalker(source: Node3D, pw: Node3D, amount: int, dmg_totals: Dictionary = {}, gain_totals: Dictionary = {}) -> void:
+	amount = RulesReplacementAndStatic.apply_damage_replacements(source, pw, amount, true, engine)
 	if amount <= 0 or not is_instance_valid(pw): return
 	if MagicRules.has_protection_from(pw, source) and not MagicRules.is_damage_unpreventable(source, engine): return
 	if pw.has_method("modify_named_counter"):
-		pw.modify_named_counter("loyalty", -amount)
+		if MagicRules.is_battle(pw.card_data):
+			pw.modify_named_counter("defense", -amount)
+		else:
+			pw.modify_named_counter("loyalty", -amount)
 	dmg_totals[pw] = int(dmg_totals.get(pw, 0)) + amount
 	if _get_eb(): _get_eb().damage_dealt.emit(source, pw, amount)
 	if source.has_method("has_keyword") and bool(source.has_keyword("lifelink")):
@@ -416,6 +524,19 @@ func _deal_combat_damage_to_planeswalker(source: Node3D, pw: Node3D, amount: int
 func _deal_combat_damage_to_player(source: Node3D, target_pid: int, amount: int, dmg_totals: Dictionary = {}, gain_totals: Dictionary = {}) -> void:
 	amount = RulesReplacementAndStatic.apply_damage_replacements(source, target_pid, amount, true, engine)
 	if amount <= 0 or target_pid <= 0 or target_pid == engine.get_card_owner_id(source): return
+	if is_instance_valid(source) and source.has_meta("combat_damage_prevent_draw_eot"):
+		var cpd: Dictionary = source.get_meta("combat_damage_prevent_draw_eot")
+		var draw_amt: int = (amount / 2) if bool(cpd.get("half", false)) else amount
+		var src_ctrl_d: int = engine.get_card_controller_id(source)
+		if draw_amt > 0 and engine.zone_manager:
+			for _di in range(draw_amt):
+				if src_ctrl_d == engine.local_player_id: engine.zone_manager.draw_card()
+				else: engine.zone_manager.draw_opponent_card(src_ctrl_d)
+			if bool(cpd.get("draw_both", false)) and target_pid != src_ctrl_d:
+				for _dj in range(draw_amt):
+					if target_pid == engine.local_player_id: engine.zone_manager.draw_card()
+					else: engine.zone_manager.draw_opponent_card(target_pid)
+		return
 	var src_ctrl_p: int = engine.get_card_controller_id(source)
 	if "combat_damage_subtypes_by_player" in engine:
 		if not engine.combat_damage_subtypes_by_player.has(src_ctrl_p):
@@ -462,6 +583,12 @@ func _deal_combat_damage_to_player(source: Node3D, target_pid: int, amount: int,
 	var atk_owner: int = engine.get_card_owner_id(source)
 	if engine.monarch_player_id == target_pid:
 		engine.set_monarch(atk_owner)
+	if source.has_method("has_custom_status") and bool(source.has_custom_status("Ring-bearer")):
+		var rb_lvl: int = int(engine.player_counters.get(atk_owner, {}).get("ring", 0))
+		if rb_lvl >= 4:
+			for opp_r in [1, 2, 3, 4]:
+				if opp_r != atk_owner and not engine.is_player_eliminated(opp_r):
+					engine.modify_life(opp_r, -3)
 	if engine.initiative_player_id == target_pid:
 		engine.set_initiative(atk_owner)
 	var is_cmd: bool = (source.has_meta("is_commander") and bool(source.get_meta("is_commander"))) or (source in engine.command_zone_cards)
@@ -603,19 +730,26 @@ func assign_attacker_target(attacker: Node3D, target_val: Variant) -> bool:
 		if attacker.has_meta("attack_target_perm"): attacker.remove_meta("attack_target_perm")
 		if attacker.has_method("set_combat_status"):
 			attacker.set_combat_status("ATK -> %s" % engine.get_player_display_name(pid))
+		if pid == engine.local_player_id and engine.turn_manager and engine.turn_manager.has_method("break_yield_on_threat"):
+			engine.turn_manager.break_yield_on_threat("You are being attacked!")
 		if _get_eb(): _get_eb().combat_declared.emit(attacker, pid)
 		pending_attacker = null
 		return true
 	elif target_val is Node3D and is_instance_valid(target_val):
 		var t_perm := target_val as Node3D
-		var ctrl_id: int = engine.get_card_controller_id(t_perm)
-		if ctrl_id == engine.get_card_owner_id(attacker): return false
-		attacker.set("attacking_target_player_id", ctrl_id)
+		var def_pid: int = engine.get_card_controller_id(t_perm)
+		if MagicRules.is_battle(t_perm.card_data):
+			if t_perm.has_meta("battle_protector_id"):
+				def_pid = int(t_perm.get_meta("battle_protector_id"))
+		if def_pid == engine.get_card_owner_id(attacker) or engine.is_player_eliminated(def_pid): return false
+		attacker.set("attacking_target_player_id", def_pid)
 		attacker.set_meta("attacking_target_planeswalker", t_perm)
 		attacker.set_meta("attack_target_perm", t_perm)
 		if attacker.has_method("set_combat_status"):
 			attacker.set_combat_status("ATK -> %s" % str(t_perm.card_data.get("name", "Target")).left(12))
-		if _get_eb(): _get_eb().combat_declared.emit(attacker, ctrl_id)
+		if def_pid == engine.local_player_id and engine.turn_manager and engine.turn_manager.has_method("break_yield_on_threat"):
+			engine.turn_manager.break_yield_on_threat("Your permanent is being attacked!")
+		if _get_eb(): _get_eb().combat_declared.emit(attacker, def_pid)
 		pending_attacker = null
 		return true
 	return false
@@ -649,6 +783,8 @@ func _apply_declare_attackers_triggers() -> void:
 	for pid_l in [1, 2, 3, 4]:
 		if not engine.is_player_eliminated(pid_l):
 			max_opp_life = maxi(max_opp_life, int(engine.player_life.get(pid_l, 0)))
+	if engine and engine.has_method("begin_trigger_batch"):
+		engine.begin_trigger_batch()
 	for atk in attackers:
 		if not is_instance_valid(atk): continue
 		atk.set_meta("attacked_this_turn", true)
@@ -656,6 +792,10 @@ func _apply_declare_attackers_triggers() -> void:
 		if fb_n > 0 and active_pid == engine.local_player_id:
 			engine.mana_pool["R"] = int(engine.mana_pool.get("R", 0)) + fb_n
 			if _get_eb(): _get_eb().notify_mana(engine.mana_pool)
+		if atk.has_method("has_custom_status") and bool(atk.has_custom_status("Ring-bearer")):
+			var rb_a_lvl: int = int(engine.player_counters.get(active_pid, {}).get("ring", 0))
+			if rb_a_lvl >= 2:
+				AbilityResolver.execute_effect_text("draw a card, then discard a card", atk, null, engine, active_pid)
 		if engine.has_method("check_and_queue_triggers"):
 			engine.check_and_queue_triggers("ATTACK", atk)
 		var a_ol := str(MagicRules.get_card_attribute(atk.card_data, "oracle_text", "")).to_lower()
@@ -764,6 +904,8 @@ func _apply_declare_attackers_triggers() -> void:
 					if tok.has_method("refresh_visual_status"): tok.refresh_visual_status()
 			if spawned_any_myriad and engine.zone_manager:
 				engine.zone_manager.update_battlefield_positions(true)
+	if engine and engine.has_method("flush_trigger_batch"):
+		engine.flush_trigger_batch()
 
 
 func _get_attack_tax_for_defender(def_pid: int) -> int:
@@ -778,6 +920,8 @@ func _get_attack_tax_for_defender(def_pid: int) -> int:
 
 static func can_creature_block(atk: Node3D, blk: Node3D) -> bool:
 	if not is_instance_valid(atk) or not is_instance_valid(blk):
+		return false
+	if is_creature_cant_block(blk):
 		return false
 	var atk_ol := str(MagicRules.get_card_attribute(atk.card_data, "oracle_text", "")).to_lower()
 	if "can't be blocked" in atk_ol:
@@ -820,6 +964,8 @@ static func can_creature_block(atk: Node3D, blk: Node3D) -> bool:
 			return false
 	if blk.has_method("has_keyword") and bool(blk.has_keyword("decayed")):
 		return false
+	if blk.has_method("has_custom_status") and bool(blk.has_custom_status("Suspected")):
+		return false
 	if blk.has_method("has_keyword") and bool(blk.has_keyword("unleash")) and int(blk.get("counter_amount")) > 0:
 		return false
 	var eng: Node = blk.get_parent()
@@ -834,7 +980,23 @@ static func can_creature_block(atk: Node3D, blk: Node3D) -> bool:
 						var p_tl := MagicRules.get_card_type_line(perm.card_data).to_lower()
 						if lw[1] == "nonbasic" and not ("basic" in p_tl): return false
 						elif lw[1] in p_tl: return false
-	if atk.has_method("has_keyword") and bool(atk.has_keyword("skulk")):
+	var atk_is_rb: bool = atk.has_method("has_custom_status") and bool(atk.has_custom_status("Ring-bearer"))
+	if atk_is_rb or (atk.has_method("has_keyword") and bool(atk.has_keyword("skulk"))):
 		if int(blk.dynamic_power) > int(atk.dynamic_power):
 			return false
 	return true
+
+func _get_combat_damage_stat(creat: Node3D) -> int:
+	if creat == null or not is_instance_valid(creat): return 0
+	var c_ctrl: int = engine.get_card_controller_id(creat)
+	var use_tou := false
+	for p in engine.battlefield_non_lands + engine.battlefield_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if "abilities_removed" in p and bool(p.abilities_removed): continue
+		var ol := OracleParser.get_active_oracle_text_for_permanent(p).to_lower()
+		if "assigns combat damage equal to its toughness" in ol or "assign combat damage equal to their toughness" in ol:
+			if "you control" in ol and engine.get_card_controller_id(p) != c_ctrl: continue
+			if "defender" in ol and not (creat.has_method("has_keyword") and bool(creat.has_keyword("defender"))): continue
+			use_tou = true
+			break
+	return int(creat.dynamic_toughness) if use_tou else int(creat.dynamic_power)
