@@ -1005,7 +1005,10 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 		var cached_m: Array = _PARSED_MANA_CACHE[mana_cache_key]
 		var copy_m: Array[Dictionary] = []
 		for item in cached_m:
-			copy_m.append((item as Dictionary).duplicate(true))
+			var d_item: Dictionary = (item as Dictionary).duplicate(true)
+			if bool(d_item.get("dynamic_each_color", false)) and card_node != null and is_instance_valid(card_node):
+				_resolve_dynamic_each_color_ability(d_item, card_node)
+			copy_m.append(d_item)
 		return copy_m
 
 	var seen_keys := {}
@@ -1105,6 +1108,8 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 		var colors: Array[String] = []
 		var fixed_combo: Array[String] = []
 		var amount := 1
+		var is_dynamic_each_color := false
+		var each_color_scope := "permanents_you_control" 
 
 		if "two mana" in eff_lower: amount = 2
 		elif "three mana" in eff_lower: amount = 3
@@ -1124,6 +1129,16 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 					colors.append(chosen_color)
 			else:
 				colors = [chosen_color] as Array[String]
+		elif "for each color" in eff_lower and ("that color" in eff_lower or "one mana" in eff_lower):
+			is_dynamic_each_color = true
+			if "among creatures you control" in eff_lower or "among creature permanents you control" in eff_lower:
+				each_color_scope = "creatures_you_control"
+			elif "among nonland permanents you control" in eff_lower:
+				each_color_scope = "nonland_permanents_you_control"
+			elif "among permanents" in eff_lower and not ("you control" in eff_lower):
+				each_color_scope = "permanents_all"
+			else:
+				each_color_scope = "permanents_you_control"
 		elif "any color" in eff_lower or "any one color" in eff_lower or "mana of any" in eff_lower:
 			colors = ["W", "U", "B", "R", "G"] as Array[String]
 		else:
@@ -1146,10 +1161,10 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 					fixed_combo = syms
 					colors = syms.duplicate()
 
-		if colors.is_empty() and fixed_combo.is_empty():
+		if colors.is_empty() and fixed_combo.is_empty() and not is_dynamic_each_color:
 			continue
 
-		var sig := "%s|%s|%d|%s|%d|%s" % [",".join(colors), ",".join(fixed_combo), amount, mana_cost, life_cost, restriction]
+		var sig := "%s|%s|%d|%s|%d|%s|%s|%s" % [",".join(colors), ",".join(fixed_combo), amount, mana_cost, life_cost, restriction, str(is_dynamic_each_color), each_color_scope]
 		if seen_keys.has(sig): continue
 		seen_keys[sig] = true
 		if colors.size() == 1 and seen_keys.has("basic_" + colors[0]) and mana_cost.is_empty() and life_cost == 0 and not sac_cost and restriction.is_empty() and amount == 1:
@@ -1162,7 +1177,9 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 		if sac_cost: cost_desc_parts.append("Sacrifice")
 		var cost_str := ", ".join(cost_desc_parts) if not cost_desc_parts.is_empty() else "Free"
 		var out_str := ""
-		if not fixed_combo.is_empty():
+		if is_dynamic_each_color:
+			out_str = "1 mana per color"
+		elif not fixed_combo.is_empty():
 			for fc in fixed_combo: out_str += "{" + fc + "}"
 		elif colors.size() == 5 and "any color" in eff_lower:
 			out_str = "Any Color"
@@ -1189,7 +1206,10 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 			"restriction_text": restriction_text,
 			"chosen_type": chosen_type,
 			"commander_identity": ("commander's color identity" in eff_lower or "commanders' color identities" in eff_lower),
-			"commander_etb_counters": ("spend this mana to cast your commander" in eff_lower and "additional +1/+1 counter" in eff_lower)
+			"commander_etb_counters": ("spend this mana to cast your commander" in eff_lower and "additional +1/+1 counter" in eff_lower),
+			"dynamic_each_color": is_dynamic_each_color,
+			"each_color_scope": each_color_scope,
+			"cost_str": cost_str
 		})
 
 	if _PARSED_MANA_CACHE.size() > 2048:
@@ -1198,7 +1218,50 @@ static func parse_mana_abilities(card_data: Dictionary, card_node: Node = null) 
 	for item in out:
 		to_store.append(item.duplicate(true))
 	_PARSED_MANA_CACHE[mana_cache_key] = to_store
+	if card_node != null and is_instance_valid(card_node):
+		for ab_item in out:
+			if bool(ab_item.get("dynamic_each_color", false)):
+				_resolve_dynamic_each_color_ability(ab_item, card_node)
 	return out
+
+static func _resolve_dynamic_each_color_ability(ab_item: Dictionary, card_node: Node) -> void:
+	if card_node == null or not is_instance_valid(card_node) or not card_node.is_inside_tree() or card_node.get_tree() == null:
+		return
+	var eng: Node = card_node.get_tree().current_scene
+	if eng == null or not ("battlefield_lands" in eng) or not ("battlefield_non_lands" in eng):
+		return
+	var ctrl_id: int = eng.get_card_controller_id(card_node) if eng.has_method("get_card_controller_id") else 1
+	var scope: String = str(ab_item.get("each_color_scope", "permanents_you_control"))
+	var word_to_sym := {"white": "W", "blue": "U", "black": "B", "red": "R", "green": "G"}
+	var found := {}
+	for p in eng.battlefield_lands + eng.battlefield_non_lands:
+		if not is_instance_valid(p) or not bool(p.get("is_on_battlefield")):
+			continue
+		if scope != "permanents_all" and eng.has_method("get_card_controller_id") and int(eng.get_card_controller_id(p)) != ctrl_id:
+			continue
+		var f_idx: int = int(p.get("active_face_index")) if p.get("active_face_index") != null else 0
+		if scope == "creatures_you_control" and not MagicRules.is_creature(p.card_data, f_idx, p):
+			continue
+		elif scope == "nonland_permanents_you_control" and MagicRules.is_land(p.card_data, f_idx):
+			continue
+		for cw in MagicRules.get_effective_color_words(p.card_data, f_idx, p):
+			var sym: String = str(word_to_sym.get(str(cw).to_lower(), ""))
+			if not sym.is_empty():
+				found[sym] = true
+	var combo: Array[String] = []
+	for c in ["W", "U", "B", "R", "G"]:
+		if found.has(c):
+			combo.append(c)
+	ab_item["fixed_combo"] = combo
+	ab_item["colors"] = combo.duplicate()
+	ab_item["amount"] = combo.size()
+	var cost_s: String = str(ab_item.get("cost_str", "{T}"))
+	if combo.is_empty():
+		ab_item["label"] = "%s: Add nothing (0 colors)" % cost_s
+	else:
+		var syms_s := ""
+		for c in combo: syms_s += "{" + c + "}"
+		ab_item["label"] = "%s: Add %s" % [cost_s, syms_s]
 
 static func combine_mana_costs(cost_a: String, cost_b: String) -> String:
 	var gen := 0

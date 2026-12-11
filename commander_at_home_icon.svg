@@ -23,21 +23,23 @@
   <rect width="512" height="512" rx="104" ry="104" fill="url(#mist1)"/>
   <rect width="512" height="512" rx="104" ry="104" fill="url(#mist2)"/>
 
-  <!-- Bold Minimalist House + Crown + Card Emblem -->
-  <g filter="url(#dropShadow)">
-    <!-- Clean 3-Pointed Crown -->
-    <path d="M 188 164 L 164 102 L 218 134 L 256 82 L 294 134 L 348 102 L 324 164 Z"
-          fill="#F7E38D"/>
+  <!-- Bold Minimalist House + Crown + Card Emblem (scaled to fit Android safe zone) -->
+  <g transform="translate(256, 256) scale(0.72) translate(-256, -256)">
+    <g filter="url(#dropShadow)">
+      <!-- Clean 3-Pointed Crown -->
+      <path d="M 188 164 L 164 102 L 218 134 L 256 82 L 294 134 L 348 102 L 324 164 Z"
+            fill="#F7E38D"/>
 
-    <!-- Bold Geometric House Frame -->
-    <path d="M 256 172 L 106 286 L 146 286 L 146 408 L 366 408 L 366 286 L 406 286 Z"
-          fill="none" stroke="#F7E38D" stroke-width="24" stroke-linejoin="round" stroke-linecap="round"/>
+      <!-- Bold Geometric House Frame -->
+      <path d="M 256 172 L 106 286 L 146 286 L 146 408 L 366 408 L 366 286 L 406 286 Z"
+            fill="none" stroke="#F7E38D" stroke-width="24" stroke-linejoin="round" stroke-linecap="round"/>
 
-    <!-- Centered Card Silhouette -->
-    <rect x="208" y="252" width="96" height="128" rx="14" ry="14"
-          fill="#0E1A33" stroke="#F7E38D" stroke-width="14"/>
+      <!-- Centered Card Silhouette -->
+      <rect x="208" y="252" width="96" height="128" rx="14" ry="14"
+            fill="#0E1A33" stroke="#F7E38D" stroke-width="14"/>
 
-    <!-- Ember-Orange Mana Diamond Accent -->
-    <polygon points="256,282 282,316 256,350 230,316" fill="#E85D1A"/>
+      <!-- Ember-Orange Mana Diamond Accent -->
+      <polygon points="256,282 282,316 256,350 230,316" fill="#E85D1A"/>
+    </g>
   </g>
 </svg>

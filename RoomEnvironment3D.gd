@@ -368,3 +368,21 @@ static func setup_room(engine: Node) -> void:
 			ol.omni_range = 32.0
 			ol.shadow_enabled = false
 			room.add_child(ol)
+
+	if DisplayServer.get_name() != "headless":
+		var we := WorldEnvironment.new()
+		we.name = "RoomWorldEnvironment"
+		var env := Environment.new()
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color(0.03, 0.04, 0.07, 1.0)
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.20, 0.22, 0.28, 1.0)
+		env.ambient_light_energy = 0.42
+		env.tonemap_mode = Environment.TONE_MAPPER_ACES
+		env.glow_enabled = true
+		env.glow_intensity = 0.42
+		env.glow_bloom = 0.10
+		env.glow_hdr_threshold = 1.08
+		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+		we.environment = env
+		room.add_child(we)

@@ -194,8 +194,8 @@ var _sba_queued: bool = false
 var _cached_mana_sources_pid: int = -1
 var _cached_mana_sources: Array = []
 const TABLE_SETTINGS_PATH := "user://table_settings.json"
-const TABLE_SURFACES := ["classic_felt", "dark_slate", "wood", "starfield", "crimson_velvet", "emerald_marble", "obsidian_grid", "parchment", "marble", "frosted_glass", "grassy_field", "sand", "dirt", "ocean"]
-var current_playmat_theme: String = "classic_felt"
+const TABLE_SURFACES := ["dark_slate", "wood", "starfield", "crimson_velvet", "emerald_marble", "obsidian_grid", "parchment", "marble", "frosted_glass", "grassy_field", "sand", "dirt", "ocean"]
+var current_playmat_theme: String = "dark_slate"
 var organic_card_jitter: bool = true
 var _active_table_mat: StandardMaterial3D = null
 var _surface_anim_t: float = 0.0
@@ -204,22 +204,53 @@ var _had_arcs_last_frame: bool = false
 var players_damaged_this_turn: Dictionary = {}
 var eot_mana_bonuses: Array[Dictionary] = []
 var match_stats: Dictionary = {1: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 2: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 3: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}, 4: {"damage_dealt": 0, "spells_cast": 0, "cards_drawn": 0}}
-const BUILTIN_SLEEVE_PRESETS := [
-	{"id": "obsidian", "name": "Obsidian Gold", "c1": Color(0.06, 0.06, 0.09), "c2": Color(0.16, 0.14, 0.22), "acc": Color(0.88, 0.72, 0.28), "style": "rings"},
-	{"id": "azure", "name": "Azure Arcane", "c1": Color(0.05, 0.10, 0.24), "c2": Color(0.12, 0.26, 0.52), "acc": Color(0.40, 0.78, 1.00), "style": "compass"},
-	{"id": "crimson", "name": "Crimson Blood", "c1": Color(0.22, 0.04, 0.06), "c2": Color(0.45, 0.09, 0.12), "acc": Color(0.95, 0.42, 0.30), "style": "slash"},
-	{"id": "emerald", "name": "Emerald Grove", "c1": Color(0.04, 0.16, 0.09), "c2": Color(0.10, 0.34, 0.19), "acc": Color(0.50, 0.92, 0.60), "style": "hex"},
-	{"id": "amethyst", "name": "Amethyst Void", "c1": Color(0.14, 0.05, 0.24), "c2": Color(0.30, 0.12, 0.48), "acc": Color(0.84, 0.52, 1.00), "style": "crescent"},
-	{"id": "ivory", "name": "Ivory Sun", "c1": Color(0.76, 0.70, 0.58), "c2": Color(0.92, 0.88, 0.78), "acc": Color(0.82, 0.62, 0.18), "style": "sun"},
-	{"id": "diamond", "name": "Astral Diamond", "c1": Color(0.08, 0.12, 0.18), "c2": Color(0.18, 0.26, 0.38), "acc": Color(0.70, 0.88, 1.00), "style": "diamond"},
+const COLOR_IDENTITY_PRESETS := [
+	# 5 Mono-Color
+	{"id": "w_plains", "name": "Plains — Bastion of Order", "subtitle": "Order, Protection, Valor", "group": "Mono-Color (5)", "pips": ["W"], "c1": Color(0.62, 0.55, 0.40), "c2": Color(0.88, 0.82, 0.66), "c3": Color(0.42, 0.36, 0.26), "acc": Color(0.96, 0.80, 0.36), "style": "sunburst"},
+	{"id": "u_island", "name": "Island — Tide of Knowledge", "subtitle": "Intellect, Illusion, Tempo", "group": "Mono-Color (5)", "pips": ["U"], "c1": Color(0.05, 0.11, 0.28), "c2": Color(0.12, 0.34, 0.66), "c3": Color(0.04, 0.20, 0.42), "acc": Color(0.45, 0.85, 1.00), "style": "astrolabe"},
+	{"id": "b_swamp", "name": "Swamp — Ambition's Abyss", "subtitle": "Power, Sacrifice, Death", "group": "Mono-Color (5)", "pips": ["B"], "c1": Color(0.06, 0.04, 0.10), "c2": Color(0.20, 0.10, 0.28), "c3": Color(0.10, 0.08, 0.14), "acc": Color(0.76, 0.54, 0.94), "style": "eclipse"},
+	{"id": "r_mountain", "name": "Mountain — Heart of Fury", "subtitle": "Freedom, Passion, Chaos", "group": "Mono-Color (5)", "pips": ["R"], "c1": Color(0.24, 0.04, 0.04), "c2": Color(0.56, 0.12, 0.08), "c3": Color(0.14, 0.06, 0.08), "acc": Color(1.00, 0.56, 0.20), "style": "magma"},
+	{"id": "g_forest", "name": "Forest — Primal Canopy", "subtitle": "Growth, Instinct, Harmony", "group": "Mono-Color (5)", "pips": ["G"], "c1": Color(0.04, 0.16, 0.08), "c2": Color(0.12, 0.40, 0.20), "c3": Color(0.08, 0.24, 0.10), "acc": Color(0.62, 0.92, 0.45), "style": "canopy"},
+
+	# 10 Ravnica Guilds (2-Color)
+	{"id": "wu_azorius", "name": "Azorius — Law & Sky", "subtitle": "Legislation, Flight, Control", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["W", "U"], "c1": Color(0.16, 0.30, 0.56), "c2": Color(0.78, 0.82, 0.88), "c3": Color(0.10, 0.18, 0.36), "acc": Color(0.90, 0.78, 0.42), "style": "azorius"},
+	{"id": "ub_dimir", "name": "Dimir — Veil of Secrets", "subtitle": "Espionage, Mill, Shadows", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["U", "B"], "c1": Color(0.05, 0.08, 0.18), "c2": Color(0.14, 0.22, 0.36), "c3": Color(0.16, 0.08, 0.26), "acc": Color(0.36, 0.76, 0.88), "style": "dimir"},
+	{"id": "br_rakdos", "name": "Rakdos — Carnival of Ash", "subtitle": "Spectacle, Sacrifice, Fury", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["B", "R"], "c1": Color(0.10, 0.04, 0.07), "c2": Color(0.52, 0.08, 0.12), "c3": Color(0.20, 0.06, 0.12), "acc": Color(0.98, 0.42, 0.18), "style": "rakdos"},
+	{"id": "rg_gruul", "name": "Gruul — Wild Stampede", "subtitle": "Untamed Fury, Beasts, Clans", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["R", "G"], "c1": Color(0.38, 0.14, 0.07), "c2": Color(0.14, 0.36, 0.15), "c3": Color(0.22, 0.18, 0.10), "acc": Color(0.96, 0.58, 0.22), "style": "gruul"},
+	{"id": "gw_selesnya", "name": "Selesnya — Conclave Chorus", "subtitle": "Harmony, Tokens, Worldsoul", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["G", "W"], "c1": Color(0.10, 0.34, 0.18), "c2": Color(0.84, 0.80, 0.64), "c3": Color(0.22, 0.48, 0.24), "acc": Color(0.92, 0.78, 0.34), "style": "selesnya"},
+	{"id": "wb_orzhov", "name": "Orzhov — Gilded Syndicate", "subtitle": "Wealth, Debt, Aristocracy", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["W", "B"], "c1": Color(0.09, 0.08, 0.12), "c2": Color(0.76, 0.72, 0.66), "c3": Color(0.22, 0.16, 0.24), "acc": Color(0.92, 0.74, 0.28), "style": "orzhov"},
+	{"id": "ur_izzet", "name": "Izzet — Stormforge", "subtitle": "Invention, Spells, Lightning", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["U", "R"], "c1": Color(0.08, 0.22, 0.52), "c2": Color(0.56, 0.12, 0.18), "c3": Color(0.16, 0.10, 0.34), "acc": Color(0.40, 0.88, 1.00), "style": "izzet"},
+	{"id": "bg_golgari", "name": "Golgari — Rot & Renewal", "subtitle": "Life Cycle, Graveyard, Swarm", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["B", "G"], "c1": Color(0.07, 0.11, 0.08), "c2": Color(0.16, 0.36, 0.18), "c3": Color(0.18, 0.10, 0.22), "acc": Color(0.56, 0.90, 0.36), "style": "golgari"},
+	{"id": "rw_boros", "name": "Boros — Legion's Dawn", "subtitle": "Righteous Fury, Valor, War", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["R", "W"], "c1": Color(0.56, 0.12, 0.12), "c2": Color(0.88, 0.82, 0.72), "c3": Color(0.32, 0.14, 0.14), "acc": Color(0.98, 0.76, 0.26), "style": "boros"},
+	{"id": "gu_simic", "name": "Simic — Living Helix", "subtitle": "Evolution, Adaptation, Bio-Magic", "group": "Ravnica Guilds — 2-Color (10)", "pips": ["G", "U"], "c1": Color(0.05, 0.24, 0.34), "c2": Color(0.12, 0.48, 0.36), "c3": Color(0.06, 0.36, 0.46), "acc": Color(0.38, 0.96, 0.82), "style": "simic"},
+
+	# 5 Alara Shards (3-Color Allied)
+	{"id": "gwu_bant", "name": "Bant — Honor & Sigils", "subtitle": "Grace, Knighthood, Exalted", "group": "Alara Shards — 3-Color (5)", "pips": ["G", "W", "U"], "c1": Color(0.12, 0.36, 0.26), "c2": Color(0.78, 0.82, 0.76), "c3": Color(0.16, 0.38, 0.64), "acc": Color(0.94, 0.80, 0.36), "style": "bant"},
+	{"id": "wub_esper", "name": "Esper — Etherium Lattice", "subtitle": "Perfection, Artifacts, Control", "group": "Alara Shards — 3-Color (5)", "pips": ["W", "U", "B"], "c1": Color(0.10, 0.14, 0.24), "c2": Color(0.68, 0.74, 0.82), "c3": Color(0.14, 0.26, 0.48), "acc": Color(0.52, 0.90, 1.00), "style": "esper"},
+	{"id": "ubr_grixis", "name": "Grixis — Necropolis", "subtitle": "Domination, Unearth, Cruelty", "group": "Alara Shards — 3-Color (5)", "pips": ["U", "B", "R"], "c1": Color(0.10, 0.06, 0.16), "c2": Color(0.46, 0.08, 0.16), "c3": Color(0.10, 0.18, 0.40), "acc": Color(0.90, 0.38, 0.56), "style": "grixis"},
+	{"id": "brg_jund", "name": "Jund — Apex Predators", "subtitle": "Survival, Devour, Savagery", "group": "Alara Shards — 3-Color (5)", "pips": ["B", "R", "G"], "c1": Color(0.12, 0.07, 0.06), "c2": Color(0.48, 0.12, 0.08), "c3": Color(0.10, 0.30, 0.12), "acc": Color(0.96, 0.60, 0.22), "style": "jund"},
+	{"id": "rgw_naya", "name": "Naya — Behemoth Sun", "subtitle": "Reverence, Titans, Jungle", "group": "Alara Shards — 3-Color (5)", "pips": ["R", "G", "W"], "c1": Color(0.44, 0.16, 0.10), "c2": Color(0.16, 0.42, 0.18), "c3": Color(0.84, 0.76, 0.56), "acc": Color(0.98, 0.76, 0.28), "style": "naya"},
+
+	# 5 Tarkir Wedges (3-Color Enemy)
+	{"id": "wbg_abzan", "name": "Abzan — Kin-Tree Endurance", "subtitle": "Endurance, Ancestors, Fortress", "group": "Tarkir Wedges — 3-Color (5)", "pips": ["W", "B", "G"], "c1": Color(0.14, 0.18, 0.12), "c2": Color(0.70, 0.64, 0.48), "c3": Color(0.14, 0.28, 0.16), "acc": Color(0.86, 0.72, 0.34), "style": "abzan"},
+	{"id": "urw_jeskai", "name": "Jeskai — Mystic Prowess", "subtitle": "Enlightenment, Discipline, Tempo", "group": "Tarkir Wedges — 3-Color (5)", "pips": ["U", "R", "W"], "c1": Color(0.14, 0.28, 0.54), "c2": Color(0.78, 0.76, 0.72), "c3": Color(0.54, 0.14, 0.16), "acc": Color(0.96, 0.80, 0.40), "style": "jeskai"},
+	{"id": "bgu_sultai", "name": "Sultai — Opulent Delve", "subtitle": "Ruthlessness, Opulence, Grave", "group": "Tarkir Wedges — 3-Color (5)", "pips": ["B", "G", "U"], "c1": Color(0.06, 0.14, 0.16), "c2": Color(0.12, 0.38, 0.28), "c3": Color(0.18, 0.10, 0.28), "acc": Color(0.42, 0.90, 0.70), "style": "sultai"},
+	{"id": "rwb_mardu", "name": "Mardu — Thunder Horde", "subtitle": "Speed, Raid, Conquering Fury", "group": "Tarkir Wedges — 3-Color (5)", "pips": ["R", "W", "B"], "c1": Color(0.16, 0.06, 0.08), "c2": Color(0.56, 0.12, 0.14), "c3": Color(0.78, 0.74, 0.68), "acc": Color(0.96, 0.68, 0.24), "style": "mardu"},
+	{"id": "gur_temur", "name": "Temur — Frontier Ferocity", "subtitle": "Savagery, Elements, Wisdom", "group": "Tarkir Wedges — 3-Color (5)", "pips": ["G", "U", "R"], "c1": Color(0.08, 0.26, 0.36), "c2": Color(0.14, 0.38, 0.22), "c3": Color(0.52, 0.16, 0.12), "acc": Color(0.56, 0.90, 0.96), "style": "temur"},
+
+	# 5 Four-Color Identities (Sans-Color / Nephilim)
+	{"id": "wubr_yore", "name": "Yore — Grand Artifice", "subtitle": "Sans-Green: Artifice & Control", "group": "Four-Color Identities (5)", "pips": ["W", "U", "B", "R"], "c1": Color(0.14, 0.18, 0.32), "c2": Color(0.50, 0.14, 0.18), "c3": Color(0.74, 0.74, 0.78), "acc": Color(0.92, 0.76, 0.36), "style": "yore"},
+	{"id": "ubrg_glint", "name": "Glint — Untamed Chaos", "subtitle": "Sans-White: Chaos & Cascade", "group": "Four-Color Identities (5)", "pips": ["U", "B", "R", "G"], "c1": Color(0.08, 0.14, 0.28), "c2": Color(0.48, 0.12, 0.22), "c3": Color(0.12, 0.38, 0.22), "acc": Color(0.46, 0.92, 0.86), "style": "glint"},
+	{"id": "brgw_dune", "name": "Dune — Endless Legion", "subtitle": "Sans-Blue: Aggression & Swarm", "group": "Four-Color Identities (5)", "pips": ["B", "R", "G", "W"], "c1": Color(0.24, 0.12, 0.08), "c2": Color(0.52, 0.16, 0.12), "c3": Color(0.24, 0.42, 0.20), "acc": Color(0.94, 0.78, 0.38), "style": "dune"},
+	{"id": "rgwu_ink", "name": "Ink — Radiant Altruism", "subtitle": "Sans-Black: Altruism & Spells", "group": "Four-Color Identities (5)", "pips": ["R", "G", "W", "U"], "c1": Color(0.16, 0.34, 0.54), "c2": Color(0.22, 0.46, 0.26), "c3": Color(0.78, 0.32, 0.22), "acc": Color(0.98, 0.86, 0.50), "style": "ink"},
+	{"id": "gwub_witch", "name": "Witch — Apex Growth", "subtitle": "Sans-Red: Growth & Proliferate", "group": "Four-Color Identities (5)", "pips": ["G", "W", "U", "B"], "c1": Color(0.08, 0.16, 0.20), "c2": Color(0.14, 0.38, 0.28), "c3": Color(0.64, 0.72, 0.76), "acc": Color(0.58, 0.94, 0.68), "style": "witch"},
+
+	# 5-Color & Colorless
+	{"id": "wubrg_prismatic", "name": "Prismatic — Five-Color Convergence", "subtitle": "WUBRG: Domain & Coalition", "group": "Five-Color & Colorless (2)", "pips": ["W", "U", "B", "R", "G"], "c1": Color(0.10, 0.09, 0.18), "c2": Color(0.26, 0.18, 0.38), "c3": Color(0.16, 0.24, 0.32), "acc": Color(0.98, 0.82, 0.34), "style": "wubrg"},
+	{"id": "c_wastes", "name": "Wastes — Blind Eternities", "subtitle": "Colorless: Eldrazi & Hedrons", "group": "Five-Color & Colorless (2)", "pips": ["C"], "c1": Color(0.12, 0.14, 0.18), "c2": Color(0.32, 0.36, 0.42), "c3": Color(0.20, 0.24, 0.30), "acc": Color(0.74, 0.88, 0.96), "style": "wastes"},
 ]
-const BUILTIN_PLAYMAT_PRESETS := [
-	{"id": "nebula", "name": "Cosmic Nebula", "c1": Color(0.05, 0.04, 0.14), "c2": Color(0.18, 0.10, 0.34), "acc": Color(0.75, 0.65, 1.00), "style": "stars"},
-	{"id": "forest", "name": "Ancient Canopy", "c1": Color(0.04, 0.12, 0.07), "c2": Color(0.10, 0.28, 0.16), "acc": Color(0.45, 0.82, 0.52), "style": "mist"},
-	{"id": "inferno", "name": "Volcanic Forge", "c1": Color(0.16, 0.04, 0.04), "c2": Color(0.36, 0.10, 0.06), "acc": Color(0.98, 0.55, 0.20), "style": "arena"},
-	{"id": "tundra", "name": "Frostbound", "c1": Color(0.06, 0.14, 0.24), "c2": Color(0.16, 0.32, 0.48), "acc": Color(0.72, 0.92, 1.00), "style": "mist"},
-	{"id": "sanctum", "name": "Gilded Sanctum", "c1": Color(0.10, 0.09, 0.12), "c2": Color(0.22, 0.18, 0.16), "acc": Color(0.88, 0.72, 0.30), "style": "grid"},
-]
+const BUILTIN_SLEEVE_PRESETS := COLOR_IDENTITY_PRESETS
+const BUILTIN_PLAYMAT_PRESETS := COLOR_IDENTITY_PRESETS
 class StackObject extends RefCounted:
 	var name: String = ""
 	var effect_text: String = ""
@@ -234,6 +265,8 @@ var targeting_arcs := TargetingArcManager.new()
 var controller_input := ControllerInputHandler.new()
 var table_visuals := TableVisualsManager.new()
 var commander_cast_counts: Dictionary = {}
+var player_commander_cards: Dictionary = {}
+var player_max_command_slots: Dictionary = {}
 var player_companion_used: Dictionary = {1: false, 2: false, 3: false, 4: false}
 var commander_mana_bonus_pool: Dictionary = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}
 var last_mana_colors_spent: Array[String] = []
@@ -415,8 +448,12 @@ func get_apnap_player_order(only_living: bool = true) -> Array[int]:
 		cur_p = turn_manager.get_next_player_id(cur_p) if turn_manager else ((cur_p % 4) + 1)
 	return order
 
-func concede_game(pid: int = -1) -> void:
+func concede_game(pid: int = -1, from_network: bool = false) -> void:
 	if pid <= 0: pid = local_player_id
+	if not from_network and is_network_multiplayer():
+		pid = local_player_id
+		if is_player_eliminated(pid): return
+		network_manager.dispatch_game_action("PLAYER_CONCEDED", {"pid": pid})
 	if is_player_eliminated(pid): return
 	# CR 101.1 / 104.3a: A player can concede the game at any time regardless of card effects
 	_eliminate_player(pid)
@@ -426,6 +463,8 @@ func concede_game(pid: int = -1) -> void:
 	for p_chk in [1, 2, 3, 4]:
 		if not is_player_eliminated(p_chk) and int(player_life.get(p_chk, 0)) > 0:
 			alive_pids.append(p_chk)
+	if is_network_multiplayer() and network_manager != null and network_manager.is_hosting:
+		sync_network_state()
 	if pid == local_player_id or alive_pids.size() <= 1:
 		game_over_shown = true
 		var winner_pid: int = alive_pids[0] if alive_pids.size() == 1 else (2 if pid == 1 else 1)
@@ -434,6 +473,10 @@ func concede_game(pid: int = -1) -> void:
 			event_ledger.log_event(GameEventLedger.EventType.STACK_RESOLVED, {"card_name": "Game Over — %s wins (Concession)" % get_player_display_name(winner_pid)})
 		if hud_manager and hud_manager.has_method("show_game_over_screen"):
 			hud_manager.show_game_over_screen(won, "%s conceded the game." % get_player_display_name(pid), match_stats if "match_stats" in self else {})
+	else:
+		if hud_manager and hud_manager.has_method("update_phase_ui"):
+			hud_manager.update_phase_ui()
+		call_deferred("resume_gameplay_after_decision")
 
 func _eliminate_player(pid: int) -> void:
 	eliminated_players[pid] = true
@@ -481,9 +524,25 @@ func _eliminate_player(pid: int) -> void:
 	refresh_command_info_stations()
 	EventBus.notify_stack(active_stack.size())
 
+	if is_network_multiplayer() and network_manager != null:
+		network_manager.seat_yielding.erase(pid)
+	_net_mulligan_ready[pid] = true
 	var alive: Array[int] = []
 	for p in [1, 2, 3, 4]:
 		if not is_player_eliminated(p): alive.append(p)
+	if alive.size() > 1 and turn_manager != null:
+		var next_alive: int = turn_manager.get_next_player_id(pid)
+		if turn_manager.active_player_id == pid:
+			turn_manager.active_player_id = next_alive
+			turn_manager.priority_player_id = next_alive
+			turn_manager.current_turn_phase = TurnManager.TurnPhase.UNTAP
+			turn_manager.priority_passes_count = 0
+			turn_manager.turn_number += 1
+			turn_manager._mark_priority_changed()
+			turn_manager.enter_current_phase()
+		elif turn_manager.priority_player_id == pid:
+			turn_manager.priority_player_id = next_alive
+			turn_manager._mark_priority_changed()
 	if alive.size() <= 1 and not game_over_shown:
 		game_over_shown = true
 		var winner_pid: int = alive[0] if not alive.is_empty() else -1
@@ -574,6 +633,10 @@ func ensure_builtin_cosmetic_file(kind: String, preset: Dictionary) -> String:
 	return table_visuals.ensure_builtin_cosmetic_file(kind, preset)
 func get_builtin_cosmetics_list(kind: String) -> Array[Dictionary]:
 	return table_visuals.get_builtin_cosmetics_list(kind)
+func ensure_builtin_cosmetic_by_path(file_path: String) -> void:
+	table_visuals.ensure_builtin_cosmetic_by_path(file_path)
+func open_cosmetic_gallery_modal(parent_canvas: Node, kind: String, current_path: String, on_selected: Callable, on_custom_requested: Callable) -> void:
+	table_visuals.open_cosmetic_gallery_modal(parent_canvas, kind, current_path, on_selected, on_custom_requested)
 func assign_random_ai_cosmetics(ai_pids: Array) -> void:
 	table_visuals.assign_random_ai_cosmetics(ai_pids)
 func _load_player_playmats() -> void:
@@ -586,6 +649,9 @@ func _load_player_sleeves() -> void:
 	table_visuals._load_player_sleeves()
 func _save_player_sleeves() -> void:
 	table_visuals._save_player_sleeves()
+func update_command_zone_frame(pid: int) -> void:
+	if table_visuals and table_visuals.has_method("update_command_zone_frame"):
+		table_visuals.update_command_zone_frame(pid)
 func get_player_sleeve_texture(pid: int) -> Texture2D:
 	return table_visuals.get_player_sleeve_texture(pid)
 func set_player_sleeve(pid: int, file_path: String, save_to_disk: bool = true) -> Texture2D:
@@ -635,9 +701,19 @@ func get_card_controller_id(card_node: Node3D) -> int:
 
 func _setup_targeting_arcs() -> void:
 	targeting_arcs._setup_targeting_arcs()
+var _net_heartbeat_accum: float = 0.0
+
 func _process(delta: float) -> void:
 	_update_controller_cursor(delta)
 	_update_targeting_arcs()
+	if is_network_multiplayer() and network_manager != null and network_manager.is_hosting and game_started and not mulligan_phase_active and not game_over_shown:
+		_net_heartbeat_accum += delta
+		if _net_heartbeat_accum >= 3.0:
+			_net_heartbeat_accum = 0.0
+			network_manager.dispatch_game_action("SYNC_HEARTBEAT", {
+				"seq": maxi(_net_state_seq, _expected_net_seq),
+				"checksum": NetworkManager.compute_state_checksum(self)
+			})
 	if _active_table_mat != null:
 		_surface_anim_t += delta
 		if current_playmat_theme == "ocean":
@@ -805,7 +881,7 @@ func _get_card_texture(card: Node3D) -> Texture2D:
 		var mat := front_face_node.material_override as ShaderMaterial
 		if mat:
 			var shader_tex = mat.get_shader_parameter("front_tex")
-			if shader_tex is Texture2D and shader_tex != card.get("LOCAL_CARD_BACK"):
+			if shader_tex is Texture2D and shader_tex != Card3D.get_default_card_back_texture():
 				return shader_tex
 	var front_url: String = card.card_data.get("image_url", "")
 	if front_url.is_empty() and card.card_data.get("card_faces") is Array and not card.card_data["card_faces"].is_empty():
@@ -1274,6 +1350,8 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 		set_meta("trigger_event_amount", maxi(1, amount_val))
 	var all_permanents := battlefield_lands + battlefield_non_lands
 	var src_valid := source_card != null and is_instance_valid(source_card)
+	if (event_name == "LEAVES" or event_name == "DIE") and src_valid and not (source_card in all_permanents):
+		all_permanents.append(source_card)
 	var src_type := MagicRules.get_card_type_line(source_card.card_data).to_lower() if src_valid else ""
 	var src_owner := get_card_owner_id(source_card) if src_valid else -1
 	if event_name == "CAST" and src_valid and src_owner > 0:
@@ -1322,7 +1400,7 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				if is_self:
 					if perm == source_card: matched = true
 				elif not ("another" in event_raw and perm == source_card):
-					var is_generic_etb: bool = ("a creature" in event_raw or "an artifact" in event_raw or "a land" in event_raw or "a permanent" in event_raw or "an enchantment" in event_raw or "a planeswalker" in event_raw or "another " in event_raw or "one or more " in event_raw or "creature you" in event_raw or "creatures you" in event_raw or "land you" in event_raw or "lands you" in event_raw or "permanent you" in event_raw or "permanents you" in event_raw or "artifact you" in event_raw or "artifacts you" in event_raw or "enchantment you" in event_raw or "enchantments you" in event_raw or "token" in event_raw or "enters under your control" in event_raw or "enters an opponent" in event_raw)
+					var is_generic_etb: bool = ("a creature" in event_raw or "an artifact" in event_raw or "a land" in event_raw or "a permanent" in event_raw or "an enchantment" in event_raw or "a planeswalker" in event_raw or "another " in event_raw or "one or more " in event_raw or "creature you" in event_raw or "creatures you" in event_raw or "land you" in event_raw or "lands you" in event_raw or "permanent you" in event_raw or "permanents you" in event_raw or "artifact you" in event_raw or "artifacts you" in event_raw or "enchantment you" in event_raw or "enchantments you" in event_raw or "token" in event_raw or "enters under your control" in event_raw or "enters an opponent" in event_raw or ("you control" in event_raw and ("enters" in event_raw or "enter" in event_raw)))
 					if not is_generic_etb: continue
 					if "you control" in event_raw and src_owner != perm_owner: continue
 					if "an opponent controls" in event_raw and src_owner == perm_owner: continue
@@ -1401,6 +1479,12 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				var ctrl_match: bool = ("creature you control" in event_raw and src_owner == perm_owner and "creature" in src_type)
 				if eq_match or self_match or ctrl_match:
 					matched = true
+			elif event_name == "BECOMES_UNTAPPED" and src_valid and "becomes untapped" in event_raw:
+				var eq_match_u: bool = ("equipped creature" in event_raw or "enchanted creature" in event_raw) and ("attached_to" in perm and perm.attached_to == source_card)
+				var self_match_u: bool = ("this " in event_raw or "~" in event_raw or perm_name in event_raw) and perm == source_card
+				var ctrl_match_u: bool = ("creature you control" in event_raw and src_owner == perm_owner and "creature" in src_type)
+				if eq_match_u or self_match_u or ctrl_match_u:
+					matched = true
 			elif (event_name == "ATTACK" and src_valid and "attacks" in event_raw) or (event_name == "BLOCK" and src_valid and "blocks" in event_raw):
 				var is_ctrl_trigger: bool = ("creature you control" in event_raw and src_owner == perm_owner)
 				if perm == source_card or is_ctrl_trigger:
@@ -1420,15 +1504,7 @@ func check_and_queue_triggers(event_name: String, source_card: Node3D = null, ev
 				elif "a player casts" in event_raw:
 					cast_subj_ok = (src_owner > 0)
 				if cast_subj_ok:
-					if "instant or sorcery" in event_raw and not ("instant" in src_type or "sorcery" in src_type): continue
-					if "creature spell" in event_raw and not ("noncreature" in event_raw) and not ("creature" in src_type): continue
-					if "noncreature" in event_raw and ("creature" in src_type): continue
-					if "planeswalker spell" in event_raw and not ("planeswalker" in src_type): continue
-					if "artifact spell" in event_raw and not ("artifact" in src_type): continue
-					if "enchantment spell" in event_raw and not ("enchantment" in src_type): continue
-					if "instant spell" in event_raw and not ("instant" in src_type): continue
-					if "sorcery spell" in event_raw and not ("sorcery" in src_type): continue
-					if "historic" in event_raw and not ("legendary" in src_type or "artifact" in src_type or "saga" in src_type): continue
+					if not MagicRules.matches_cast_spell_filter(event_raw, source_card, perm): continue
 					if "first " in event_raw and "spell" in event_raw:
 						var cast_cnt: int = int(noncreature_spells_cast_by_player_this_turn.get(src_owner, 0)) if ("noncreature" in event_raw) else int(spells_cast_by_player_this_turn.get(src_owner, 0))
 						if cast_cnt != 1: continue
@@ -3128,7 +3204,7 @@ func _on_card_clicked_on_battlefield(card_node: Node3D, button_index: int = MOUS
 			var ab: Dictionary = usable_mana_abilities[0]
 			var cols: Array = ab.get("colors", [])
 			var combo: Array = ab.get("fixed_combo", [])
-			var is_simple: bool = (cols.size() == 1 or not combo.is_empty()) and int(ab.get("life_cost", 0)) == 0 and str(ab.get("mana_cost", "")).is_empty() and not bool(ab.get("sac_cost", false)) and str(ab.get("restriction", "")).is_empty()
+			var is_simple: bool = (cols.size() == 1 or not combo.is_empty() or bool(ab.get("dynamic_each_color", false))) and int(ab.get("life_cost", 0)) == 0 and str(ab.get("mana_cost", "")).is_empty() and not bool(ab.get("sac_cost", false)) and str(ab.get("restriction", "")).is_empty()
 			if is_simple:
 				add_mana_from_ability(card_node, ab, str(cols[0]) if not cols.is_empty() else "")
 				return
@@ -3780,6 +3856,21 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 						hud_manager.show_toast("Cannot cast %s — not enough legal targets (%d needed)" % [face_name, req_cnt])
 					return
 		var add_cost: Dictionary = parsed_face.get("additional_cost", {})
+		var pre_ac_type := str(add_cost.get("type", ""))
+		var pre_ac_tgt := str(add_cost.get("target", ""))
+		var pre_ac_amt := int(add_cost.get("amount", 0))
+		if pre_ac_type == "sacrifice" and _get_legal_sacrifice_permanents(local_player_id, pre_ac_tgt).is_empty():
+			if hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Cannot cast %s — no %s to sacrifice" % [face_name, pre_ac_tgt if not pre_ac_tgt.is_empty() else "permanent"], Color(0.98, 0.35, 0.30, 1.0))
+			return
+		if pre_ac_type == "discard" and (hand_cards.size() - (1 if card_node in hand_cards else 0)) < pre_ac_amt:
+			if hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Cannot cast %s — not enough cards to discard" % face_name, Color(0.98, 0.35, 0.30, 1.0))
+			return
+		if pre_ac_type == "pay_life" and int(player_life.get(local_player_id, 0)) <= pre_ac_amt:
+			if hud_manager and hud_manager.has_method("show_toast"):
+				hud_manager.show_toast("Cannot cast %s — not enough life" % face_name, Color(0.98, 0.35, 0.30, 1.0))
+			return
 		var _was_in_command_zone: bool = (card_node in command_zone_cards)
 		# CR 601.2a: Announce spell and place it on the stack before choices/targets/costs
 		_pending_cast_card = card_node
@@ -4051,17 +4142,20 @@ func _cast_card_face(card_node: Node3D, face_index: int, is_fuse: bool) -> void:
 			var ac_amt := int(add_cost.get("amount", 0))
 			if ac_type == "sacrifice":
 				var sac_req := "%s you control" % ac_tgt
-				var has_sac := false
-				for p in battlefield_lands + battlefield_non_lands:
-					if MagicRules.is_legal_target(p, sac_req, local_player_id, card_node):
-						has_sac = true; break
-				if not has_sac: return
+				var sac_cands := _get_legal_sacrifice_permanents(local_player_id, ac_tgt)
+				if sac_cands.is_empty():
+					if hud_manager and hud_manager.has_method("show_toast"):
+						hud_manager.show_toast("Cannot cast %s — no %s to sacrifice" % [face_name, ac_tgt if not ac_tgt.is_empty() else "permanent"], Color(0.98, 0.35, 0.30, 1.0))
+					zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null
+					return
 				hud_manager.start_generic_targeting("SACRIFICE A %s (Additional Cost)" % ac_tgt.to_upper(), func(sac_target):
 					step_targeting.call(final_mana_cost, effect_scope_lower, sac_target, 0, 0)
 				, sac_req, card_node)
 			elif ac_type == "discard":
 				var avail_hand := hand_cards.size() - (1 if card_node in hand_cards else 0)
-				if avail_hand < ac_amt: return
+				if avail_hand < ac_amt:
+					zone_manager.cancel_announced_spell(card_node); _pending_cast_card = null
+					return
 				step_targeting.call(final_mana_cost, effect_scope_lower, null, ac_amt, 0)
 			elif ac_type == "pay_life":
 				step_targeting.call(final_mana_cost, effect_scope_lower, null, 0, ac_amt)
@@ -4679,9 +4773,11 @@ func sync_network_state() -> void:
 func _do_sync_network_state() -> void:
 	_net_sync_queued = false
 	if not is_network_multiplayer(): return
-	_net_state_seq += 1
+	_net_state_seq = maxi(_net_state_seq, _expected_net_seq) + 1
+	_expected_net_seq = _net_state_seq
 	var snap := GameSerializer.serialize_state(self)
 	snap["state_seq"] = _net_state_seq
+	snap["is_host"] = (network_manager != null and network_manager.is_hosting)
 	snap["checksum"] = NetworkManager.compute_state_checksum(self)
 	network_manager.dispatch_game_action("STATE_RESYNC", snap)
 
@@ -4781,18 +4877,34 @@ func _on_network_action_received(sender_seat: int, action_type: String, payload:
 				spawn_floating_3d_text(e_pid, e_msg, Color(0.65, 0.90, 1.0, 1.0))
 				if hud_manager and hud_manager.has_method("show_toast"):
 					hud_manager.show_toast("%s: %s" % [get_player_display_name(e_pid), e_msg], Color(0.65, 0.90, 1.0, 1.0))
+		"PLAYER_CONCEDED":
+			var c_pid := int(payload.get("pid", sender_seat))
+			if sender_seat == 1 or c_pid == sender_seat:
+				concede_game(c_pid, true)
+		"SYNC_HEARTBEAT":
+			if network_manager != null and not network_manager.is_hosting:
+				var hb_seq := int(payload.get("seq", 0))
+				var hb_cs := int(payload.get("checksum", -1))
+				if hb_seq > _expected_net_seq or (hb_cs != -1 and hb_cs != NetworkManager.compute_state_checksum(self)):
+					_request_resync_throttled()
 		"STATE_RESYNC":
 			var incoming_seq := int(payload.get("state_seq", 0))
-			if incoming_seq > 0 and incoming_seq < _expected_net_seq:
-				return
+			var from_host := bool(payload.get("is_host", false))
 			if incoming_seq > 0:
+				if incoming_seq < _expected_net_seq:
+					return
+				if incoming_seq == _expected_net_seq and not from_host:
+					return
 				_expected_net_seq = incoming_seq
+				_net_state_seq = maxi(_net_state_seq, incoming_seq)
 			GameSerializer.restore_state(self, payload)
 			if turn_manager:
 				turn_manager._mark_priority_changed()
 			call_deferred("resume_gameplay_after_decision")
 			if hud_manager and hud_manager.has_method("update_phase_ui"):
 				hud_manager.update_phase_ui()
+			if network_manager != null and network_manager.is_hosting and not from_host:
+				sync_network_state()
 
 
 func has_split_second_on_stack() -> bool:
@@ -5197,6 +5309,23 @@ func activate_companion_special_action(card_node: Node3D, pid: int = local_playe
 		hud_manager.show_toast("Companion %s put into hand ({3})" % str(card_node.card_data.get("name", "Companion")), Color(0.65, 0.90, 1.0, 1.0))
 	return true
 
+func _get_legal_sacrifice_permanents(pid: int, sac_tgt: String) -> Array[Node3D]:
+	var out: Array[Node3D] = []
+	var tgt_l := sac_tgt.to_lower().strip_edges()
+	for p in battlefield_lands + battlefield_non_lands:
+		if not is_instance_valid(p) or not p.is_on_battlefield: continue
+		if get_card_controller_id(p) != pid: continue
+		var f_i: int = int(p.get("active_face_index")) if "active_face_index" in p else 0
+		var ok := false
+		if tgt_l == "permanent" or tgt_l.is_empty(): ok = true
+		elif tgt_l == "creature": ok = MagicRules.is_creature(p.card_data, f_i, p)
+		elif tgt_l == "artifact": ok = "artifact" in MagicRules.get_card_type_line(p.card_data, f_i).to_lower()
+		elif tgt_l == "land": ok = MagicRules.is_land(p.card_data, f_i)
+		elif tgt_l == "enchantment": ok = "enchantment" in MagicRules.get_card_type_line(p.card_data, f_i).to_lower()
+		else: ok = MagicRules.is_legal_target(p, "%s you control" % tgt_l, pid, p)
+		if ok: out.append(p)
+	return out
+
 func _is_card_face_playable(card_node: Node3D, face_idx: int, is_commander_zone: bool = false) -> bool:
 	if is_commander_zone and not card_node.has_meta("is_commander") and ((card_node.has_meta("is_companion") and bool(card_node.get_meta("is_companion"))) or ("parsed_abilities" in card_node and not str(card_node.parsed_abilities.get("companion_text", "")).is_empty())):
 		return (not bool(player_companion_used.get(local_player_id, false))) and turn_manager != null and turn_manager.can_act_sorcery_speed(local_player_id) and can_player_potentially_afford("{3}", local_player_id, {"is_activated": true})
@@ -5247,6 +5376,16 @@ func _is_card_face_playable(card_node: Node3D, face_idx: int, is_commander_zone:
 				break
 	if not can_afford_any:
 		return false
+	var pa_ac_chk: Dictionary = card_node.parsed_abilities if ("parsed_abilities" in card_node and face_idx == 0 and not card_node.parsed_abilities.is_empty()) else OracleParser.parse_oracle_text(str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx)))
+	var ac_chk: Dictionary = pa_ac_chk.get("additional_cost", {})
+	if not ac_chk.is_empty():
+		var ac_t_chk := str(ac_chk.get("type", ""))
+		if ac_t_chk == "sacrifice" and _get_legal_sacrifice_permanents(local_player_id, str(ac_chk.get("target", ""))).is_empty():
+			return false
+		elif ac_t_chk == "discard" and (hand_cards.size() - (1 if card_node in hand_cards else 0)) < int(ac_chk.get("amount", 0)):
+			return false
+		elif ac_t_chk == "pay_life" and int(player_life.get(local_player_id, 0)) <= int(ac_chk.get("amount", 0)):
+			return false
 	if "aura" in tl:
 		var pa_aura: Dictionary = card_node.parsed_abilities if ("parsed_abilities" in card_node and face_idx == 0 and not card_node.parsed_abilities.is_empty()) else OracleParser.parse_oracle_text(str(MagicRules.get_card_attribute(card_node.card_data, "oracle_text", "", face_idx)))
 		var enchant_req: String = str(pa_aura.get("enchant_target", "")).strip_edges()
@@ -5454,6 +5593,24 @@ func _on_main_child_exiting_tree(_node: Node) -> void:
 	if not is_network_multiplayer():
 		call_deferred("resume_gameplay_after_decision")
 
+func is_table_interaction_blocked() -> bool:
+	if not is_inside_tree() or not game_started:
+		return true
+	if hud_manager and not hud_manager.game_setup_complete:
+		return true
+	for menu_name in [
+		"DeckSelectorUI", "MultiplayerLobbyUI", "SettingsMenuUI",
+		"LoadingScreenUI", "EndGameUI", "CardZoomUI", "EventLogUI",
+		"CommanderDamageUI", "GraveyardViewerUI", "ZoneViewerUI",
+		"StackInspectorUI", "MulliganUI"
+	]:
+		var n := get_node_or_null(menu_name)
+		if n and is_instance_valid(n) and not n.is_queued_for_deletion():
+			if ("visible" in n) and not bool(n.visible):
+				continue
+			return true
+	return false
+
 func is_decision_popup_open() -> bool:
 	if not is_inside_tree(): return false
 	if hud_manager:
@@ -5621,9 +5778,9 @@ func try_meld_permanent(source_card: Node3D, owner_id: int) -> bool:
 		return true
 	return false
 
-func try_save_from_destruction(card_node: Node3D) -> bool:
+func try_save_from_destruction(card_node: Node3D, allow_regeneration: bool = true) -> bool:
 	if card_node == null or not is_instance_valid(card_node): return false
-	if "regeneration_shields" in card_node and int(card_node.regeneration_shields) > 0:
+	if allow_regeneration and "regeneration_shields" in card_node and int(card_node.regeneration_shields) > 0:
 		card_node.regeneration_shields -= 1
 		if "is_tapped" in card_node and not bool(card_node.is_tapped) and card_node.has_method("toggle_tap"):
 			card_node.toggle_tap()

@@ -15,6 +15,17 @@ const ALLOWED_ARCHIDEKT_FORMATS := [3, 17]
 const ALLOWED_MOXFIELD_FORMATS := ["commander", "cedh", "pauperedh", "pauper_edh", "paupercommander", "pedh"]
 var storage_importer := DeckStorageAndImporter.new()
 
+static func get_sorted_deck_keys(cache: Dictionary) -> Array:
+	var sorted_keys: Array = cache.keys()
+	sorted_keys.sort_custom(func(a, b) -> bool:
+		var name_a: String = str(cache[a].get("deckName", str(a))).to_lower()
+		var name_b: String = str(cache[b].get("deckName", str(b))).to_lower()
+		if name_a == name_b:
+			return str(a) < str(b)
+		return name_a < name_b
+	)
+	return sorted_keys
+
 static func validate_commander_deck(deck_dict: Dictionary) -> Dictionary:
 	return DeckStorageAndImporter.validate_commander_deck(deck_dict)
 func _load_deck_cache() -> Dictionary:
@@ -53,6 +64,7 @@ func show_deck_selector_ui() -> void:
 	bg_overlay.texture = grad_tex
 	bg_overlay.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	bg_overlay.stretch_mode = TextureRect.STRETCH_SCALE
+	bg_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	bg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	canvas.add_child(bg_overlay)
 
@@ -463,7 +475,7 @@ void fragment() {
 
 	var pm_btn := Button.new()
 	var _pm_lbl := func() -> String:
-		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "classic_felt"
+		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "dark_slate"
 		return "Surface: " + t_id.replace("_", " ").capitalize()
 	pm_btn.text = _pm_lbl.call()
 	pm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -669,14 +681,7 @@ void fragment() {
 		var all_opts: Array = [manage_opt]
 		for pid in player_dropdowns.keys():
 			all_opts.append(player_dropdowns[pid])
-		var sorted_keys: Array = cache.keys()
-		sorted_keys.sort_custom(func(a, b) -> bool:
-			var name_a: String = str(cache[a].get("deckName", str(a))).to_lower()
-			var name_b: String = str(cache[b].get("deckName", str(b))).to_lower()
-			if name_a == name_b:
-				return str(a) < str(b)
-			return name_a < name_b
-		)
+		var sorted_keys: Array = get_sorted_deck_keys(cache)
 		var shuffled_indices: Array[int] = []
 		if not cache.is_empty():
 			for k_i in range(cache.size()): shuffled_indices.append(k_i)
@@ -774,12 +779,14 @@ void fragment() {
 	)
 
 	var _make_sleeve_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and engine.has_method("ensure_builtin_cosmetic_by_path"):
+			engine.ensure_builtin_cosmetic_by_path(path)
 		if not path.is_empty() and FileAccess.file_exists(path):
 			var img := Image.load_from_file(path)
 			if img and not img.is_empty():
 				img.resize(140, 194, Image.INTERPOLATE_LANCZOS)
 				return ImageTexture.create_from_image(img)
-		var def_tex: Texture2D = load("res://card_back.jpg") as Texture2D
+		var def_tex: Texture2D = Card3D.get_default_card_back_texture()
 		if def_tex != null:
 			var def_img: Image = def_tex.get_image()
 			if def_img and not def_img.is_empty():
@@ -791,6 +798,8 @@ void fragment() {
 		return ImageTexture.create_from_image(fb)
 
 	var _make_playmat_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and engine.has_method("ensure_builtin_cosmetic_by_path"):
+			engine.ensure_builtin_cosmetic_by_path(path)
 		if not path.is_empty() and FileAccess.file_exists(path):
 			var img := Image.load_from_file(path)
 			if img and not img.is_empty():
@@ -948,7 +957,7 @@ void fragment() {
 	cmd_preview_rect.custom_minimum_size = Vector2(180 if is_compact else 285, 252 if is_compact else 398)
 	cmd_preview_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	cmd_preview_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	cmd_preview_rect.texture = load("res://card_back.jpg") as Texture2D
+	cmd_preview_rect.texture = Card3D.get_default_card_back_texture()
 	HUDManager.apply_rounded_card_shader(cmd_preview_rect)
 	cmd_card_frame.add_child(cmd_preview_rect)
 
@@ -1082,8 +1091,20 @@ void fragment() {
 		fd.canceled.connect(func(): fd.queue_free())
 		fd.popup_centered(Vector2i(700, 500))
 
-	sleeve_btn.pressed.connect(_open_sleeve_picker)
-	slv_pick_btn.pressed.connect(_open_sleeve_picker)
+	var _open_sleeve_gallery := func():
+		var c_p: String = str(engine.player_sleeves.get(1, "")) if "player_sleeves" in engine else ""
+		if engine.has_method("open_cosmetic_gallery_modal"):
+			engine.open_cosmetic_gallery_modal(canvas, "sleeve", c_p, func(sel_path: String, sel_name: String):
+				if engine.has_method("set_player_sleeve"): engine.set_player_sleeve(1, sel_path)
+				sleeve_btn.icon = _make_sleeve_thumb.call(sel_path)
+				slv_sub_lbl.text = sel_name
+				slv_idx[0] = maxi(0, slv_paths.find(sel_path))
+			, _open_sleeve_picker)
+		else:
+			_open_sleeve_picker.call()
+
+	sleeve_btn.pressed.connect(_open_sleeve_gallery)
+	slv_pick_btn.pressed.connect(_open_sleeve_gallery)
 
 	# Playmat Showcase
 	var mat_vbox := VBoxContainer.new()
@@ -1164,8 +1185,20 @@ void fragment() {
 		fd.canceled.connect(func(): fd.queue_free())
 		fd.popup_centered(Vector2i(700, 500))
 
-	mat_btn.pressed.connect(_open_mat_picker)
-	mat_pick_btn.pressed.connect(_open_mat_picker)
+	var _open_mat_gallery := func():
+		var c_p: String = str(engine.player_playmats.get(1, "")) if "player_playmats" in engine else ""
+		if engine.has_method("open_cosmetic_gallery_modal"):
+			engine.open_cosmetic_gallery_modal(canvas, "playmat", c_p, func(sel_path: String, sel_name: String):
+				if engine.has_method("set_player_playmat"): engine.set_player_playmat(1, sel_path)
+				mat_btn.icon = _make_playmat_thumb.call(sel_path)
+				mat_sub_lbl.text = sel_name
+				mat_idx[0] = maxi(0, mat_paths.find(sel_path))
+			, _open_mat_picker)
+		else:
+			_open_mat_picker.call()
+
+	mat_btn.pressed.connect(_open_mat_gallery)
+	mat_pick_btn.pressed.connect(_open_mat_gallery)
 
 	# Players Section with crisp hairline dividers
 	var players_hdr_row := HBoxContainer.new()
@@ -1635,6 +1668,7 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 	var lib_anchor: Node3D = engine.library_anchor if pid == engine.local_player_id else station_data["library"]
 	var hand_cont: Node3D = engine.hand_container if pid == engine.local_player_id else station_data["hand_container"]
 
+	if "player_commander_cards" in engine: engine.player_commander_cards[pid] = []
 	for i in range(extracted_commanders.size()):
 		var cmd_data: Dictionary = extracted_commanders[i]
 		var cmd_card: Node3D = engine._instantiate_card()
@@ -1648,9 +1682,11 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 		cmd_card.rotation = Vector3.ZERO
 
 		if cmd_card.has_method("make_active"): cmd_card.make_active(cmd_data)
+		engine.commander_cast_counts[cmd_card] = 0
+		if "player_commander_cards" in engine:
+			engine.player_commander_cards[pid].append(cmd_card)
 		if pid == engine.local_player_id:
 			engine.command_zone_cards.append(cmd_card)
-			engine.commander_cast_counts[cmd_card] = 0
 
 		engine.player_command_zones[pid].append(cmd_card)
 
@@ -1671,8 +1707,11 @@ func process_player_deck(pid: int, _deck_info: Dictionary, cards_array: Array, r
 		if engine.hud_manager and engine.hud_manager.has_method("show_toast"):
 			engine.hud_manager.show_toast("CR 103.2b: %s revealed companion %s" % [engine.get_player_display_name(pid), str(extracted_companion.get("name", "Companion"))], Color(0.70, 0.90, 1.0, 1.0))
 
-	if pid == engine.local_player_id:
-		engine.zone_manager.update_commander_tax_counter()
+	if "player_max_command_slots" in engine:
+		engine.player_max_command_slots[pid] = maxi(1, extracted_commanders.size() + (1 if not extracted_companion.is_empty() else 0))
+	if engine.has_method("update_command_zone_frame"):
+		engine.update_command_zone_frame(pid)
+	engine.zone_manager.update_commander_tax_counter()
 
 	var shuffled := remaining_cards.duplicate()
 	shuffled.shuffle()

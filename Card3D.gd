@@ -1,3 +1,4 @@
+class_name Card3D
 extends Area3D
 
 signal card_played(card_node: Node3D)
@@ -8,7 +9,42 @@ signal card_clicked_on_battlefield(card_node: Node3D, button_index: int)
 signal card_texture_ready(texture: Texture2D)
 
 const CARD_SHADER = preload("res://card_shader.gdshader")
-const LOCAL_CARD_BACK = preload("res://card_back.jpg")
+static var _default_card_back_tex: Texture2D = null
+
+static func get_default_card_back_texture() -> Texture2D:
+	if _default_card_back_tex != null:
+		return _default_card_back_tex
+	var w := 256
+	var h := 356
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	var cx := float(w) * 0.5
+	var cy := float(h) * 0.5
+	var c_outer := Color(0.055, 0.085, 0.165, 1.0)
+	var c_inner := Color(0.115, 0.215, 0.425, 1.0)
+	var c_gold := Color(0.92, 0.78, 0.42, 1.0)
+	var c_ember := Color(0.90, 0.36, 0.12, 1.0)
+	for y in range(h):
+		for x in range(w):
+			var nx := (float(x) - cx) / cx
+			var ny := (float(y) - cy) / cy
+			var rad := sqrt(nx * nx + ny * ny)
+			var bg := c_inner.lerp(c_outer, clampf(rad * 0.88, 0.0, 1.0))
+			var b1 := (x >= 10 and x <= w - 11 and y >= 10 and y <= h - 11) and (x < 14 or x > w - 15 or y < 14 or y > h - 15)
+			var b2 := (x >= 20 and x <= w - 21 and y >= 20 and y <= h - 21) and (x < 22 or x > w - 23 or y < 22 or y > h - 23)
+			var dx := absf(float(x) - cx)
+			var dy := absf(float(y) - cy)
+			var d_ring := sqrt(dx * dx + dy * dy)
+			var diamond := dx * 1.15 + dy * 0.72
+			if b1 or b2:
+				img.set_pixel(x, y, c_gold)
+			elif diamond < 24.0:
+				img.set_pixel(x, y, c_ember.lerp(c_gold, clampf(1.0 - diamond / 24.0, 0.0, 0.65)))
+			elif absf(d_ring - 56.0) < 2.2 or absf(d_ring - 44.0) < 1.3:
+				img.set_pixel(x, y, c_gold)
+			else:
+				img.set_pixel(x, y, bg)
+	_default_card_back_tex = ImageTexture.create_from_image(img)
+	return _default_card_back_tex
 const BELEREN_FONT = preload("res://Beleren.ttf")
 
 @export var card_data: Dictionary = {}
@@ -120,7 +156,7 @@ func _ready() -> void:
 	shader_mat.shader = CARD_SHADER
 	front_face.material_override = shader_mat
 
-	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else LOCAL_CARD_BACK
+	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else get_default_card_back_texture()
 	if back_tex_to_use:
 		shader_mat.set_shader_parameter("back_tex", back_tex_to_use)
 
@@ -305,7 +341,7 @@ func set_face_down(face_down: bool) -> void:
 	is_face_down = face_down
 	if shader_mat:
 		if is_face_down:
-			shader_mat.set_shader_parameter("front_tex", LOCAL_CARD_BACK)
+			shader_mat.set_shader_parameter("front_tex", get_default_card_back_texture())
 		else:
 			var tex := get_active_texture()
 			if tex:
@@ -533,6 +569,8 @@ func _input(event: InputEvent) -> void:
 
 func _input_event(_camera: Camera3D, event: InputEvent, _position: Vector3, _normal: Vector3, _shape_idx: int) -> void:
 	if not is_interactive: return
+	var _eng_chk := get_tree().current_scene if get_tree() else null
+	if _eng_chk and _eng_chk.has_method("is_table_interaction_blocked") and _eng_chk.is_table_interaction_blocked(): return
 	if event is InputEventScreenTouch:
 		var t_ev := event as InputEventScreenTouch
 		if t_ev.pressed:
@@ -660,6 +698,8 @@ func toggle_tap() -> void:
 	is_tapped = not is_tapped
 	if not was_tapped and is_tapped and is_on_battlefield and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("check_and_queue_triggers"):
 		get_tree().current_scene.check_and_queue_triggers("BECOMES_TAPPED", self)
+	elif was_tapped and not is_tapped and is_on_battlefield and get_tree() and get_tree().current_scene and get_tree().current_scene.has_method("check_and_queue_triggers"):
+		get_tree().current_scene.check_and_queue_triggers("BECOMES_UNTAPPED", self)
 	var eb := get_node_or_null("/root/EventBus")
 	if eb and eb.has_method("play_sfx"):
 		eb.play_sfx("tap")
@@ -667,8 +707,12 @@ func toggle_tap() -> void:
 		get_tree().current_scene.dispatch_card_tap_delta(self)
 	var target_y_rot := deg_to_rad(-90.0) if is_tapped else 0.0
 	if active_tween and active_tween.is_running(): active_tween.kill()
-	active_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	active_tween.tween_property(self, "rotation:y", target_y_rot, 0.25)
+	active_tween = create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	active_tween.tween_property(self, "rotation:y", target_y_rot, 0.26)
+	if front_face and is_instance_valid(front_face) and is_inside_tree():
+		var lift_tw := create_tween()
+		lift_tw.tween_property(front_face, "position:y", front_face_rest_pos.y + 0.075, 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		lift_tw.tween_property(front_face, "position:y", front_face_rest_pos.y, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
 
 func make_active(data: Dictionary) -> void:
 	in_library = false
@@ -679,7 +723,7 @@ func make_active(data: Dictionary) -> void:
 
 func set_sleeve_texture(tex: Texture2D) -> void:
 	custom_sleeve_texture = tex
-	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else LOCAL_CARD_BACK
+	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else get_default_card_back_texture()
 	if shader_mat and back_tex_to_use:
 		shader_mat.set_shader_parameter("back_tex", back_tex_to_use)
 		if in_library:
@@ -821,13 +865,15 @@ func setup_library() -> void:
 		_flair_items.clear()
 	if collision_shape: collision_shape.disabled = true
 	_update_foil_shader()
-	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else LOCAL_CARD_BACK
+	var back_tex_to_use: Texture2D = custom_sleeve_texture if custom_sleeve_texture != null else get_default_card_back_texture()
 	if back_tex_to_use and shader_mat:
 		shader_mat.set_shader_parameter("front_tex", back_tex_to_use)
 		shader_mat.set_shader_parameter("back_tex", back_tex_to_use)
 
 func _on_mouse_entered() -> void:
 	if not is_interactive: return
+	var _eng_chk := get_tree().current_scene if get_tree() else null
+	if _eng_chk and _eng_chk.has_method("is_table_interaction_blocked") and _eng_chk.is_table_interaction_blocked(): return
 	is_hovered = true
 	card_hovered.emit(self)
 	var parent := get_parent()

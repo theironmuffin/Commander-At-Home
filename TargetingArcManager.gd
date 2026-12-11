@@ -14,12 +14,17 @@ func _setup_targeting_arcs() -> void:
 	engine.targeting_arcs_instance = MeshInstance3D.new()
 	engine.targeting_arcs_instance.name = "TargetingArcs3D"
 	engine.targeting_arcs_instance.mesh = engine.targeting_arcs_mesh
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.vertex_color_use_as_albedo = true
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.no_depth_test = true
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_draw_never;
+void fragment() {
+	float flow = 0.5 + 0.5 * sin(UV.x * 24.0 - TIME * 7.5);
+	float dash = smoothstep(0.18, 0.85, flow);
+	ALBEDO = COLOR.rgb * (1.05 + 0.55 * dash);
+	ALPHA = COLOR.a * (0.58 + 0.42 * dash);
+}"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
 	engine.targeting_arcs_instance.material_override = mat
 	engine.add_child(engine.targeting_arcs_instance)
 
@@ -157,14 +162,36 @@ func _update_targeting_arcs() -> void:
 				var r1: Array = rings_arr[s + 1]
 				var c0: Color = cols_arr[s]
 				var c1: Color = cols_arr[s + 1]
+				var u0 := float(s) / float(SEGMENTS)
+				var u1 := float(s + 1) / float(SEGMENTS)
 				for k in range(RING_SIDES):
 					var kn := (k + 1) % RING_SIDES
-					engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[k])
-					engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[kn])
-					engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[k])
-					engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[kn])
-					engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[kn])
-					engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[k])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u0, 0.0)); engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[k])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u0, 1.0)); engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[kn])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u1, 0.0)); engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[k])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u0, 1.0)); engine.targeting_arcs_mesh.surface_set_color(c0); engine.targeting_arcs_mesh.surface_add_vertex(r0[kn])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u1, 1.0)); engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[kn])
+					engine.targeting_arcs_mesh.surface_set_uv(Vector2(u1, 0.0)); engine.targeting_arcs_mesh.surface_set_color(c1); engine.targeting_arcs_mesh.surface_add_vertex(r1[k])
+		# Pulsing ring at the target endpoint
+		var ring_pulse := 0.85 + 0.15 * sin(pulse_phase * 1.4)
+		var r_in := 0.14 * ring_pulse
+		var r_out := 0.21 * ring_pulse
+		var ring_col := col.lightened(0.25)
+		ring_col.a = clampf(col.a * 0.72, 0.25, 0.88)
+		const TGT_SEG := 16
+		for ts in range(TGT_SEG):
+			var a0 := float(ts) * TAU / float(TGT_SEG)
+			var a1 := float(ts + 1) * TAU / float(TGT_SEG)
+			var p_in0 := p1 + Vector3(cos(a0) * r_in, 0.01, sin(a0) * r_in)
+			var p_out0 := p1 + Vector3(cos(a0) * r_out, 0.01, sin(a0) * r_out)
+			var p_in1 := p1 + Vector3(cos(a1) * r_in, 0.01, sin(a1) * r_in)
+			var p_out1 := p1 + Vector3(cos(a1) * r_out, 0.01, sin(a1) * r_out)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 0.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_in0)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 1.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_out0)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 0.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_in1)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 1.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_out0)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 1.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_out1)
+			engine.targeting_arcs_mesh.surface_set_uv(Vector2(0.5, 0.0)); engine.targeting_arcs_mesh.surface_set_color(ring_col); engine.targeting_arcs_mesh.surface_add_vertex(p_in1)
 	engine.targeting_arcs_mesh.surface_end()
 
 

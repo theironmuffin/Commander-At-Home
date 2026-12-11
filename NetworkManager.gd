@@ -567,8 +567,10 @@ static func compute_state_checksum(eng: Node) -> int:
 		h = h * 31 + int(eng.turn_manager.turn_number)
 		h = h * 31 + int(eng.turn_manager.current_turn_phase)
 		h = h * 31 + int(eng.turn_manager.active_player_id)
+		h = h * 31 + int(eng.turn_manager.priority_player_id)
 	for pid in [1, 2, 3, 4]:
 		h = h * 31 + int(eng.player_life.get(pid, 0))
+		h = h * 31 + (1 if eng.has_method("is_player_eliminated") and eng.is_player_eliminated(pid) else 0)
 	h = h * 31 + eng.battlefield_lands.size() + eng.battlefield_non_lands.size() * 7
 	h = h * 31 + eng.active_stack.size() * 13 + eng.exile_stack.size() * 19
 	return abs(h)

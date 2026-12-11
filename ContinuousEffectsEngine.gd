@@ -185,8 +185,25 @@ static func _apply_layer_1_copies(permanents: Array) -> void:
 							card.parsed_abilities["keywords"] = pa_kws
 
 static func _apply_layer_2_control(permanents: Array) -> void:
+	var by_iid: Dictionary = {}
+	for p_idx in permanents:
+		if is_instance_valid(p_idx):
+			by_iid[p_idx.get_instance_id()] = p_idx
 	for source in permanents:
 		if not is_instance_valid(source): continue
+		if source.has_meta("control_bound_source_id"):
+			var b_sid: int = int(source.get_meta("control_bound_source_id"))
+			var b_ctrl: int = int(source.get_meta("control_bound_controller_id")) if source.has_meta("control_bound_controller_id") else -1
+			var src_n: Node3D = by_iid.get(b_sid, null)
+			var src_ok := src_n != null and is_instance_valid(src_n) and bool(src_n.is_on_battlefield) and not (src_n.has_meta("phased_out") and bool(src_n.get_meta("phased_out")))
+			if src_ok and b_ctrl > 0:
+				var cur_src_ctrl: int = int(src_n.get_meta("control_override_player_id")) if src_n.has_meta("control_override_player_id") else (int(src_n.get_meta("owner_id")) if src_n.has_meta("owner_id") else 1)
+				if cur_src_ctrl != b_ctrl:
+					src_ok = false
+			if not src_ok:
+				source.remove_meta("control_bound_source_id")
+				source.remove_meta("control_bound_controller_id")
+				source.remove_meta("control_override_player_id")
 		if source.has_meta("control_override_player_id") and "layer_controller_id" in source:
 			source.layer_controller_id = int(source.get_meta("control_override_player_id"))
 		var oracle: String = OracleParser.get_active_oracle_text_for_permanent(source).to_lower()

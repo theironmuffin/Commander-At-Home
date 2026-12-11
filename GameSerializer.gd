@@ -185,6 +185,8 @@ static func _clear_all_cards(engine: Node) -> void:
 					to_free.append(c)
 			a.clear()
 	engine.commander_cast_counts.clear()
+	if "player_commander_cards" in engine: engine.player_commander_cards.clear()
+	if "player_max_command_slots" in engine: engine.player_max_command_slots.clear()
 	engine.commander_damage.clear()
 	for c in to_free:
 		if is_instance_valid(c):
@@ -267,6 +269,9 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 		if bool(cd.get("is_commander", false)):
 			card.set_meta("is_commander", true)
 			engine.commander_cast_counts[card] = int(cd.get("commander_cast_count", 0))
+			if "player_commander_cards" in engine:
+				if not engine.player_commander_cards.has(owner_id): engine.player_commander_cards[owner_id] = []
+				engine.player_commander_cards[owner_id].append(card)
 
 		var orig_uid: int = int(cd.get("uid", 0))
 		if orig_uid != 0:
@@ -408,6 +413,8 @@ static func restore_state(engine: Node, state: Dictionary) -> void:
 		if pid != engine.local_player_id:
 			engine.zone_manager.update_opponent_hand_positions(pid, false)
 	engine.zone_manager.update_battlefield_positions(false)
+	for pid_f in [1, 2, 3, 4]:
+		if engine.has_method("update_command_zone_frame"): engine.update_command_zone_frame(pid_f)
 	engine.zone_manager.update_zone_counters()
 	engine.zone_manager.update_commander_tax_counter()
 	engine.refresh_command_info_stations()

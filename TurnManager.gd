@@ -586,7 +586,8 @@ func _step_single_phase() -> void:
 			engine.empty_mana_pool()
 			var rem_dt: Array[Dictionary] = []
 			for dt in delayed_triggers:
-				if int(dt.get("phase", TurnPhase.END)) == TurnPhase.END:
+				var req_apid: int = int(dt.get("active_player_id_filter", -1))
+				if int(dt.get("phase", TurnPhase.END)) == TurnPhase.END and (req_apid <= 0 or req_apid == active_player_id):
 					if dt.has("callback") and dt["callback"] is Callable and (dt["callback"] as Callable).is_valid():
 						(dt["callback"] as Callable).call()
 					else:

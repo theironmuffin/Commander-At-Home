@@ -272,7 +272,7 @@ static func load_commander_preview_flipper(host_node: Node, rect: TextureRect, d
 	if not comp_name.is_empty() and not (comp_name in cmd_names):
 		cmd_names.append(comp_name)
 	if cmd_names.is_empty():
-		rect.texture = load("res://card_back.jpg") as Texture2D
+		rect.texture = Card3D.get_default_card_back_texture()
 		return
 	var per_name_faces: Array = []
 	per_name_faces.resize(cmd_names.size())
@@ -615,6 +615,9 @@ func refresh_player_names() -> void:
 
 func set_game_setup_complete(is_ready: bool) -> void:
 	game_setup_complete = is_ready
+	if not is_ready:
+		hide_card_preview()
+		hide_player_station_preview()
 	if is_ready:
 		setup_phase_hud()
 	setup_touch_action_bar()
@@ -1622,6 +1625,9 @@ func _schedule_preview_flip(card: Node3D, expected_cid: int) -> void:
 			await _preview_flip_tween.finished
 
 func show_card_preview(card: Node3D) -> void:
+	if engine and engine.has_method("is_table_interaction_blocked") and engine.is_table_interaction_blocked():
+		hide_card_preview()
+		return
 	if card_preview_canvas == null: return
 	var panel: Control = card_preview_canvas.get_node_or_null("PreviewPanel")
 	if not panel: return
@@ -3478,8 +3484,13 @@ func open_discard_to_hand_size_popup(discard_count: int, max_hand_size: int, on_
 
 var player_preview_panel: PanelContainer = null
 var player_preview_label: RichTextLabel = null
+var _player_preview_tween: Tween = null
+var _player_preview_showing: bool = false
 
 func show_player_station_preview(pid: int) -> void:
+	if engine and engine.has_method("is_table_interaction_blocked") and engine.is_table_interaction_blocked():
+		hide_player_station_preview()
+		return
 	if not engine or not card_preview_canvas: return
 	if player_preview_panel == null or not is_instance_valid(player_preview_panel):
 		player_preview_panel = PanelContainer.new()
@@ -3552,11 +3563,28 @@ func show_player_station_preview(pid: int) -> void:
 	lines.append("\n[color=#B8C4D8]Zones:[/color] Hand %d · Lands %d · Creatures %d · GY %d · Exile %d" % [hand_cnt, land_cnt, creat_cnt, gy_cnt, ex_cnt])
 
 	player_preview_label.text = "\n".join(lines)
+	if _player_preview_tween and _player_preview_tween.is_running():
+		_player_preview_tween.kill()
+	if not _player_preview_showing or not player_preview_panel.visible:
+		player_preview_panel.modulate.a = 0.0
 	player_preview_panel.visible = true
+	_player_preview_showing = true
+	_player_preview_tween = player_preview_panel.create_tween()
+	_player_preview_tween.tween_property(player_preview_panel, "modulate:a", 1.0, 0.16).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 func hide_player_station_preview() -> void:
 	if player_preview_panel and is_instance_valid(player_preview_panel):
-		player_preview_panel.visible = false
+		_player_preview_showing = false
+		if _player_preview_tween and _player_preview_tween.is_running():
+			_player_preview_tween.kill()
+		if not player_preview_panel.visible:
+			return
+		_player_preview_tween = player_preview_panel.create_tween()
+		_player_preview_tween.tween_property(player_preview_panel, "modulate:a", 0.0, 0.14).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		_player_preview_tween.tween_callback(func():
+			if not _player_preview_showing and is_instance_valid(player_preview_panel):
+				player_preview_panel.visible = false
+		)
 
 
 var _dice_banner_canvas: CanvasLayer = null

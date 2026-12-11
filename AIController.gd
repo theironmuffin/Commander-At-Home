@@ -11,9 +11,11 @@ const LEARNING_PROFILE_PATH := "user://ai_learning_profile.json"
 const MIN_WEIGHT := 0.55
 const MAX_WEIGHT := 1.65
 const LEARNING_RATE := 0.08
+const MAX_CARD_STATS := 3000
 
 var engine: Node = null
 var difficulty: int = Difficulty.TUNED
+var training_exploration: float = 0.0
 var _is_thinking: bool = false
 var _ai_free_actions_this_turn: int = 0
 var _ai_last_turn_num: int = -1
@@ -23,6 +25,7 @@ var _eot_acted_turn_by_pid: Dictionary = {}
 # Persistent learning state across matches
 var _learning_profile: Dictionary = {}
 var _match_telemetry: Dictionary = {}
+var _seat_weight_deltas: Dictionary = {}
 var _match_outcome_recorded: bool = false
 
 func setup(main_engine: Node) -> void:
@@ -32,15 +35,22 @@ func setup(main_engine: Node) -> void:
 
 func reset_match_telemetry() -> void:
 	_match_telemetry.clear()
+	_seat_weight_deltas.clear()
 	_responded_stack_ids.clear()
 	_eot_acted_turn_by_pid.clear()
 	_match_outcome_recorded = false
+	var w_keys: Array = (_learning_profile.get("weights", {}) as Dictionary).keys()
 	for pid in [1, 2, 3, 4]:
 		_match_telemetry[pid] = {
 			"cards_played": [],
 			"roles": {"early_ramp": 0, "card_draw": 0, "commander_tempo": 0, "board_wipe_patience": 0, "aggression": 0, "hold_interaction": 0, "removal_patience": 0},
 			"eliminated_turn": -1
 		}
+		if training_exploration > 0.0:
+			var deltas: Dictionary = {}
+			for wk in w_keys:
+				deltas[wk] = randf_range(-training_exploration, training_exploration)
+			_seat_weight_deltas[pid] = deltas
 
 func _default_learning_profile() -> Dictionary:
 	return {
@@ -96,11 +106,14 @@ func get_learning_summary() -> String:
 	var aw: int = int(_learning_profile.get("ai_wins", 0))
 	return "AI Learned Matches: %d (AI Wins: %d)" % [gp, aw]
 
-func _get_weight(key: String) -> float:
+func _get_weight(key: String, pid: int = -1) -> float:
 	if difficulty == Difficulty.CASUAL:
 		return 1.0
 	var weights: Dictionary = _learning_profile.get("weights", {})
-	return clampf(float(weights.get(key, 1.0)), MIN_WEIGHT, MAX_WEIGHT)
+	var base_w: float = float(weights.get(key, 1.0))
+	if pid > 0 and _seat_weight_deltas.has(pid):
+		base_w += float((_seat_weight_deltas[pid] as Dictionary).get(key, 0.0))
+	return clampf(base_w, MIN_WEIGHT, MAX_WEIGHT)
 
 func _record_ai_decision(pid: int, role: String, card_name: String = "") -> void:
 	if not _match_telemetry.has(pid):
@@ -127,28 +140,56 @@ func record_game_outcome(winner_pid: int) -> void:
 	if _learning_profile.is_empty():
 		_load_learning_profile()
 
-	_learning_profile["games_played"] = int(_learning_profile.get("games_played", 0)) + 1
+	var gp_total: int = int(_learning_profile.get("games_played", 0)) + 1
+	_learning_profile["games_played"] = gp_total
+	var cur_turn: int = engine.turn_manager.turn_number if (engine and engine.turn_manager) else 1
+	_learning_profile["total_turns_simulated"] = int(_learning_profile.get("total_turns_simulated", 0)) + cur_turn
 	var weights: Dictionary = _learning_profile.get("weights", {})
 	var card_stats: Dictionary = _learning_profile.get("card_stats", {})
 	var winner_is_ai: bool = winner_pid > 0 and engine != null and not engine.is_human_seat(winner_pid)
 	if winner_is_ai:
 		_learning_profile["ai_wins"] = int(_learning_profile.get("ai_wins", 0)) + 1
 
-	var cur_turn: int = engine.turn_manager.turn_number if (engine and engine.turn_manager) else 1
-
+	var ai_pids: Array[int] = []
+	var seat_scores: Dictionary = {}
+	var score_sum: float = 0.0
 	for pid in [1, 2, 3, 4]:
 		if engine != null and engine.is_human_seat(pid):
 			continue
+		ai_pids.append(pid)
+		var t_s: Dictionary = _match_telemetry.get(pid, {})
+		var won_s: bool = (pid == winner_pid)
+		var elim_s: int = int(t_s.get("eliminated_turn", -1))
+		var sc: float = 0.0
+		if won_s:
+			sc = 1.0
+		elif elim_s > 0:
+			sc = -0.60 + 0.04 * float(mini(elim_s, 15))
+		else:
+			var life_rem: int = int(engine.player_life.get(pid, 20)) if engine else 20
+			sc = 0.15 + 0.008 * float(clampi(life_rem, 0, 40))
+		seat_scores[pid] = sc
+		score_sum += sc
+
+	var mean_score: float = (score_sum / float(ai_pids.size())) if not ai_pids.is_empty() else 0.0
+	var eff_lr: float = LEARNING_RATE / (1.0 + float(gp_total) * 0.006)
+
+	for pid in ai_pids:
 		var t: Dictionary = _match_telemetry.get(pid, {})
 		var roles: Dictionary = t.get("roles", {})
 		var played: Array = t.get("cards_played", [])
 		var won: bool = (pid == winner_pid)
-		var elim_t: int = int(t.get("eliminated_turn", -1))
+		var adv: float = float(seat_scores.get(pid, 0.0)) - mean_score
 
-		# Update per-card win stats (capped at 600 tracked cards to keep JSON small)
+		# Update per-card win stats (up to MAX_CARD_STATS, evicting 1-play entries if full)
 		for cn in played:
 			var c_key := str(cn)
-			if not card_stats.has(c_key) and card_stats.size() >= 600:
+			if not card_stats.has(c_key) and card_stats.size() >= MAX_CARD_STATS:
+				for ev_k in card_stats.keys():
+					if int((card_stats[ev_k] as Dictionary).get("played", 0)) <= 1:
+						card_stats.erase(ev_k)
+						break
+			if not card_stats.has(c_key) and card_stats.size() >= MAX_CARD_STATS:
 				continue
 			var cs: Dictionary = card_stats.get(c_key, {"played": 0, "wins": 0})
 			cs["played"] = int(cs.get("played", 0)) + 1
@@ -156,29 +197,21 @@ func record_game_outcome(winner_pid: int) -> void:
 				cs["wins"] = int(cs.get("wins", 0)) + 1
 			card_stats[c_key] = cs
 
-		# Compute outcome signal: +1.0 for winning, mild positive for surviving long, negative for early elimination
-		var reward := 0.0
-		if won:
-			reward = 1.0
-		elif elim_t > 0 and elim_t <= 6:
-			reward = -0.85
-		elif elim_t > 0 and elim_t <= 9:
-			reward = -0.35
-		elif cur_turn >= 8 and elim_t < 0:
-			reward = 0.25
-
-		if absf(reward) > 0.01:
+		# Contrastive advantage update: pull weights toward winning deltas & role usage
+		if absf(adv) > 0.02:
+			var s_deltas: Dictionary = _seat_weight_deltas.get(pid, {})
 			for r_key in weights.keys():
 				var usage: int = int(roles.get(r_key, 0))
-				if usage > 0:
-					var step: float = LEARNING_RATE * reward * clampf(float(usage) * 0.35, 0.35, 1.0)
-					weights[r_key] = clampf(float(weights[r_key]) + step, MIN_WEIGHT, MAX_WEIGHT)
-			# If eliminated early while not holding interaction or ramping, gently boost those fundamentals
-			if reward < -0.5:
+				var d_val: float = float(s_deltas.get(r_key, 0.0))
+				var role_sig: float = clampf(float(usage) * 0.28, 0.0, 0.85) if usage > 0 else 0.0
+				var grad: float = (d_val * 3.5) + (role_sig * 0.65)
+				if absf(grad) > 0.001:
+					weights[r_key] = clampf(float(weights[r_key]) + eff_lr * adv * grad, MIN_WEIGHT, MAX_WEIGHT)
+			if adv < -0.35:
 				if int(roles.get("hold_interaction", 0)) == 0:
-					weights["hold_interaction"] = clampf(float(weights["hold_interaction"]) + LEARNING_RATE * 0.5, MIN_WEIGHT, MAX_WEIGHT)
+					weights["hold_interaction"] = clampf(float(weights["hold_interaction"]) + eff_lr * 0.45, MIN_WEIGHT, MAX_WEIGHT)
 				if int(roles.get("early_ramp", 0)) == 0:
-					weights["early_ramp"] = clampf(float(weights["early_ramp"]) + LEARNING_RATE * 0.4, MIN_WEIGHT, MAX_WEIGHT)
+					weights["early_ramp"] = clampf(float(weights["early_ramp"]) + eff_lr * 0.35, MIN_WEIGHT, MAX_WEIGHT)
 
 	_learning_profile["weights"] = weights
 	_learning_profile["card_stats"] = card_stats
@@ -194,9 +227,9 @@ func _get_learned_card_bonus(card_name: String) -> float:
 	var gp: int = int(cs.get("played", 0))
 	if gp < 2:
 		return 0.0
-	var wr: float = float(cs.get("wins", 0)) / float(gp)
-	# Baseline Commander 4-player win rate is 0.25; shift -6 to +12
-	return clampf((wr - 0.25) * 24.0, -6.0, 12.0)
+	# Bayesian-smoothed win rate around 4-player 0.25 prior
+	var wr: float = (float(cs.get("wins", 0)) + 1.0) / (float(gp) + 4.0)
+	return clampf((wr - 0.25) * 28.0, -7.0, 14.0)
 
 # --- PRIORITY & TURN SCHEDULING ---
 
@@ -425,7 +458,7 @@ func _run_ai_stack_response(pid: int) -> void:
 	if "search your library" in top_ol or "draw " in top_ol: spell_threat += 8.0
 	if targeting_my_cmd or targeting_my_valuable: spell_threat += 14.0
 
-	var threshold := 18.0 if difficulty == Difficulty.CASUAL else (12.0 / _get_weight("removal_patience") if difficulty == Difficulty.TUNED else 9.0 / _get_weight("removal_patience"))
+	var threshold := 18.0 if difficulty == Difficulty.CASUAL else (12.0 / _get_weight("removal_patience", pid) if difficulty == Difficulty.TUNED else 9.0 / _get_weight("removal_patience", pid))
 	if spell_threat < threshold:
 		return
 
@@ -486,7 +519,7 @@ func _run_ai_main_phase(pid: int) -> bool:
 
 	var hold_mana_reserve := 0
 	if not is_precombat and difficulty >= Difficulty.TUNED and (bool(ctx["has_counter"]) or bool(ctx["has_instant_removal"])):
-		hold_mana_reserve = int(roundf(2.0 * _get_weight("hold_interaction")))
+		hold_mana_reserve = int(roundf(2.0 * _get_weight("hold_interaction", pid)))
 
 	var untapped_mana: int = int(ctx["untapped_mana"])
 	for card in candidates:
@@ -509,7 +542,7 @@ func _run_ai_main_phase(pid: int) -> bool:
 
 		var is_wipe: bool = "destroy all creatures" in oracle_lower or "exile all creatures" in oracle_lower or "all creatures get -" in oracle_lower
 		if is_wipe and difficulty != Difficulty.CASUAL:
-			var wipe_thresh: float = 1.25 / _get_weight("board_wipe_patience")
+			var wipe_thresh: float = 1.25 / _get_weight("board_wipe_patience", pid)
 			if float(ctx["my_board_score"]) * wipe_thresh >= float(ctx["max_opp_board"]):
 				continue
 
@@ -553,6 +586,7 @@ func _run_ai_main_phase(pid: int) -> bool:
 				card.make_active(card.card_data)
 			if is_cmd_cast:
 				engine.commander_cast_counts[card] = int(engine.commander_cast_counts.get(card, 0)) + 1
+				if engine.zone_manager: engine.zone_manager.update_commander_tax_counter()
 				_record_ai_decision(pid, "commander_tempo", str(card.card_data.get("name", "")))
 			elif int(ctx["turn_num"]) <= 4 and _is_ramp_spell(type_line, oracle_lower):
 				_record_ai_decision(pid, "early_ramp", str(card.card_data.get("name", "")))
@@ -629,17 +663,17 @@ func _score_ai_cast_weighted(card: Node3D, pid: int, ctx: Dictionary, is_precomb
 		if cmc <= 2.0: ramp_base += 10.0
 		if is_precombat and "artifact" in tl and float(untapped_mana) >= cmc + 1.0:
 			ramp_base += 14.0
-		score += ramp_base * _get_weight("early_ramp")
+		score += ramp_base * _get_weight("early_ramp", pid)
 
 	# Card draw / engines: scales up when hand is small
 	if "draw " in ol or "whenever " in ol and "draw" in ol:
 		var draw_base := 34.0 if hand_size <= 3 else 20.0
-		score += draw_base * _get_weight("card_draw")
+		score += draw_base * _get_weight("card_draw", pid)
 
 	# Commander timing: strong tempo, but respect tax and open mana
 	if is_cmd:
 		var tax: int = int(engine.commander_cast_counts.get(card, 0)) * 2
-		var cmd_score := (32.0 - float(tax) * 4.0) * _get_weight("commander_tempo")
+		var cmd_score := (32.0 - float(tax) * 4.0) * _get_weight("commander_tempo", pid)
 		if bool(ctx["is_behind"]): cmd_score += 10.0
 		score += cmd_score
 
@@ -647,13 +681,13 @@ func _score_ai_cast_weighted(card: Node3D, pid: int, ctx: Dictionary, is_precomb
 	var is_wipe: bool = "destroy all creatures" in ol or "exile all creatures" in ol or "all creatures get -" in ol
 	if is_wipe:
 		if bool(ctx["is_behind"]):
-			score += 55.0 * _get_weight("board_wipe_patience")
+			score += 55.0 * _get_weight("board_wipe_patience", pid)
 		elif bool(ctx["is_ahead"]):
 			score -= 80.0
 
 	# Spot removal / interaction
 	if ("destroy target" in ol or "exile target" in ol) and not is_wipe:
-		score += (26.0 if bool(ctx["is_behind"]) else 14.0) * _get_weight("removal_patience")
+		score += (26.0 if bool(ctx["is_behind"]) else 14.0) * _get_weight("removal_patience", pid)
 
 	# Permanent types
 	if "planeswalker" in tl: score += 24.0
@@ -857,7 +891,7 @@ func _run_ai_attackers(pid: int) -> void:
 					op_pw += maxi(0, int(oc.dynamic_power))
 		max_crackback = maxi(max_crackback, op_pw)
 
-	var need_defenders: bool = (not alpha_lethal) and (difficulty >= Difficulty.TUNED) and (float(max_crackback) * (1.0 / _get_weight("aggression")) >= float(my_life) * 0.65)
+	var need_defenders: bool = (not alpha_lethal) and (difficulty >= Difficulty.TUNED) and (float(max_crackback) * (1.0 / _get_weight("aggression", pid)) >= float(my_life) * 0.65)
 	# Sort so vigilance/evasion/high-power attack first, leaving utility/defensive creatures back if needed
 	eligible_atks.sort_custom(func(a: Node3D, b: Node3D):
 		var sa := int(a.dynamic_power) + (12 if (a.has_method("has_keyword") and bool(a.has_keyword("vigilance"))) else 0) + (8 if (a.has_method("has_keyword") and bool(a.has_keyword("flying"))) else 0)

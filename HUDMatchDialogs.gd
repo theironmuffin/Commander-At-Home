@@ -579,6 +579,8 @@ func toggle_settings_menu() -> void:
 		return
 	hud._settings_closing = false
 
+	hud.hide_card_preview()
+	hud.hide_player_station_preview()
 	hud.settings_canvas = CanvasLayer.new()
 	hud.settings_canvas.name = "SettingsMenuUI"
 	hud.settings_canvas.layer = 115
@@ -761,7 +763,7 @@ func toggle_settings_menu() -> void:
 	right_col.add_child(kb_btn)
 
 	var _sf_label := func() -> String:
-		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "classic_felt"
+		var t_id: String = str(engine.current_playmat_theme) if "current_playmat_theme" in engine else "dark_slate"
 		return "Table Surface: " + t_id.replace("_", " ").capitalize()
 	var surface_btn: Button = _make_pause_btn.call(_sf_label.call(), gold_col, bronze_col, btn_fs)
 	surface_btn.pressed.connect(func():

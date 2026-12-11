@@ -736,9 +736,53 @@ static func matches_event_type_filter(event_raw: String, source_card: Node3D) ->
 	if "legendary" in event_raw and not ("legendary" in src_type):
 		return false
 	var src_is_changeling := has_changeling(source_card.card_data, f_i, source_card) and is_creature(source_card.card_data, f_i, source_card)
-	for sub_t in ["villain", "hero", "wizard", "goblin", "elf", "zombie", "dragon", "angel", "demon", "vampire", "soldier", "warrior", "rogue", "knight", "cleric", "shaman", "pirate", "merfolk", "sliver", "human", "spirit", "beast", "elemental", "construct", "thopter", "servo", "dinosaur", "aura", "equipment", "vehicle"]:
-		if sub_t in event_raw and not ("non" + sub_t in event_raw) and not (sub_t in src_type):
-			if src_is_changeling and not (sub_t in ["aura", "equipment", "vehicle"]):
+	var tok_rx := rx("[a-z0-9]+")
+	var ev_tokens: Array[String] = []
+	var ev_word_set := {}
+	for tm in tok_rx.search_all(event_raw):
+		var w := tm.get_string().to_lower()
+		ev_tokens.append(w)
+		ev_word_set[w] = true
+	var src_word_set := {}
+	for sm in tok_rx.search_all(src_type):
+		src_word_set[sm.get_string().to_lower()] = true
+	const _NON_CREATURE_SUBTYPES := ["aura", "equipment", "vehicle", "gate", "desert", "cave", "shrine", "saga", "food", "treasure", "clue", "blood", "map", "junk", "plains", "island", "swamp", "mountain", "forest"]
+	const _EVENT_SUBTYPES := [
+		"cat", "dog", "bird", "rat", "wolf", "bear", "fox", "rabbit", "mouse", "otter", "badger", "bat", "boar",
+		"crab", "crocodile", "deer", "elk", "fish", "frog", "goat", "horse", "hound", "jackal", "lizard", "monkey",
+		"ape", "ox", "pegasus", "unicorn", "whale", "spider", "scorpion", "snake", "worm", "wurm", "hydra", "kraken",
+		"leviathan", "octopus", "serpent", "sphinx", "phoenix", "griffin", "drake", "angel", "demon", "devil", "imp",
+		"dragon", "eldrazi", "sliver", "ally", "goblin", "elf", "zombie", "vampire", "skeleton", "spirit", "wraith",
+		"specter", "horror", "nightmare", "shade", "human", "soldier", "knight", "warrior", "wizard", "cleric", "rogue",
+		"shaman", "druid", "monk", "ninja", "samurai", "pirate", "assassin", "berserker", "archer", "scout", "artificer",
+		"advisor", "noble", "peasant", "citizen", "detective", "warlock", "ranger", "bard", "merfolk", "faerie",
+		"kithkin", "giant", "dwarf", "gnome", "halfling", "orc", "troll", "ogre", "minotaur", "centaur", "satyr",
+		"nymph", "god", "demigod", "avatar", "elemental", "construct", "golem", "myr", "thopter", "servo",
+		"scarecrow", "ooze", "fungus", "saproling", "plant", "treefolk", "insect", "beast", "dinosaur", "wall",
+		"villain", "hero", "mutant", "symbiote", "aura", "equipment", "vehicle", "gate", "desert", "cave", "shrine",
+		"saga", "food", "treasure", "clue", "blood", "map", "junk", "plains", "island", "swamp", "mountain", "forest"
+	]
+	var _sub_set := {}
+	for st in _EVENT_SUBTYPES:
+		_sub_set[st] = true
+	var _or_handled := {}
+	for ti in range(ev_tokens.size() - 2):
+		if ev_tokens[ti + 1] == "or":
+			var a_tok := ev_tokens[ti].trim_suffix("s") if (not _sub_set.has(ev_tokens[ti]) and ev_tokens[ti].ends_with("s")) else ev_tokens[ti]
+			var b_tok := ev_tokens[ti + 2].trim_suffix("s") if (not _sub_set.has(ev_tokens[ti + 2]) and ev_tokens[ti + 2].ends_with("s")) else ev_tokens[ti + 2]
+			if _sub_set.has(a_tok) and _sub_set.has(b_tok):
+				_or_handled[a_tok] = true
+				_or_handled[b_tok] = true
+				var a_ok := src_word_set.has(a_tok) or (src_is_changeling and not (a_tok in _NON_CREATURE_SUBTYPES))
+				var b_ok := src_word_set.has(b_tok) or (src_is_changeling and not (b_tok in _NON_CREATURE_SUBTYPES))
+				if not (a_ok or b_ok):
+					return false
+	for sub_t in _EVENT_SUBTYPES:
+		if _or_handled.has(sub_t):
+			continue
+		var has_sub_in_ev := ev_word_set.has(sub_t) or ev_word_set.has(sub_t + "s")
+		if has_sub_in_ev and not ev_word_set.has("non" + sub_t) and not (("non-" + sub_t) in event_raw) and not src_word_set.has(sub_t):
+			if src_is_changeling and not (sub_t in _NON_CREATURE_SUBTYPES):
 				continue
 			return false
 	for kw in ["flying", "first strike", "double strike", "deathtouch", "trample", "vigilance", "lifelink", "haste", "reach", "indestructible", "hexproof", "shroud", "menace", "flash", "defender"]:
@@ -748,6 +792,94 @@ static func matches_event_type_filter(event_raw: String, source_card: Node3D) ->
 		elif ("with " + kw) in event_raw:
 			if not (source_card.has_method("has_keyword") and bool(source_card.has_keyword(kw))):
 				return false
+	return true
+
+static func matches_cast_spell_filter(event_raw: String, source_card: Node3D, perm: Node3D = null) -> bool:
+	if not is_instance_valid(source_card):
+		return false
+	if ("this spell" in event_raw or "~" in event_raw) and perm != null and perm != source_card:
+		return false
+	var f_i: int = int(source_card.get("active_face_index")) if "active_face_index" in source_card else 0
+	var src_type := get_card_type_line(source_card.card_data, f_i).to_lower()
+	if "type_overrides" in source_card:
+		for ov in source_card.type_overrides:
+			src_type += " " + str(ov).to_lower()
+
+	# Color filters (Angel's Feather, Kraken's Eye, multicolored, colorless, non-color, chosen color)
+	var src_colors := get_effective_color_words(source_card.card_data, f_i, source_card)
+	if "multicolored" in event_raw and src_colors.size() < 2:
+		return false
+	if "monocolored" in event_raw and src_colors.size() != 1:
+		return false
+	if "colorless" in event_raw and not src_colors.is_empty():
+		return false
+	var tok_rx := rx("[a-z0-9]+")
+	var ev_word_set := {}
+	for tm in tok_rx.search_all(event_raw):
+		ev_word_set[tm.get_string().to_lower()] = true
+	var color_words := ["white", "blue", "black", "red", "green"]
+	for cw in color_words:
+		if (ev_word_set.has("non" + cw) or ("non-" + cw) in event_raw) and (cw in src_colors):
+			return false
+	var mentioned_colors: Array[String] = []
+	for cw in color_words:
+		if ev_word_set.has(cw):
+			mentioned_colors.append(cw)
+	if not mentioned_colors.is_empty():
+		if " or " in event_raw and mentioned_colors.size() >= 2:
+			var any_c := false
+			for cw in mentioned_colors:
+				if cw in src_colors:
+					any_c = true
+					break
+			if not any_c:
+				return false
+		else:
+			for cw in mentioned_colors:
+				if not (cw in src_colors):
+					return false
+	if "chosen color" in event_raw and perm != null and is_instance_valid(perm) and perm.has_meta("chosen_color"):
+		var cc_sym := str(perm.get_meta("chosen_color")).to_upper()
+		var cc_map := {"W": "white", "U": "blue", "B": "black", "R": "red", "G": "green"}
+		var cc_word := str(cc_map.get(cc_sym, ""))
+		if not cc_word.is_empty() and not (cc_word in src_colors):
+			return false
+
+	# Card types, supertypes, and subtypes
+	if "instant or sorcery" in event_raw and not ("instant" in src_type or "sorcery" in src_type):
+		return false
+	if "instant spell" in event_raw and not ("instant or sorcery" in event_raw) and not ("instant" in src_type):
+		return false
+	if "sorcery spell" in event_raw and not ("instant or sorcery" in event_raw) and not ("sorcery" in src_type):
+		return false
+	if "historic" in event_raw and not ("legendary" in src_type or "artifact" in src_type or "saga" in src_type):
+		return false
+	if ("your commander" in event_raw or "a commander spell" in event_raw) and not (source_card.has_meta("is_commander") and bool(source_card.get_meta("is_commander"))):
+		return false
+	if not matches_event_type_filter(event_raw, source_card):
+		return false
+
+	# Mana value / CMC filters
+	var cmc: int = int(round(float(source_card.card_data.get("cmc", 0.0))))
+	var mv_ge := rx("(?:mana value|converted mana cost)\\s+(\\d+)\\s+or\\s+greater").search(event_raw)
+	if mv_ge and cmc < mv_ge.get_string(1).to_int():
+		return false
+	var mv_le := rx("(?:mana value|converted mana cost)\\s+(\\d+)\\s+or\\s+less").search(event_raw)
+	if mv_le and cmc > mv_le.get_string(1).to_int():
+		return false
+
+	# Cast origin zone filters
+	var origin_z: String = str(source_card.get_meta("_last_cast_origin_zone")) if source_card.has_meta("_last_cast_origin_zone") else ("hand" if bool(source_card.get_meta("cast_from_hand", false)) else "")
+	if "from anywhere other than your hand" in event_raw or "not from your hand" in event_raw:
+		if origin_z == "hand" or origin_z.is_empty():
+			return false
+	elif "from your hand" in event_raw:
+		if origin_z != "hand":
+			return false
+	if ("from your graveyard" in event_raw or "from a graveyard" in event_raw) and origin_z != "graveyard":
+		return false
+	if "from exile" in event_raw and origin_z != "exile":
+		return false
 	return true
 
 static func can_activate_ability_restrictions(card_node: Node3D, ab: Dictionary, controller_id: int, engine: Node) -> Dictionary:

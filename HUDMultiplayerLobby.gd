@@ -275,7 +275,7 @@ void fragment() {
 	my_deck_opt.add_theme_stylebox_override("hover", mp_glass_hover)
 	my_deck_opt.add_theme_stylebox_override("focus", mp_glass_hover)
 	var cached_decks: Dictionary = engine.deck_loader._load_deck_cache() if engine.deck_loader else {}
-	for dk in cached_decks.keys():
+	for dk in DeckLoader.get_sorted_deck_keys(cached_decks):
 		my_deck_opt.add_item(str(cached_decks[dk].get("deckName", str(dk))))
 		my_deck_opt.set_item_metadata(my_deck_opt.get_item_count() - 1, dk)
 	deck_row.add_child(my_deck_opt)
@@ -307,7 +307,7 @@ void fragment() {
 	mp_cmd_rect.custom_minimum_size = Vector2(165 if is_compact else 245, 230 if is_compact else 342)
 	mp_cmd_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	mp_cmd_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	mp_cmd_rect.texture = load("res://card_back.jpg") as Texture2D
+	mp_cmd_rect.texture = Card3D.get_default_card_back_texture()
 	HUDManager.apply_rounded_card_shader(mp_cmd_rect)
 	cmd_frame.add_child(mp_cmd_rect)
 
@@ -367,12 +367,14 @@ void fragment() {
 	mp_body_hbox.add_child(mp_right_vbox)
 
 	var _make_mp_slv_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and engine.has_method("ensure_builtin_cosmetic_by_path"):
+			engine.ensure_builtin_cosmetic_by_path(path)
 		if not path.is_empty() and FileAccess.file_exists(path):
 			var img := Image.load_from_file(path)
 			if img and not img.is_empty():
 				img.resize(130, 180, Image.INTERPOLATE_LANCZOS)
 				return ImageTexture.create_from_image(img)
-		var def_tex: Texture2D = load("res://card_back.jpg") as Texture2D
+		var def_tex: Texture2D = Card3D.get_default_card_back_texture()
 		if def_tex != null:
 			var def_img := def_tex.get_image()
 			if def_img and not def_img.is_empty():
@@ -383,6 +385,8 @@ void fragment() {
 		return ImageTexture.create_from_image(fb)
 
 	var _make_mp_mat_thumb := func(path: String) -> Texture2D:
+		if not path.is_empty() and engine.has_method("ensure_builtin_cosmetic_by_path"):
+			engine.ensure_builtin_cosmetic_by_path(path)
 		if not path.is_empty() and FileAccess.file_exists(path):
 			var img := Image.load_from_file(path)
 			if img and not img.is_empty():
@@ -448,7 +452,16 @@ void fragment() {
 			engine.set_player_sleeve(my_s, path); mp_slv_btn.icon = _make_mp_slv_thumb.call(path); slv_lbl.text = path.get_file(); _auto_sync_mp.call(); fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
-	mp_slv_btn.pressed.connect(_pick_mp_slv); slv_pick.pressed.connect(_pick_mp_slv)
+	var _open_mp_slv_gallery := func():
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		var c_p := str(engine.player_sleeves.get(my_s, engine.player_sleeves.get(1, "")))
+		if engine.has_method("open_cosmetic_gallery_modal"):
+			engine.open_cosmetic_gallery_modal(hud.lobby_canvas, "sleeve", c_p, func(sel_path: String, sel_name: String):
+				engine.set_player_sleeve(my_s, sel_path); mp_slv_btn.icon = _make_mp_slv_thumb.call(sel_path); slv_lbl.text = sel_name; slv_idx[0] = maxi(0, slv_paths.find(sel_path)); _auto_sync_mp.call()
+			, _pick_mp_slv)
+		else:
+			_pick_mp_slv.call()
+	mp_slv_btn.pressed.connect(_open_mp_slv_gallery); slv_pick.pressed.connect(_open_mp_slv_gallery)
 
 	# Playmat Showcase
 	var mat_vbox := VBoxContainer.new(); mat_vbox.add_theme_constant_override("separation", 3); mat_vbox.alignment = BoxContainer.ALIGNMENT_CENTER; cos_row.add_child(mat_vbox)
@@ -488,7 +501,16 @@ void fragment() {
 			engine.set_player_playmat(my_s, path); mp_mat_btn.icon = _make_mp_mat_thumb.call(path); mat_lbl.text = path.get_file(); _auto_sync_mp.call(); fd.queue_free()
 		)
 		fd.canceled.connect(func(): fd.queue_free()); fd.popup_centered(Vector2i(700, 500))
-	mp_mat_btn.pressed.connect(_pick_mp_mat); mat_pick.pressed.connect(_pick_mp_mat)
+	var _open_mp_mat_gallery := func():
+		var my_s: int = nm.get_local_seat_id() if nm else 1
+		var c_p := str(engine.player_playmats.get(my_s, engine.player_playmats.get(1, "")))
+		if engine.has_method("open_cosmetic_gallery_modal"):
+			engine.open_cosmetic_gallery_modal(hud.lobby_canvas, "playmat", c_p, func(sel_path: String, sel_name: String):
+				engine.set_player_playmat(my_s, sel_path); mp_mat_btn.icon = _make_mp_mat_thumb.call(sel_path); mat_lbl.text = sel_name; mat_idx[0] = maxi(0, mat_paths.find(sel_path)); _auto_sync_mp.call()
+			, _pick_mp_mat)
+		else:
+			_pick_mp_mat.call()
+	mp_mat_btn.pressed.connect(_open_mp_mat_gallery); mat_pick.pressed.connect(_open_mp_mat_gallery)
 
 	# Seats Section with hairline dividers & 2x2 Seat Grid
 	var seats_hdr_row := HBoxContainer.new(); seats_hdr_row.alignment = BoxContainer.ALIGNMENT_CENTER; seats_hdr_row.add_theme_constant_override("separation", 12); mp_right_vbox.add_child(seats_hdr_row)

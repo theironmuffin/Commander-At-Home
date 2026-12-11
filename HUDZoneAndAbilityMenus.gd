@@ -846,7 +846,7 @@ func open_activated_abilities_menu(card_node: Node3D) -> void:
 							paid_ab["mana_cost"] = ""
 							paid_ab["sac_cost"] = false
 							var cols0: Array = paid_ab.get("colors", [])
-							if cols0.size() <= 1:
+							if cols0.size() <= 1 or not (paid_ab.get("fixed_combo", []) as Array).is_empty() or bool(paid_ab.get("dynamic_each_color", false)):
 								engine.add_mana_from_ability(card_node, paid_ab, str(cols0[0]) if not cols0.is_empty() else "")
 							else:
 								hud.show_mana_ability_popup(card_node, [paid_ab])

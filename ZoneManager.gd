@@ -21,14 +21,42 @@ func update_zone_counters() -> void:
 		if lbls.get("graveyard"): MagicRules.sync_label3d_shadow(lbls["graveyard"], str(engine.player_graveyards.get(pid, []).size()))
 		if lbls.get("exile"): MagicRules.sync_label3d_shadow(lbls["exile"], str(engine.player_exile.get(pid, []).size()))
 
+func _compute_player_tax_text(pid: int) -> String:
+	var tracked: Array = []
+	if "player_commander_cards" in engine and engine.player_commander_cards.has(pid):
+		for c in engine.player_commander_cards[pid]:
+			if is_instance_valid(c) and not (c.has_meta("is_companion") and bool(c.get_meta("is_companion"))):
+				tracked.append(c)
+	if tracked.is_empty():
+		var cmd_list: Array = engine.command_zone_cards if pid == engine.local_player_id else engine.player_command_zones.get(pid, [])
+		for c in cmd_list:
+			if is_instance_valid(c) and not (c.has_meta("is_companion") and bool(c.get_meta("is_companion"))):
+				tracked.append(c)
+	var parts: Array[String] = []
+	for c in tracked:
+		parts.append(str(int(engine.commander_cast_counts.get(c, 0)) * 2))
+	return " / ".join(parts) if not parts.is_empty() else "0"
+
+
+func _sync_zone_badge_width(lbl: Label3D, txt: String) -> void:
+	if not is_instance_valid(lbl): return
+	var bd := lbl.get_node_or_null("FlatZoneBadge") as MeshInstance3D
+	if bd and bd.mesh is QuadMesh:
+		(bd.mesh as QuadMesh).size = Vector2(maxf(0.28, 0.14 + float(txt.length()) * 0.085), 0.16)
+
+
 func update_commander_tax_counter() -> void:
 	if engine.commander_count_label:
-		var cmd_list: Array = engine.player_command_zones.get(engine.local_player_id, engine.command_zone_cards)
-		var parts: Array[String] = []
-		for c in cmd_list:
-			if is_instance_valid(c):
-				parts.append(str(int(engine.commander_cast_counts.get(c, 0)) * 2))
-		MagicRules.sync_label3d_shadow(engine.commander_count_label, " / ".join(parts) if not parts.is_empty() else "0")
+		var txt := _compute_player_tax_text(engine.local_player_id)
+		MagicRules.sync_label3d_shadow(engine.commander_count_label, txt)
+		_sync_zone_badge_width(engine.commander_count_label, txt)
+	for pid in engine.player_zone_labels.keys():
+		if pid == engine.local_player_id: continue
+		var lbl: Label3D = engine.player_zone_labels[pid].get("command")
+		if lbl:
+			var p_txt := _compute_player_tax_text(int(pid))
+			MagicRules.sync_label3d_shadow(lbl, p_txt)
+			_sync_zone_badge_width(lbl, p_txt)
 
 func untap_single_card(card_node: Node3D) -> void:
 	if card_node:
@@ -62,11 +90,22 @@ static func is_untap_prevented(card: Node3D, is_ctrl_untap_step: bool = true) ->
 					return true
 	return false
 
+func _has_live_bound_control_target(card: Node3D) -> bool:
+	if not is_instance_valid(card) or not card.has_meta("bound_control_targets"): return false
+	var arr: Variant = card.get_meta("bound_control_targets")
+	if not (arr is Array): return false
+	for t in arr:
+		if is_instance_valid(t) and bool(t.is_on_battlefield):
+			return true
+	return false
+
 func untap_all(target_player_id: int = 1) -> void:
 	var is_ctrl_untap_step: bool = (engine.turn_manager != null and int(engine.turn_manager.active_player_id) == target_player_id)
+	var untapped_cards: Array[Node3D] = []
 	for card in engine.battlefield_lands + engine.battlefield_non_lands:
 		if is_instance_valid(card) and not (card.has_meta("phased_out") and bool(card.get_meta("phased_out"))) and engine.get_card_controller_id(card) == target_player_id:
 			card.has_summoning_sickness = false
+			var was_tapped: bool = bool(card.is_tapped)
 			if card.is_tapped and card.has_meta("exerted_skip_untap") and bool(card.get_meta("exerted_skip_untap")):
 				card.remove_meta("exerted_skip_untap")
 			elif card.is_tapped and card.has_meta("skip_next_untap") and bool(card.get_meta("skip_next_untap")):
@@ -75,8 +114,28 @@ func untap_all(target_player_id: int = 1) -> void:
 				card.modify_named_counter("stun", -1)
 			elif card.is_tapped and is_untap_prevented(card, is_ctrl_untap_step):
 				pass
+			elif card.is_tapped and is_ctrl_untap_step and not ("abilities_removed" in card and bool(card.abilities_removed)) and ("may choose not to untap" in OracleParser.get_active_oracle_text_for_permanent(card).to_lower()):
+				var is_soak := engine.has_meta("is_soak_test") and bool(engine.get_meta("is_soak_test"))
+				if target_player_id == engine.local_player_id and not is_soak and engine.hud_manager and engine.hud_manager.has_method("open_choice_popup"):
+					var c_ref: Node3D = card
+					var eng_ref: Node = engine
+					engine.hud_manager.open_choice_popup("UNTAP — %s" % str(card.card_data.get("name", "Permanent")), ["Keep Tapped (Do Not Untap)", "Untap"], func(idx: int):
+						if idx == 1 and is_instance_valid(c_ref) and c_ref.is_tapped:
+							c_ref.is_tapped = false
+							if eng_ref.has_method("check_and_queue_triggers"):
+								eng_ref.check_and_queue_triggers("BECOMES_UNTAPPED", c_ref)
+							if eng_ref.zone_manager: eng_ref.zone_manager.update_battlefield_positions(true)
+							if eng_ref.has_method("run_state_based_actions"): eng_ref.run_state_based_actions()
+					)
+				elif not _has_live_bound_control_target(card):
+					card.is_tapped = false
 			else:
 				card.is_tapped = false
+			if was_tapped and not card.is_tapped:
+				untapped_cards.append(card)
+	for uc in untapped_cards:
+		if is_instance_valid(uc) and engine.has_method("check_and_queue_triggers"):
+			engine.check_and_queue_triggers("BECOMES_UNTAPPED", uc)
 
 	engine.event_ledger.log_event(GameEventLedger.EventType.CARD_UNTAPPED, {"target_player_id": target_player_id})
 	update_battlefield_positions(true)
@@ -718,6 +777,7 @@ func move_to_command_zone(card_node: Node3D) -> void:
 	var idx: int = cmd_list.find(card_node)
 	_start_card_tween(card_node, Vector3(idx * 0.7, 0.0, 0.0), Vector3.ZERO, 0.35)
 
+	if engine.has_method("update_command_zone_frame"): engine.update_command_zone_frame(owner_id)
 	update_zone_counters(); update_commander_tax_counter()
 	if _get_eb(): _get_eb().notify_stack(engine.active_stack.size())
 
@@ -767,6 +827,9 @@ func cancel_announced_spell(card_node: Node3D) -> void:
 
 func finalize_announced_spell_cast(card_node: Node3D) -> void:
 	if not is_instance_valid(card_node): return
+	var _orig_z := str(card_node.get_meta("_cast_origin_zone")) if card_node.has_meta("_cast_origin_zone") else ("hand" if bool(card_node.get_meta("cast_from_hand", false)) else "")
+	if not _orig_z.is_empty():
+		card_node.set_meta("_last_cast_origin_zone", _orig_z)
 	for mk in ["_cast_origin_zone", "_cast_announced_on_stack"]:
 		if card_node.has_meta(mk): card_node.remove_meta(mk)
 	if not (card_node in engine.active_stack):

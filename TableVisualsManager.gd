@@ -152,74 +152,300 @@ func _get_default_player_playmat_texture() -> Texture2D:
 func _generate_cosmetic_image(kind: String, preset: Dictionary) -> Image:
 	var w := 256 if kind == "sleeve" else 512
 	var h := 356 if kind == "sleeve" else 288
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var c1: Color = preset["c1"]
-	var c2: Color = preset["c2"]
-	var acc: Color = preset["acc"]
-	var style: String = str(preset.get("style", "border"))
+	var buf := PackedByteArray()
+	buf.resize(w * h * 4)
+	var c1: Color = preset.get("c1", Color(0.08, 0.10, 0.16))
+	var c2: Color = preset.get("c2", Color(0.18, 0.24, 0.38))
+	var c3: Color = preset.get("c3", c1.lerp(c2, 0.5))
+	var acc: Color = preset.get("acc", Color(0.88, 0.72, 0.30))
+	var style: String = str(preset.get("style", "sunburst"))
+	var is_sleeve := (kind == "sleeve")
+	var aspect := float(w) / float(h)
 	var cx := float(w) * 0.5
 	var cy := float(h) * 0.5
+	var inv_cx := 1.0 / maxf(1.0, cx)
+	var inv_cy := 1.0 / maxf(1.0, cy)
+	var inv_w := 1.0 / float(w)
+	var inv_h := 1.0 / float(h)
+	var wubrg_cols := [
+		Color(0.88, 0.82, 0.64),
+		Color(0.14, 0.42, 0.78),
+		Color(0.24, 0.12, 0.34),
+		Color(0.72, 0.18, 0.14),
+		Color(0.14, 0.48, 0.24),
+	]
+	var idx := 0
 	for y in range(h):
-		var ny := float(y) / float(h)
+		var ny := float(y) * inv_h
+		var dy := (float(y) - cy) * inv_cy
+		var edge_y := minf(ny, 1.0 - ny)
 		for x in range(w):
-			var nx := float(x) / float(w)
-			var dx := (float(x) - cx) / maxf(1.0, cx)
-			var dy := (float(y) - cy) / maxf(1.0, cy)
+			var nx := float(x) * inv_w
+			var dx := (float(x) - cx) * inv_cx
+			var ax := dx * aspect if not is_sleeve else dx
+			var ay := dy if not is_sleeve else dy / aspect
 			var r := sqrt(dx * dx + dy * dy)
-			var base := c1.lerp(c2, clampf(1.0 - r * 0.82, 0.0, 1.0))
-			var col := base
-			var edge_x := minf(nx, 1.0 - nx)
-			var edge_y := minf(ny, 1.0 - ny)
-			var border_d := minf(edge_x, edge_y)
-			if border_d < 0.025:
-				col = base.darkened(0.45)
-			elif absf(border_d - 0.042) < 0.005 or absf(border_d - 0.060) < 0.003:
-				col = col.lerp(acc, 0.82)
-			if kind == "sleeve":
-				if style == "rings" and (absf(r - 0.42) < 0.022 or absf(r - 0.62) < 0.015):
-					col = col.lerp(acc, 0.85)
-				elif style == "diamond" and absf(absf(dx) + absf(dy) - 0.58) < 0.03:
-					col = col.lerp(acc, 0.85)
-				elif style == "compass" and (absf(dx) < 0.025 or absf(dy) < 0.025) and r < 0.62:
-					col = col.lerp(acc, 0.78)
-				elif style == "slash" and absf((nx - ny) * 0.9) < 0.045:
-					col = col.lerp(acc, 0.80)
-				elif style == "sun" and absf(sin(atan2(dy, dx) * 8.0)) > 0.92 and r > 0.20 and r < 0.72:
-					col = col.lerp(acc, 0.72)
-				elif style == "crescent" and r < 0.45 and sqrt((dx - 0.14) * (dx - 0.14) + dy * dy) > 0.36:
-					col = col.lerp(acc, 0.82)
-				elif style == "hex" and (int(floor((nx + ny) * 10.0)) % 2 == 0) and absf(r - 0.48) < 0.12:
-					col = col.lerp(acc, 0.45)
-				if r < 0.12:
-					col = col.lerp(acc, 0.55 * (1.0 - r / 0.12))
+			var cr := sqrt(ax * ax + ay * ay)
+			var ang := atan2(ay, ax)
+
+			# Multi-color atmospheric gradient
+			var diag := clampf(nx * 0.65 + (1.0 - ny) * 0.35, 0.0, 1.0)
+			var base: Color
+			if style == "wubrg":
+				var sector := fmod((ang + PI) / TAU * 5.0, 5.0)
+				var si := int(floor(sector)) % 5
+				var sf: float = sector - floorf(sector)
+				var spec_col: Color = wubrg_cols[si].lerp(wubrg_cols[(si + 1) % 5], sf)
+				base = c1.lerp(spec_col, clampf(0.45 + 0.30 * (1.0 - r * 0.6), 0.15, 0.75))
 			else:
-				if style == "arena" and absf(r - 0.52) < 0.018:
-					col = col.lerp(acc, 0.65)
-				elif style == "grid" and (x % 32 < 2 or y % 32 < 2):
-					col = col.lerp(acc, 0.35)
-				elif style == "stars" and ((x * 73 + y * 151) % 397 == 0):
-					col = acc
-				elif style == "mist":
-					var wave := 0.5 + 0.5 * sin(nx * 9.0 + sin(ny * 7.0) * 1.4)
-					col = col.lerp(acc, 0.14 * wave)
-			img.set_pixel(x, y, col)
-	return img
+				var tri := c1.lerp(c3, diag)
+				base = tri.lerp(c2, clampf(1.0 - r * 0.78, 0.0, 1.0) * 0.85)
+
+			# Tactile weave / satin micro-grain
+			var grain := float(((x * 37 + y * 91) ^ (x * 13 - y * 29)) & 15) / 15.0 - 0.5
+			var weave := 0.0
+			if not is_sleeve:
+				weave = 0.024 * sin(float(x + y) * 0.75) * sin(float(x - y) * 0.75)
+			var col := base.lightened(clampf(grain * 0.035 + weave, -0.05, 0.06))
+
+			# Soft outer vignette
+			var vig := clampf((r - 0.55) * 0.45, 0.0, 0.42)
+			col = col.darkened(vig)
+
+			# Thematic emblem & pattern intensity (0..1)
+			var em := 0.0
+			var sub_em := 0.0
+			var scale_r := cr if is_sleeve else cr * 1.15
+
+			match style:
+				"sunburst":
+					var rays := pow(maxf(0.0, cos(ang * 12.0)), 6.0)
+					em = maxf(em, rays * clampf(1.0 - absf(scale_r - 0.42) * 3.0, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.24) / 0.025, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.56) / 0.014, 0.0, 1.0))
+				"astrolabe":
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.48) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.30) / 0.014, 0.0, 1.0))
+					var off_r := sqrt((ax - 0.09) * (ax - 0.09) + (ay + 0.07) * (ay + 0.07))
+					em = maxf(em, clampf(1.0 - absf(off_r - 0.36) / 0.014, 0.0, 1.0))
+					sub_em = maxf(sub_em, clampf(1.0 - absf(sin(nx * 14.0 + cos(ny * 8.0) * 1.5)) * 2.5, 0.0, 1.0) * 0.25)
+				"eclipse":
+					var moon_d := sqrt((ax - 0.11) * (ax - 0.11) + ay * ay)
+					if scale_r < 0.40 and moon_d > 0.31:
+						em = clampf((0.40 - scale_r) * 14.0, 0.0, 1.0) * clampf((moon_d - 0.31) * 14.0, 0.0, 1.0)
+					var thorns := clampf(1.0 - absf(scale_r - (0.50 + 0.04 * sin(ang * 10.0))) / 0.015, 0.0, 1.0)
+					em = maxf(em, thorns * 0.8)
+				"magma":
+					var chev := absf(absf(ax) * 0.9 - ay)
+					em = maxf(em, clampf(1.0 - absf(chev - 0.24) / 0.028, 0.0, 1.0) * (1.0 if scale_r < 0.62 else 0.0))
+					var vein := absf(sin(nx * 11.0 + sin(ny * 13.0) * 2.2))
+					sub_em = clampf((0.08 - vein) * 14.0, 0.0, 1.0) * 0.65
+				"canopy":
+					var spiral := sin(scale_r * 22.0 - ang * 3.0)
+					em = clampf((spiral - 0.72) * 3.5, 0.0, 1.0) * clampf(1.0 - scale_r * 1.35, 0.0, 1.0)
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.46) / 0.016, 0.0, 1.0))
+				"azorius":
+					var tri_d := maxf(absf(ax) * 1.15 - ay * 0.65, ay)
+					em = maxf(em, clampf(1.0 - absf(tri_d - 0.28) / 0.020, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.44) / 0.016, 0.0, 1.0))
+					if (absf(ax) < 0.012 or absf(ay) < 0.012) and scale_r < 0.52: sub_em = 0.45
+				"dimir":
+					var eye_top := sqrt(ax * ax + (ay + 0.22) * (ay + 0.22))
+					var eye_bot := sqrt(ax * ax + (ay - 0.22) * (ay - 0.22))
+					em = maxf(em, clampf(1.0 - absf(eye_top - 0.38) / 0.018, 0.0, 1.0) * (1.0 if ay > -0.18 else 0.0))
+					em = maxf(em, clampf(1.0 - absf(eye_bot - 0.38) / 0.018, 0.0, 1.0) * (1.0 if ay < 0.18 else 0.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.12) / 0.018, 0.0, 1.0))
+				"rakdos":
+					var slash := clampf(1.0 - absf(ax * 0.85 - ay * 0.75) / 0.032, 0.0, 1.0) * (1.0 if scale_r < 0.68 else 0.0)
+					var spike := clampf(1.0 - absf(scale_r - (0.44 + 0.08 * absf(sin(ang * 5.0)))) / 0.018, 0.0, 1.0)
+					em = maxf(slash, spike)
+				"gruul":
+					var c_a := clampf(1.0 - absf((ax - 0.10) * 0.9 - ay * 0.5) / 0.022, 0.0, 1.0)
+					var c_b := clampf(1.0 - absf(ax * 0.9 - ay * 0.5) / 0.025, 0.0, 1.0)
+					var c_c := clampf(1.0 - absf((ax + 0.10) * 0.9 - ay * 0.5) / 0.022, 0.0, 1.0)
+					em = maxf(c_a, maxf(c_b, c_c)) * (1.0 if scale_r < 0.54 else 0.0)
+				"selesnya":
+					var petal := absf(cos(ang * 4.0)) * 0.24 + 0.24
+					em = maxf(em, clampf(1.0 - absf(scale_r - petal) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.50) / 0.014, 0.0, 1.0))
+				"orzhov":
+					var rose := absf(sin(ang * 8.0)) * 0.12 + 0.34
+					em = maxf(em, clampf(1.0 - absf(scale_r - rose) / 0.016, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.22) / 0.016, 0.0, 1.0))
+					if absf(ax) < 0.014 and scale_r < 0.48: sub_em = 0.5
+				"izzet":
+					var arc1 := clampf(1.0 - absf(ay - 0.18 * sin(ax * 11.0)) / 0.024, 0.0, 1.0) * (1.0 if scale_r < 0.58 else 0.0)
+					var ring := clampf(1.0 - absf(scale_r - 0.42) / 0.016, 0.0, 1.0)
+					em = maxf(arc1, ring)
+				"golgari":
+					var hex_d := maxf(absf(ax) * 0.866 + absf(ay) * 0.5, absf(ay))
+					em = maxf(em, clampf(1.0 - absf(hex_d - 0.36) / 0.020, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(hex_d - 0.20) / 0.016, 0.0, 1.0))
+				"boros":
+					var wing := clampf(1.0 - absf(absf(ax) * 0.8 + ay * 0.5 - 0.34) / 0.024, 0.0, 1.0) * (1.0 if scale_r < 0.58 else 0.0)
+					var blade := clampf(1.0 - absf(ax) / 0.020, 0.0, 1.0) * (1.0 if absf(ay) < 0.48 else 0.0)
+					em = maxf(wing, blade)
+				"simic":
+					var h1 := clampf(1.0 - absf(ax - 0.18 * sin(ay * 9.0)) / 0.022, 0.0, 1.0) * (1.0 if absf(ay) < 0.54 else 0.0)
+					var h2 := clampf(1.0 - absf(ax + 0.18 * sin(ay * 9.0)) / 0.022, 0.0, 1.0) * (1.0 if absf(ay) < 0.54 else 0.0)
+					em = maxf(h1, h2)
+				"bant":
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.48) / 0.018, 0.0, 1.0))
+					var tri3 := absf(cos(ang * 1.5)) * 0.22 + 0.20
+					em = maxf(em, clampf(1.0 - absf(scale_r - tri3) / 0.018, 0.0, 1.0))
+				"esper":
+					var oct := maxf(maxf(absf(ax), absf(ay)), (absf(ax) + absf(ay)) * 0.707)
+					em = maxf(em, clampf(1.0 - absf(oct - 0.42) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(oct - 0.26) / 0.014, 0.0, 1.0))
+					if (x % 32 < 1 or y % 32 < 1): sub_em = 0.22
+				"grixis":
+					var crn := clampf(1.0 - absf(scale_r - (0.38 + 0.10 * sin(ang * 6.0))) / 0.020, 0.0, 1.0)
+					var sw := clampf((sin(scale_r * 18.0 + ang * 2.0) - 0.65) * 3.0, 0.0, 1.0) * (0.45 if scale_r < 0.56 else 0.0)
+					em = maxf(crn, sw)
+				"jund":
+					var fang := clampf(1.0 - absf(absf(ax) * 1.1 + ay * 0.8 - 0.36) / 0.026, 0.0, 1.0) * (1.0 if scale_r < 0.58 else 0.0)
+					var f_ring := clampf(1.0 - absf(scale_r - 0.46) / 0.015, 0.0, 1.0)
+					em = maxf(fang, f_ring)
+				"naya":
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.48) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.32) / 0.018, 0.0, 1.0))
+					var sun3 := pow(maxf(0.0, cos(ang * 6.0)), 4.0) * (1.0 if scale_r > 0.18 and scale_r < 0.52 else 0.0)
+					em = maxf(em, sun3 * 0.75)
+				"abzan":
+					var diam := absf(ax) + absf(ay)
+					em = maxf(em, clampf(1.0 - absf(diam - 0.46) / 0.020, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(diam - 0.28) / 0.016, 0.0, 1.0))
+				"jeskai":
+					var wind := clampf(1.0 - absf(scale_r - (0.34 + 0.08 * cos(ang * 3.0))) / 0.020, 0.0, 1.0)
+					var brush := clampf(1.0 - absf(scale_r - 0.48) / 0.014, 0.0, 1.0)
+					em = maxf(wind, brush)
+				"sultai":
+					var lotus := absf(cos(ang * 3.0)) * 0.20 + 0.26
+					em = maxf(em, clampf(1.0 - absf(scale_r - lotus) / 0.018, 0.0, 1.0))
+					sub_em = clampf(1.0 - absf(sin(nx * 24.0) * sin(ny * 24.0)) * 4.0, 0.0, 1.0) * 0.18
+				"mardu":
+					var r1 := clampf(1.0 - absf(absf(ax) * 0.9 - ay - 0.16) / 0.026, 0.0, 1.0) * (1.0 if scale_r < 0.56 else 0.0)
+					var r2 := clampf(1.0 - absf(absf(ax) * 0.9 - ay + 0.16) / 0.026, 0.0, 1.0) * (1.0 if scale_r < 0.56 else 0.0)
+					em = maxf(r1, r2)
+				"temur":
+					var aur := clampf(1.0 - absf(ay - 0.16 * sin(ax * 7.0)) / 0.028, 0.0, 1.0) * (1.0 if scale_r < 0.60 else 0.0)
+					var tot := clampf(1.0 - absf(scale_r - 0.44) / 0.016, 0.0, 1.0)
+					em = maxf(aur, tot)
+				"yore":
+					var gear := 0.38 + (0.04 if cos(ang * 12.0) > 0.1 else 0.0)
+					em = maxf(em, clampf(1.0 - absf(scale_r - gear) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.22) / 0.016, 0.0, 1.0))
+				"glint":
+					var mael := sin(scale_r * 20.0 - ang * 4.0)
+					em = clampf((mael - 0.60) * 2.5, 0.0, 1.0) * clampf(1.0 - scale_r * 1.25, 0.0, 1.0)
+				"dune":
+					var rip := absf(sin(scale_r * 18.0 + sin(ang * 4.0) * 0.6))
+					em = clampf((0.12 - rip) * 10.0, 0.0, 1.0) * (1.0 if scale_r < 0.58 else 0.0)
+				"ink":
+					var fpet := absf(cos(ang * 2.0)) * 0.22 + 0.22
+					em = maxf(em, clampf(1.0 - absf(scale_r - fpet) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.48) / 0.014, 0.0, 1.0))
+				"witch":
+					var spire := maxf(absf(ax) * 1.4 + absf(ay) * 0.6, absf(ay) * 1.2)
+					em = maxf(em, clampf(1.0 - absf(spire - 0.42) / 0.018, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.26) / 0.016, 0.0, 1.0))
+				"wubrg":
+					var pent := 0.36 + 0.08 * cos(ang * 5.0)
+					em = maxf(em, clampf(1.0 - absf(scale_r - pent) / 0.020, 0.0, 1.0))
+					em = maxf(em, clampf(1.0 - absf(scale_r - 0.48) / 0.016, 0.0, 1.0))
+				"wastes":
+					var star4 := pow(absf(ax), 0.55) + pow(absf(ay), 0.55)
+					em = maxf(em, clampf(1.0 - absf(star4 - 0.58) / 0.026, 0.0, 1.0))
+					var hed := maxf(absf(ax), absf(ay))
+					em = maxf(em, clampf(1.0 - absf(hed - 0.46) / 0.014, 0.0, 1.0))
+
+			if sub_em > 0.0:
+				col = col.lerp(acc, sub_em * 0.55)
+			if em > 0.0:
+				col = col.lerp(acc, em * 0.88)
+			if scale_r < 0.11:
+				col = col.lerp(acc, 0.52 * (1.0 - scale_r / 0.11))
+
+			# Borders & corner flourishes
+			var edge_x := minf(nx, 1.0 - nx)
+			var border_d := minf(edge_x, edge_y)
+			if is_sleeve:
+				if border_d < 0.024:
+					col = col.darkened(0.55)
+				else:
+					var b1 := clampf(1.0 - absf(border_d - 0.038) / 0.005, 0.0, 1.0)
+					var b2 := clampf(1.0 - absf(border_d - 0.056) / 0.003, 0.0, 1.0)
+					col = col.lerp(acc, maxf(b1 * 0.90, b2 * 0.65))
+					# Corner diamond accents
+					var cx_d := absf(edge_x - 0.088) + absf(edge_y - 0.068)
+					if cx_d < 0.022:
+						col = col.lerp(acc, clampf((0.022 - cx_d) * 55.0, 0.0, 0.9))
+			else:
+				if border_d < 0.022:
+					col = col.darkened(0.52)
+				elif absf(border_d - 0.028) < 0.004 and (((x + y) / 6) % 2 == 0):
+					col = col.lerp(acc, 0.72)
+				else:
+					var pb := clampf(1.0 - absf(border_d - 0.044) / 0.0035, 0.0, 1.0)
+					if pb > 0.0:
+						col = col.lerp(acc, pb * 0.72)
+
+			buf[idx] = clampi(int(col.r * 255.0), 0, 255)
+			buf[idx + 1] = clampi(int(col.g * 255.0), 0, 255)
+			buf[idx + 2] = clampi(int(col.b * 255.0), 0, 255)
+			buf[idx + 3] = 255
+			idx += 4
+
+	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, buf)
+
+
+func get_builtin_cosmetic_path(kind: String, preset_id: String) -> String:
+	return "user://builtin_cosmetics/v2_%s_%s.png" % [kind, preset_id]
 
 
 func ensure_builtin_cosmetic_file(kind: String, preset: Dictionary) -> String:
 	DirAccess.make_dir_recursive_absolute("user://builtin_cosmetics")
-	var out_path := "user://builtin_cosmetics/%s_%s.png" % [kind, str(preset.get("id", "default"))]
+	var out_path := get_builtin_cosmetic_path(kind, str(preset.get("id", "default")))
 	if not FileAccess.file_exists(out_path):
 		var img := _generate_cosmetic_image(kind, preset)
 		img.save_png(out_path)
 	return out_path
 
 
+func ensure_builtin_cosmetic_by_path(file_path: String) -> void:
+	if not file_path.begins_with("user://builtin_cosmetics/"):
+		return
+	if FileAccess.file_exists(file_path):
+		return
+	var fname := file_path.get_file()
+	for kind_name in ["sleeve", "playmat"]:
+		var prefix := "v2_%s_" % kind_name
+		if fname.begins_with(prefix) and fname.ends_with(".png"):
+			var pid_str := fname.substr(prefix.length(), fname.length() - prefix.length() - 4)
+			var src: Array = engine.BUILTIN_SLEEVE_PRESETS if kind_name == "sleeve" else engine.BUILTIN_PLAYMAT_PRESETS
+			for p in src:
+				if str(p.get("id", "")) == pid_str:
+					ensure_builtin_cosmetic_file(kind_name, p)
+					return
+
+
 func get_builtin_cosmetics_list(kind: String) -> Array[Dictionary]:
 	var src: Array = engine.BUILTIN_SLEEVE_PRESETS if kind == "sleeve" else engine.BUILTIN_PLAYMAT_PRESETS
 	var out: Array[Dictionary] = []
 	for p in src:
-		out.append({"id": str(p["id"]), "name": str(p["name"]), "path": ensure_builtin_cosmetic_file(kind, p)})
+		var pid_str := str(p["id"])
+		out.append({
+			"id": pid_str,
+			"name": str(p["name"]),
+			"subtitle": str(p.get("subtitle", "")),
+			"group": str(p.get("group", "")),
+			"pips": p.get("pips", []),
+			"c1": p.get("c1", Color.BLACK),
+			"c2": p.get("c2", Color.GRAY),
+			"c3": p.get("c3", Color.DARK_GRAY),
+			"acc": p.get("acc", Color.GOLD),
+			"path": get_builtin_cosmetic_path(kind, pid_str),
+		})
 	return out
 
 
@@ -246,8 +472,10 @@ func _load_player_playmats() -> void:
 		for k in d.keys():
 			var pid := int(k)
 			var p := str(d[k])
-			if not p.is_empty() and FileAccess.file_exists(p):
-				set_player_playmat(pid, p, false)
+			if not p.is_empty():
+				ensure_builtin_cosmetic_by_path(p)
+				if FileAccess.file_exists(p):
+					set_player_playmat(pid, p, false)
 
 
 func _save_player_playmats() -> void:
@@ -257,6 +485,7 @@ func _save_player_playmats() -> void:
 
 
 func set_player_playmat(pid: int, file_path: String, save_to_disk: bool = true) -> void:
+	ensure_builtin_cosmetic_by_path(file_path)
 	var tex: Texture2D = null
 	if file_path.is_empty() or not FileAccess.file_exists(file_path):
 		engine.player_playmats[pid] = ""
@@ -290,8 +519,10 @@ func _load_player_sleeves() -> void:
 		for k in d.keys():
 			var pid := int(k)
 			var p := str(d[k])
-			if not p.is_empty() and FileAccess.file_exists(p):
-				set_player_sleeve(pid, p, false)
+			if not p.is_empty():
+				ensure_builtin_cosmetic_by_path(p)
+				if FileAccess.file_exists(p):
+					set_player_sleeve(pid, p, false)
 
 
 func _save_player_sleeves() -> void:
@@ -305,6 +536,7 @@ func get_player_sleeve_texture(pid: int) -> Texture2D:
 
 
 func set_player_sleeve(pid: int, file_path: String, save_to_disk: bool = true) -> Texture2D:
+	ensure_builtin_cosmetic_by_path(file_path)
 	var tex: Texture2D = null
 	if file_path.is_empty() or not FileAccess.file_exists(file_path):
 		engine.player_sleeves[pid] = ""
@@ -332,10 +564,15 @@ func _setup_zone_anchors() -> void:
 	engine.command_zone_anchor = _create_anchor("CommandZoneAnchor", Vector3(engine.command_zone_x, engine.command_zone_y, engine.command_zone_z))
 	engine.exile_anchor = _create_anchor("ExileAnchor", Vector3(engine.exile_x, engine.exile_y, engine.exile_z))
 
-	engine.library_count_label = _create_3d_label("LibraryCountLabel", engine.library_anchor, Color(1, 0.9, 0.6, 1))
-	engine.graveyard_count_label = _create_3d_label("GraveyardCountLabel", engine.graveyard_anchor, Color(1, 1, 1, 1))
-	engine.commander_count_label = _create_3d_label("CommanderTaxCountLabel", engine.command_zone_anchor, Color(1, 0.85, 0.4, 1))
-	engine.exile_count_label = _create_3d_label("ExileCountLabel", engine.exile_anchor, Color(0.7, 0.7, 0.8, 1))
+	_create_zone_frame(engine.library_anchor, Color(0.86, 0.72, 0.36, 0.55), "LIBRARY")
+	_create_zone_frame(engine.graveyard_anchor, Color(0.62, 0.68, 0.78, 0.50), "GRAVEYARD")
+	_create_zone_frame(engine.command_zone_anchor, Color(0.92, 0.68, 0.28, 0.60), "COMMAND")
+	_create_zone_frame(engine.exile_anchor, Color(0.64, 0.52, 0.86, 0.52), "EXILE")
+
+	engine.library_count_label = _create_centered_zone_label("LibraryCountLabel", engine.library_anchor, Color(1, 0.9, 0.6, 1))
+	engine.graveyard_count_label = _create_centered_zone_label("GraveyardCountLabel", engine.graveyard_anchor, Color(1, 1, 1, 1))
+	engine.commander_count_label = _create_centered_zone_label("CommanderTaxCountLabel", engine.command_zone_anchor, Color(1, 0.85, 0.4, 1))
+	engine.exile_count_label = _create_centered_zone_label("ExileCountLabel", engine.exile_anchor, Color(0.78, 0.76, 0.92, 1))
 	_create_zone_click_area(engine.graveyard_anchor, engine.local_player_id, "graveyard")
 	_create_zone_click_area(engine.exile_anchor, engine.local_player_id, "exile")
 	engine.stack_count_label = null
@@ -356,6 +593,7 @@ func _create_zone_click_area(anchor: Node3D, pid: int, zone_kind: String) -> voi
 	area.add_child(col)
 	anchor.add_child(area)
 	area.input_event.connect(func(_cam, event, _pos, _norm, _shape):
+		if engine.has_method("is_table_interaction_blocked") and engine.is_table_interaction_blocked(): return
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 			if zone_kind == "graveyard":
 				var cards: Array = engine.graveyard_stack if pid == engine.local_player_id else engine.player_graveyards.get(pid, [])
@@ -405,6 +643,118 @@ void fragment() {
 	_zone_bezier_mat.render_priority = -1
 	return _zone_bezier_mat
 
+
+func _create_zone_frame(parent_node: Node3D, border_col: Color, zone_title: String = "", slot_count: int = 1) -> void:
+	if not parent_node: return
+	var prev := parent_node.get_node_or_null("ZoneFrame")
+	if prev:
+		prev.name = "ZoneFrame_Old"
+		prev.queue_free()
+	var slots := maxi(1, slot_count)
+	var frame_w := 0.70 * float(slots)
+	var center_x := (float(slots) - 1.0) * 0.35
+	var frame_root := Node3D.new()
+	frame_root.name = "ZoneFrame"
+	frame_root.position = Vector3(center_x, 0.004, 0.0)
+	frame_root.set_meta("border_col", border_col)
+	frame_root.set_meta("zone_title", zone_title)
+	frame_root.set_meta("slot_count", slots)
+	parent_node.add_child(frame_root)
+
+	var pad_mesh := MeshInstance3D.new()
+	var pad_box := BoxMesh.new()
+	pad_box.size = Vector3(frame_w, 0.002, 0.95)
+	pad_mesh.mesh = pad_box
+	var pad_mat := StandardMaterial3D.new()
+	pad_mat.albedo_color = Color(0.04, 0.06, 0.11, 0.72)
+	pad_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pad_mat.roughness = 0.85
+	pad_mesh.material_override = pad_mat
+	pad_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	frame_root.add_child(pad_mesh)
+
+	var rim_mat := StandardMaterial3D.new()
+	rim_mat.albedo_color = border_col
+	rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	rim_mat.roughness = 0.45
+	rim_mat.metallic = 0.25
+	var t_bar := 0.022
+	var half_w := frame_w * 0.5 + 0.01
+	for seg in [
+		[Vector3(frame_w + 0.04, 0.003, t_bar), Vector3(0.0, 0.001, -0.475)],
+		[Vector3(frame_w + 0.04, 0.003, t_bar), Vector3(0.0, 0.001, 0.475)],
+		[Vector3(t_bar, 0.003, 0.95), Vector3(-half_w, 0.001, 0.0)],
+		[Vector3(t_bar, 0.003, 0.95), Vector3(half_w, 0.001, 0.0)]
+	]:
+		var bar := MeshInstance3D.new()
+		var b_mesh := BoxMesh.new()
+		b_mesh.size = seg[0]
+		bar.mesh = b_mesh
+		bar.position = seg[1]
+		bar.material_override = rim_mat
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		frame_root.add_child(bar)
+
+	if not zone_title.is_empty():
+		var t_lbl := Label3D.new()
+		if engine.BELEREN_FONT: t_lbl.font = engine.BELEREN_FONT
+		t_lbl.text = zone_title
+		t_lbl.position = Vector3(0.0, 0.005, -0.42)
+		t_lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		t_lbl.font_size = 20
+		t_lbl.pixel_size = 0.0020
+		t_lbl.outline_size = 0
+		t_lbl.modulate = Color(border_col.r, border_col.g, border_col.b, 0.85)
+		frame_root.add_child(t_lbl)
+
+
+func update_command_zone_frame(pid: int) -> void:
+	var cmd_anc: Node3D = engine.command_zone_anchor if pid == engine.local_player_id else (engine.player_stations[pid].get("command_zone") if engine.player_stations.has(pid) else null)
+	if not is_instance_valid(cmd_anc): return
+	var cur_cards: int = engine.player_command_zones.get(pid, []).size()
+	var prev_max: int = int(engine.player_max_command_slots.get(pid, 1))
+	var slots := maxi(1, maxi(cur_cards, prev_max))
+	engine.player_max_command_slots[pid] = slots
+	var frame_node := cmd_anc.get_node_or_null("ZoneFrame")
+	var cur_slots := int(frame_node.get_meta("slot_count", 1)) if frame_node else 0
+	if cur_slots != slots:
+		var col := Color(0.92, 0.68, 0.28, 0.60) if pid == engine.local_player_id else Color(0.92, 0.68, 0.28, 0.52)
+		_create_zone_frame(cmd_anc, col, "COMMAND", slots)
+	var center_x := (float(slots) - 1.0) * 0.35
+	var cmd_lbl: Label3D = engine.commander_count_label if pid == engine.local_player_id else (engine.player_zone_labels[pid].get("command") if engine.player_zone_labels.has(pid) else null)
+	if is_instance_valid(cmd_lbl):
+		cmd_lbl.position = Vector3(center_x, 0.022, 0.475)
+
+func _create_centered_zone_label(label_name: String, parent_node: Node3D, modulate_color: Color) -> Label3D:
+	var lbl := Label3D.new()
+	if engine.BELEREN_FONT: lbl.font = engine.BELEREN_FONT
+	lbl.name = label_name
+	lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	lbl.no_depth_test = true
+	lbl.render_priority = 4
+	lbl.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+	lbl.font_size = 52
+	lbl.pixel_size = 0.0028
+	lbl.modulate = modulate_color
+	lbl.position = Vector3(0.0, 0.022, 0.475)
+	parent_node.add_child(lbl)
+	MagicRules.apply_label3d_shadow(lbl, Vector3(0.010, -0.012, -0.002), 0.85)
+	var bd := MeshInstance3D.new()
+	bd.name = "FlatZoneBadge"
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.28, 0.16)
+	bd.mesh = qm
+	var bd_mat := StandardMaterial3D.new()
+	bd_mat.albedo_color = Color(0.04, 0.07, 0.14, 0.78)
+	bd_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bd_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bd_mat.no_depth_test = true
+	bd_mat.render_priority = 3
+	bd.material_override = bd_mat
+	bd.position = Vector3(0.0, 0.0, -0.004)
+	bd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lbl.add_child(bd)
+	return lbl
 
 func _create_3d_label(label_name: String, parent_node: Node3D, modulate_color: Color, offset := Vector3(0.0, 0.4, 0.0)) -> Label3D:
 	var lbl := Label3D.new()
@@ -479,6 +829,7 @@ func _setup_command_info_stations() -> void:
 		root.add_child(hover_area)
 		var pid_cap := pid
 		hover_area.mouse_entered.connect(func():
+			if engine.has_method("is_table_interaction_blocked") and engine.is_table_interaction_blocked(): return
 			if engine.hud_manager and engine.hud_manager.has_method("show_player_station_preview"):
 				engine.hud_manager.show_player_station_preview(pid_cap)
 		)
@@ -487,6 +838,7 @@ func _setup_command_info_stations() -> void:
 				engine.hud_manager.hide_player_station_preview()
 		)
 		hover_area.input_event.connect(func(_cam, event, _pos, _norm, _shape):
+			if engine.has_method("is_table_interaction_blocked") and engine.is_table_interaction_blocked(): return
 			var is_tap: bool = (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and event.device != -1) or (event is InputEventScreenTouch and event.pressed)
 			if not is_tap: return
 			if engine.hud_manager and engine.hud_manager.active_target_callback.is_valid():
@@ -558,8 +910,8 @@ func _load_table_settings() -> void:
 			var j := JSON.new()
 			if j.parse(f.get_as_text()) == OK and j.get_data() is Dictionary:
 				var d: Dictionary = j.get_data()
-				var loaded_t := str(d.get("playmat_theme", "classic_felt"))
-				engine.current_playmat_theme = loaded_t if loaded_t in engine.TABLE_SURFACES else "classic_felt"
+				var loaded_t := str(d.get("playmat_theme", "dark_slate"))
+				engine.current_playmat_theme = loaded_t if loaded_t in engine.TABLE_SURFACES else "dark_slate"
 				engine.organic_card_jitter = bool(d.get("organic_card_jitter", true))
 
 
@@ -570,7 +922,7 @@ func _save_table_settings() -> void:
 
 
 func apply_playmat_theme(theme_id: String, _unused: String = "") -> void:
-	engine.current_playmat_theme = theme_id if theme_id in engine.TABLE_SURFACES else "classic_felt"
+	engine.current_playmat_theme = theme_id if theme_id in engine.TABLE_SURFACES else "dark_slate"
 	_save_table_settings()
 	var table_mesh: MeshInstance3D = engine.get_node_or_null("tableSurface")
 	if not table_mesh: return
@@ -766,8 +1118,8 @@ func apply_playmat_theme(theme_id: String, _unused: String = "") -> void:
 			mat.clearcoat = 0.78
 			mat.uv1_scale = Vector3(4, 4, 1)
 		_:
-			mat.albedo_texture = load("res://tableSurface.jpg")
-			mat.roughness = 0.65
+			apply_playmat_theme("dark_slate")
+			return
 	if mat.albedo_texture != null:
 		var base_img := mat.albedo_texture.get_image()
 		if base_img and not base_img.is_empty():
@@ -859,6 +1211,8 @@ func spawn_floating_3d_text(target: Variant, text_str: String, col: Color) -> vo
 	)
 
 
+var _last_station_life: Dictionary = {}
+
 func refresh_command_info_stations() -> void:
 	var act_pid: int = engine.turn_manager.active_player_id if engine.turn_manager else 1
 	for pid in engine.command_info_stations.keys():
@@ -869,12 +1223,21 @@ func refresh_command_info_stations() -> void:
 		if is_instance_valid(name_lbl):
 			MagicRules.sync_label3d_shadow(name_lbl, engine.get_player_display_name(pid))
 		var cur_life: int = int(engine.player_life.get(pid, 40))
+		var had_prev := _last_station_life.has(pid)
+		var prev_life: int = int(_last_station_life.get(pid, cur_life))
+		_last_station_life[pid] = cur_life
 		if is_instance_valid(life_lbl):
 			MagicRules.sync_label3d_shadow(life_lbl, "DEAD" if cur_life <= 0 else str(cur_life))
-			if cur_life <= 0:
-				life_lbl.modulate = Color(0.95, 0.3, 0.3, 1.0)
+			var base_col := Color(0.95, 0.3, 0.3, 1.0) if cur_life <= 0 else Color(1.0, 1.0, 1.0, 1.0)
+			if had_prev and cur_life != prev_life and engine.is_inside_tree():
+				var flash_col := Color(0.35, 1.0, 0.55, 1.0) if cur_life > prev_life else Color(1.0, 0.32, 0.28, 1.0)
+				life_lbl.modulate = flash_col
+				life_lbl.scale = Vector3(1.24, 1.24, 1.24)
+				var l_tw := engine.create_tween().set_parallel(true)
+				l_tw.tween_property(life_lbl, "scale", Vector3.ONE, 0.30).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+				l_tw.tween_property(life_lbl, "modulate", base_col, 0.45).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 			else:
-				life_lbl.modulate = Color(1.0, 1.0, 1.0, 1.0)
+				life_lbl.modulate = base_col
 		if is_instance_valid(cmd_lbl):
 			var cmd_map: Dictionary = engine.commander_damage.get(pid, {})
 			var parts: Array[String] = []
@@ -935,6 +1298,11 @@ func setup_tabletop_layout() -> void:
 		var gy_anchor := _create_anchor_child("GraveyardAnchor", cfg["gy"], station)
 		var cmd_anchor := _create_anchor_child("CommandZoneAnchor", cfg["cmd"], station)
 		var exile_anc := _create_anchor_child("ExileAnchor", cfg["gy"] + Vector3(-1.1, 0.0, 0.0), station)
+		if pid != engine.local_player_id:
+			_create_zone_frame(lib_anchor, Color(0.86, 0.72, 0.36, 0.48), "LIBRARY")
+			_create_zone_frame(gy_anchor, Color(0.62, 0.68, 0.78, 0.45), "GRAVEYARD")
+			_create_zone_frame(cmd_anchor, Color(0.92, 0.68, 0.28, 0.52), "COMMAND")
+			_create_zone_frame(exile_anc, Color(0.64, 0.52, 0.86, 0.45), "EXILE")
 		var mid_z: float = (cfg["lib"].z + cfg["gy"].z) * 0.5
 		var lands_anc := _create_anchor_child("BattlefieldLandsAnchor", Vector3(0.0, 0.028, cfg["gy"].z + 0.20), station)
 		var support_anc := _create_anchor_child("BattlefieldSupportAnchor", Vector3(0.0, 0.028, mid_z), station)
@@ -980,11 +1348,13 @@ func setup_tabletop_layout() -> void:
 
 		var lib_lbl: Label3D = null
 		var gy_lbl: Label3D = null
+		var cmd_lbl: Label3D = null
 		var ex_lbl: Label3D = null
 		if pid != engine.local_player_id:
-			lib_lbl = _create_3d_label("LibraryCountLabel", lib_anchor, Color(1, 0.9, 0.6, 1))
-			gy_lbl = _create_3d_label("GraveyardCountLabel", gy_anchor, Color(1, 1, 1, 1))
-			ex_lbl = _create_3d_label("ExileCountLabel", exile_anc, Color(0.7, 0.7, 0.8, 1))
+			lib_lbl = _create_centered_zone_label("LibraryCountLabel", lib_anchor, Color(1, 0.9, 0.6, 1))
+			gy_lbl = _create_centered_zone_label("GraveyardCountLabel", gy_anchor, Color(1, 1, 1, 1))
+			cmd_lbl = _create_centered_zone_label("CommanderTaxCountLabel", cmd_anchor, Color(1, 0.85, 0.4, 1))
+			ex_lbl = _create_centered_zone_label("ExileCountLabel", exile_anc, Color(0.78, 0.76, 0.92, 1))
 			_create_zone_click_area(gy_anchor, pid, "graveyard")
 			_create_zone_click_area(exile_anc, pid, "exile")
 
@@ -994,7 +1364,7 @@ func setup_tabletop_layout() -> void:
 			"lands_anchor": lands_anc, "support_anchor": support_anc, "non_lands_anchor": non_lands_anc,
 			"hand_container": hand_cont, "config": cfg
 		}
-		engine.player_zone_labels[pid] = {"library": lib_lbl, "graveyard": gy_lbl, "exile": ex_lbl}
+		engine.player_zone_labels[pid] = {"library": lib_lbl, "graveyard": gy_lbl, "command": cmd_lbl, "exile": ex_lbl}
 		engine.player_libraries[pid] = []; engine.player_graveyards[pid] = []; engine.player_exile[pid] = []; engine.player_hands[pid] = []
 		engine.player_command_zones[pid] = []; engine.player_battlefield_lands[pid] = []; engine.player_battlefield_non_lands[pid] = []
 		engine.player_hand_containers[pid] = hand_cont
@@ -1375,3 +1745,206 @@ func flip_3d_coin_for_player(pid: int, reason: String = "") -> bool:
 
 func _setup_room_environment() -> void:
 	RoomEnvironment3D.setup_room(engine)
+
+
+
+func _pip_color(pip: String) -> Color:
+	match pip:
+		"W": return Color(0.95, 0.90, 0.72)
+		"U": return Color(0.24, 0.56, 0.94)
+		"B": return Color(0.46, 0.28, 0.62)
+		"R": return Color(0.88, 0.28, 0.22)
+		"G": return Color(0.24, 0.72, 0.36)
+		"C": return Color(0.68, 0.78, 0.86)
+	return Color(0.75, 0.75, 0.75)
+
+
+func _make_swatch_texture(c1: Color, c2: Color, c3: Color, acc: Color) -> ImageTexture:
+	var w := 96
+	var h := 24
+	var buf := PackedByteArray()
+	buf.resize(w * h * 4)
+	var idx := 0
+	for y in range(h):
+		for x in range(w):
+			var t := float(x) / float(w - 1)
+			var col := c1.lerp(c2, clampf(t * 2.0, 0.0, 1.0)) if t < 0.5 else c2.lerp(c3, clampf((t - 0.5) * 2.0, 0.0, 1.0))
+			if x < 2 or x >= w - 2 or y < 2 or y >= h - 2:
+				col = acc
+			buf[idx] = clampi(int(col.r * 255.0), 0, 255)
+			buf[idx + 1] = clampi(int(col.g * 255.0), 0, 255)
+			buf[idx + 2] = clampi(int(col.b * 255.0), 0, 255)
+			buf[idx + 3] = 255
+			idx += 4
+	return ImageTexture.create_from_image(Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, buf))
+
+
+func open_cosmetic_gallery_modal(parent_canvas: Node, kind: String, current_path: String, on_selected: Callable, on_custom_requested: Callable) -> void:
+	if not is_instance_valid(parent_canvas):
+		return
+	var prev := parent_canvas.get_node_or_null("CosmeticGalleryOverlay")
+	if prev:
+		prev.queue_free()
+
+	var overlay := ColorRect.new()
+	overlay.name = "CosmeticGalleryOverlay"
+	overlay.color = Color(0.02, 0.03, 0.06, 0.80)
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent_canvas.add_child(overlay)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+
+	var vp_sz := parent_canvas.get_viewport().get_visible_rect().size
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(minf(vp_sz.x * 0.88, 980.0), minf(vp_sz.y * 0.86, 680.0))
+	var pstyle := StyleBoxFlat.new()
+	pstyle.bg_color = Color(0.07, 0.09, 0.14, 0.98)
+	pstyle.border_color = Color(0.84, 0.68, 0.30, 0.85)
+	pstyle.set_border_width_all(2)
+	pstyle.set_corner_radius_all(12)
+	pstyle.set_content_margin_all(16)
+	panel.add_theme_stylebox_override("panel", pstyle)
+	center.add_child(panel)
+
+	var root_v := VBoxContainer.new()
+	root_v.add_theme_constant_override("separation", 10)
+	panel.add_child(root_v)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	root_v.add_child(hdr)
+
+	var title := Label.new()
+	title.text = "Select %s — 32 Color Identities" % ("Card Sleeve" if kind == "sleeve" else "Playmat")
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 19)
+	title.add_theme_color_override("font_color", Color(0.96, 0.86, 0.56))
+	hdr.add_child(title)
+
+	var def_btn := Button.new()
+	def_btn.text = "Default"
+	def_btn.custom_minimum_size = Vector2(88, 34)
+	def_btn.pressed.connect(func():
+		overlay.queue_free()
+		on_selected.call("", "Default")
+	)
+	hdr.add_child(def_btn)
+
+	var cust_btn := Button.new()
+	cust_btn.text = "Custom Image..."
+	cust_btn.custom_minimum_size = Vector2(138, 34)
+	cust_btn.pressed.connect(func():
+		overlay.queue_free()
+		on_custom_requested.call()
+	)
+	hdr.add_child(cust_btn)
+
+	var close_btn := Button.new()
+	close_btn.text = "✕"
+	close_btn.custom_minimum_size = Vector2(36, 34)
+	close_btn.pressed.connect(func(): overlay.queue_free())
+	hdr.add_child(close_btn)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	root_v.add_child(scroll)
+
+	var list_v := VBoxContainer.new()
+	list_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_v.add_theme_constant_override("separation", 12)
+	scroll.add_child(list_v)
+
+	var items := get_builtin_cosmetics_list(kind)
+	var cur_group := ""
+	var grid: GridContainer = null
+	var cols := 2 if vp_sz.x < 720.0 else 4
+
+	for item in items:
+		var grp := str(item.get("group", ""))
+		if grp != cur_group:
+			cur_group = grp
+			var g_lbl := Label.new()
+			g_lbl.text = grp
+			g_lbl.add_theme_font_size_override("font_size", 14)
+			g_lbl.add_theme_color_override("font_color", Color(0.86, 0.76, 0.48))
+			list_v.add_child(g_lbl)
+			grid = GridContainer.new()
+			grid.columns = cols
+			grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			grid.add_theme_constant_override("h_separation", 8)
+			grid.add_theme_constant_override("v_separation", 8)
+			list_v.add_child(grid)
+
+		var item_path := str(item["path"])
+		var item_name := str(item["name"])
+		var is_sel := (item_path == current_path)
+
+		var card_btn := Button.new()
+		card_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card_btn.custom_minimum_size = Vector2(180, 74)
+		var cstyle := StyleBoxFlat.new()
+		cstyle.bg_color = Color(0.12, 0.15, 0.22, 0.95) if is_sel else Color(0.09, 0.11, 0.16, 0.90)
+		cstyle.border_color = Color(0.98, 0.82, 0.34, 1.0) if is_sel else Color(0.28, 0.34, 0.46, 0.65)
+		cstyle.set_border_width_all(2 if is_sel else 1)
+		cstyle.set_corner_radius_all(8)
+		cstyle.set_content_margin_all(8)
+		card_btn.add_theme_stylebox_override("normal", cstyle)
+		var chover := cstyle.duplicate()
+		chover.border_color = Color(0.98, 0.84, 0.40, 1.0)
+		chover.bg_color = Color(0.15, 0.19, 0.28, 0.98)
+		card_btn.add_theme_stylebox_override("hover", chover)
+		card_btn.add_theme_stylebox_override("focus", chover)
+
+		var cv := VBoxContainer.new()
+		cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cv.set_anchors_preset(Control.PRESET_FULL_RECT)
+		cv.add_theme_constant_override("separation", 3)
+		card_btn.add_child(cv)
+
+		var top_r := HBoxContainer.new()
+		top_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		top_r.add_theme_constant_override("separation", 5)
+		cv.add_child(top_r)
+
+		var sw := TextureRect.new()
+		sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sw.texture = _make_swatch_texture(item["c1"], item["c2"], item["c3"], item["acc"])
+		sw.custom_minimum_size = Vector2(56, 16)
+		sw.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		sw.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		top_r.add_child(sw)
+
+		for pip in item.get("pips", []):
+			var dot := ColorRect.new()
+			dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			dot.color = _pip_color(str(pip))
+			dot.custom_minimum_size = Vector2(10, 10)
+			dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			top_r.add_child(dot)
+
+		var nl := Label.new()
+		nl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		nl.text = item_name
+		nl.clip_text = true
+		nl.add_theme_font_size_override("font_size", 12)
+		nl.add_theme_color_override("font_color", Color(0.95, 0.94, 0.90))
+		cv.add_child(nl)
+
+		var sl := Label.new()
+		sl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sl.text = str(item.get("subtitle", ""))
+		sl.clip_text = true
+		sl.add_theme_font_size_override("font_size", 10)
+		sl.add_theme_color_override("font_color", Color(0.68, 0.74, 0.84))
+		cv.add_child(sl)
+
+		card_btn.pressed.connect(func():
+			ensure_builtin_cosmetic_by_path(item_path)
+			overlay.queue_free()
+			on_selected.call(item_path, item_name)
+		)
+		grid.add_child(card_btn)

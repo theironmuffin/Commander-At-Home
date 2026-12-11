@@ -388,6 +388,16 @@ static func _run_clause_chain(clauses: Array[String], idx: int, source: Node3D, 
 		return
 	var c := clauses[idx].strip_edges()
 	var c_lower := c.to_lower()
+	var next_skip := 0
+	if idx + 1 < clauses.size():
+		var nx_l := clauses[idx + 1].to_lower().strip_edges().trim_suffix(".")
+		if nx_l in ["it can't be regenerated", "they can't be regenerated", "it cannot be regenerated", "they cannot be regenerated"]:
+			c += " (can't be regenerated)"
+			c_lower = c.to_lower()
+			next_skip = 1
+	if c_lower.trim_suffix(".") in ["it can't be regenerated", "they can't be regenerated", "it cannot be regenerated", "they cannot be regenerated"]:
+		_run_clause_chain(clauses, idx + 1, source, target, engine, owner_id, last_succeeded)
+		return
 	var clause_target: Variant = target
 	if target is Array and (target as Array).size() >= 2:
 		var t_arr: Array = target as Array
@@ -999,16 +1009,45 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 		engine.turn_manager.extra_combat_phases += 1
 		return
 	if "gain control of " in c:
+		var bound_list: Array = source.get_meta("bound_control_targets") if (source != null and is_instance_valid(source) and source.has_meta("bound_control_targets") and source.get_meta("bound_control_targets") is Array) else []
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
 			n.set_meta("control_override_player_id", owner_id)
-			if "until end of turn" in c: n.set_meta("control_until_eot", true)
+			if "until end of turn" in c:
+				n.set_meta("control_until_eot", true)
+			elif "for as long as you control" in c and source != null and is_instance_valid(source):
+				n.set_meta("control_bound_source_id", source.get_instance_id())
+				n.set_meta("control_bound_controller_id", owner_id)
+				if not (n in bound_list):
+					bound_list.append(n)
 			engine.zone_manager.update_battlefield_positions(true)
+		if source != null and is_instance_valid(source) and not bound_list.is_empty():
+			source.set_meta("bound_control_targets", bound_list)
 		return
 	if "exile " in c and ("return it" in c or "return that card" in c) and "battlefield" in c:
+		var is_delayed_flk: bool = ("next end step" in c or "at end of turn" in c)
+		var req_apid_flk: int = owner_id if "your next end step" in c else -1
+		var enter_tapped_flk: bool = ("tapped" in c)
+		var to_your_ctrl: bool = ("your control" in c)
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
 			if engine:
+				var ret_ctrl: int = owner_id if to_your_ctrl else engine.get_card_owner_id(n)
 				engine._on_card_to_exile(n)
-				engine.zone_manager.move_to_battlefield_from_zone(n, owner_id if "your control" in c else engine.get_card_owner_id(n), "tapped" in c)
+				if is_delayed_flk and engine.turn_manager:
+					var n_ref := n
+					var eng_ref := engine
+					engine.turn_manager.delayed_triggers.append({
+						"phase": TurnManager.TurnPhase.END,
+						"owner_id": owner_id,
+						"active_player_id_filter": req_apid_flk,
+						"callback": func():
+							if not is_instance_valid(eng_ref) or not is_instance_valid(n_ref): return
+							var n_own: int = eng_ref.get_card_owner_id(n_ref)
+							var ex_arr: Array = eng_ref.exile_stack if n_own == eng_ref.local_player_id else eng_ref.player_exile.get(n_own, [])
+							if n_ref in ex_arr:
+								eng_ref.zone_manager.move_to_battlefield_from_zone(n_ref, ret_ctrl, enter_tapped_flk)
+					})
+				else:
+					engine.zone_manager.move_to_battlefield_from_zone(n, ret_ctrl, enter_tapped_flk)
 		return
 	if ("becomes a " in c or "become a " in c) and ("creature" in c or "base power" in c):
 		_handle_animate_permanent(c, source, target, engine, owner_id); return
@@ -1117,23 +1156,64 @@ static func _execute_clause(clause: String, source: Node3D, target: Variant, eng
 					source.set_meta("linked_exiled_cards", lk_arr)
 				n.set_meta("exiled_under_card", source)
 			if engine: engine._on_card_to_exile(n)
-		if engine: engine.set_meta("exiled_controllers_this_spell", ex_ctrls)
+		if engine:
+			engine.set_meta("exiled_controllers_this_spell", ex_ctrls)
+			engine.set_meta("last_exiled_nodes_this_spell", targets_to_exile)
 		return
 	if c.begins_with("destroy ") or " destroy " in c:
-		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
+		var allow_regen: bool = not ("can't be regenerated" in c or "cannot be regenerated" in c)
+		var dest_list: Array[Node3D] = []
+		if ("that creature" in c or "that permanent" in c) and source != null and is_instance_valid(source) and source.has_meta("bound_control_targets"):
+			var bc_t: Variant = source.get_meta("bound_control_targets")
+			if bc_t is Array:
+				for bn in bc_t:
+					if bn is Node3D and is_instance_valid(bn) and bool(bn.is_on_battlefield):
+						dest_list.append(bn as Node3D)
+			source.remove_meta("bound_control_targets")
+		else:
+			dest_list = _resolve_affected_permanents(c, source, target, engine, owner_id)
+		for n in dest_list:
 			if engine and is_instance_valid(n):
 				engine.set_meta("last_target_controller_id", engine.get_card_controller_id(n))
 			if n.has_method("has_keyword") and bool(n.has_keyword("indestructible")): continue
-			if engine and engine.has_method("try_save_from_destruction") and engine.try_save_from_destruction(n):
+			if engine and engine.has_method("try_save_from_destruction") and engine.try_save_from_destruction(n, allow_regen):
 				continue
 			if engine: engine._on_card_to_graveyard(n)
 		return
-	if not ("search" in c or "library" in c) and ("return " in c or "put " in c) and ("onto the battlefield" in c or "to the battlefield" in c) and target is Node3D and is_instance_valid(target):
-		if engine:
-			var tn_bf := target as Node3D
-			engine.zone_manager.move_to_battlefield_from_zone(tn_bf, owner_id, "tapped" in c)
-			if "tapped and attacking" in c and engine.has_method("set_creature_entering_attacking"):
-				engine.set_creature_entering_attacking(tn_bf, owner_id, source)
+	if not ("search" in c or "library" in c) and ("return " in c or "put " in c) and ("onto the battlefield" in c or "to the battlefield" in c):
+		var ret_nodes: Array[Node3D] = []
+		if ("that card" in c or "return it" in c) and engine and engine.has_meta("last_exiled_nodes_this_spell"):
+			var le_v: Variant = engine.get_meta("last_exiled_nodes_this_spell")
+			if le_v is Array:
+				for ln in le_v:
+					if ln is Node3D and is_instance_valid(ln): ret_nodes.append(ln as Node3D)
+		if ret_nodes.is_empty() and target is Node3D and is_instance_valid(target):
+			ret_nodes.append(target as Node3D)
+		if not ret_nodes.is_empty() and engine:
+			var is_del_ret: bool = ("next end step" in c or "at end of turn" in c)
+			var req_apid_r: int = owner_id if "your next end step" in c else -1
+			var to_your_r: bool = ("your control" in c) or (not ("owner's control" in c) and not ("its owner" in c))
+			var tap_r: bool = ("tapped" in c)
+			for tn_bf in ret_nodes:
+				var r_ctrl: int = owner_id if to_your_r else engine.get_card_owner_id(tn_bf)
+				if is_del_ret and engine.turn_manager:
+					var tn_ref := tn_bf
+					var eng_r := engine
+					engine.turn_manager.delayed_triggers.append({
+						"phase": TurnManager.TurnPhase.END,
+						"owner_id": owner_id,
+						"active_player_id_filter": req_apid_r,
+						"callback": func():
+							if not is_instance_valid(eng_r) or not is_instance_valid(tn_ref): return
+							var t_own: int = eng_r.get_card_owner_id(tn_ref)
+							var ex_a: Array = eng_r.exile_stack if t_own == eng_r.local_player_id else eng_r.player_exile.get(t_own, [])
+							if tn_ref in ex_a:
+								eng_r.zone_manager.move_to_battlefield_from_zone(tn_ref, r_ctrl, tap_r)
+					})
+				else:
+					engine.zone_manager.move_to_battlefield_from_zone(tn_bf, r_ctrl, tap_r)
+					if "tapped and attacking" in c and engine.has_method("set_creature_entering_attacking"):
+						engine.set_creature_entering_attacking(tn_bf, r_ctrl, source)
 		return
 	if "return " in c and "hand" in c:
 		for n in _resolve_affected_permanents(c, source, target, engine, owner_id):
@@ -2479,12 +2559,27 @@ static func _handle_return_to_hand(c: String, source: Node3D, target: Variant, e
 			if on_done.is_valid(): on_done.call(true)
 		)
 		return
-	# Single candidate or AI: prefer returning a tapped permanent (or first candidate)
-	var chosen: Node3D = cands[0]
+	# Single candidate or AI: avoid bouncing the newly played bounce land; prefer a tapped other land, else tap an untapped other land for mana first
+	var chosen: Node3D = null
 	for cand in cands:
-		if cand.is_tapped:
+		if cand != source and cand.is_tapped:
 			chosen = cand
 			break
+	if chosen == null:
+		for cand in cands:
+			if cand != source and not cand.is_tapped:
+				chosen = cand
+				if want_land and "parsed_abilities" in cand:
+					var m_abs: Array = cand.parsed_abilities.get("mana_abilities", [])
+					if not m_abs.is_empty() and engine.mana_system and owner_id == engine.local_player_id:
+						engine.mana_system.add_mana_from_ability(cand, m_abs[0])
+					else:
+						cand.toggle_tap()
+				else:
+					cand.toggle_tap()
+				break
+	if chosen == null:
+		chosen = cands[0]
 	engine._on_card_returned_to_hand(chosen)
 	if on_done.is_valid(): on_done.call(true)
 

@@ -216,6 +216,8 @@ func add_mana_from_ability(card_node: Node3D, ab: Dictionary, chosen_color: Stri
 			else:
 				engine.restricted_mana.append({"color": c_s, "restriction": restriction, "chosen_type": chosen_type})
 			spawned_cols.append(c_s)
+	elif bool(ab.get("dynamic_each_color", false)):
+		pass
 	else:
 		var c_pick := chosen_color if not chosen_color.is_empty() else (str(cols[0]) if not cols.is_empty() else "C")
 		var track_cmd_bonus: bool = bool(ab.get("commander_etb_counters", false)) and owner_id == engine.local_player_id
@@ -329,13 +331,19 @@ func can_player_potentially_afford(mana_cost_str: String, pid: int = -1, spell_c
 			if not ab_cost.is_empty(): continue
 			if not spell_context.is_empty() and not _does_mana_match_context(str(ab.get("restriction", "")), str(ab.get("chosen_type", "")), spell_context):
 				continue
-			best_amt = maxi(best_amt, maxi(1, int(ab.get("amount", 1))))
-			for col in ab.get("colors", []):
-				var cs := str(col).to_upper()
-				if avail_colors.has(cs): avail_colors[cs] += 1
-			for fc in ab.get("fixed_combo", []):
-				var fcs := str(fc).to_upper()
-				if avail_colors.has(fcs): avail_colors[fcs] += 1
+			var fc_arr: Array = ab.get("fixed_combo", [])
+			if not fc_arr.is_empty():
+				best_amt = maxi(best_amt, fc_arr.size())
+				for fc in fc_arr:
+					var fcs := str(fc).to_upper()
+					if avail_colors.has(fcs): avail_colors[fcs] += 1
+			elif bool(ab.get("dynamic_each_color", false)):
+				pass
+			else:
+				best_amt = maxi(best_amt, maxi(1, int(ab.get("amount", 1))))
+				for col in ab.get("colors", []):
+					var cs := str(col).to_upper()
+					if avail_colors.has(cs): avail_colors[cs] += 1
 		avail_total += best_amt
 	var req_total := 0
 	var req_colors := {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0, "C": 0}

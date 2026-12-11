@@ -593,14 +593,14 @@ func _suite_07_zones_serialization_decks_and_3d(main: Node) -> void:
 	var bad_val: Dictionary = _DeckLoader.validate_commander_deck({"commander": "Test Cmdr", "cards": sample_cards})
 	_assert_true(not bool(bad_val.get("valid", true)), "DeckLoader flags CR 903.4 Color Identity violation")
 
-	# All 14 Table Surfaces
+	# All 13 Table Surfaces
 	var all_surf_ok := true
 	var tbl: MeshInstance3D = main.get_node_or_null("tableSurface")
 	for s_id in main.TABLE_SURFACES:
 		main.apply_playmat_theme(str(s_id))
 		if tbl and tbl.get_surface_override_material(0) == null:
 			all_surf_ok = false
-	_assert_true(all_surf_ok and main.TABLE_SURFACES.size() == 14, "All 14 table surfaces generated valid PBR materials")
+	_assert_true(all_surf_ok and main.TABLE_SURFACES.size() == 13, "All 13 table surfaces generated valid PBR materials")
 	_end_suite("Suite 7")
 
 # ------------------------------------------------------------------------------
@@ -1494,5 +1494,42 @@ func _suite_13_cr_subsystems_and_ux(main: Node) -> void:
 	_assert_true(not main.turn_manager._has_eligible_attackers(1), "TurnManager excludes creatures enchanted with Recumbent Bliss from eligible attackers")
 	var opp_atk_b := _make_card_node(main, {"name": "Grizzly Bears", "type_line": "Creature — Bear", "power": "2", "toughness": "2"}, 2, true)
 	_assert_true(not _CombatManager.can_creature_block(opp_atk_b, bliss_host), "CombatManager prevents creature enchanted with Recumbent Bliss from blocking")
+
+	# Q. Merieke Ri Berit (Conditional Theft, Choose Not to Untap, Untap/LTB Destroy No-Regen) + Delayed Flicker + AI Bounce Land
+	_reset_board(main)
+	var merieke := _make_card_node(main, {"name": "Merieke Ri Berit", "type_line": "Legendary Creature — Human", "power": "1", "toughness": "1", "oracle_text": "You may choose not to untap Merieke Ri Berit during your untap step.\n{T}: Gain control of target creature for as long as you control Merieke Ri Berit.\nWhen Merieke Ri Berit leaves the battlefield or becomes untapped, destroy that creature. It can't be regenerated."}, 1, true)
+	var opp_vamp := _make_card_node(main, {"name": "Vampire", "type_line": "Creature — Vampire", "power": "3", "toughness": "3"}, 2, true)
+	opp_vamp.regeneration_shields = 1
+	merieke.is_tapped = true
+	_AbilityResolver.execute_effect_text("Gain control of target creature for as long as you control Merieke Ri Berit.", merieke, opp_vamp, main, 1)
+	_assert_true(main.get_card_controller_id(opp_vamp) == 1, "Merieke gains control of target creature")
+	main.turn_manager.active_player_id = 1
+	main.zone_manager.untap_all(1)
+	_assert_true(bool(merieke.is_tapped), "AI/Soak keeps Merieke tapped while controlling stolen creature")
+	merieke.toggle_tap()
+	while not main.active_stack.is_empty(): main.resolve_top_stack_card()
+	_assert_true(not opp_vamp.is_on_battlefield, "Untapping Merieke destroys stolen creature bypassing regeneration shield")
+
+	var opp_beast := _make_card_node(main, {"name": "Baloth", "type_line": "Creature — Beast", "power": "4", "toughness": "4"}, 2, true)
+	merieke.is_tapped = true
+	_AbilityResolver.execute_effect_text("Gain control of target creature for as long as you control Merieke Ri Berit.", merieke, opp_beast, main, 1)
+	main.zone_manager.remove_from_battlefield(merieke)
+	while not main.active_stack.is_empty(): main.resolve_top_stack_card()
+	_assert_true(not opp_beast.is_on_battlefield, "Merieke leaving battlefield triggers LTB and destroys stolen creature")
+
+	var flk_c := _make_card_node(main, {"name": "Cloudblazer", "type_line": "Creature — Human Scout", "power": "2", "toughness": "2"}, 1, true)
+	_AbilityResolver.execute_effect_text("Exile target creature. Return it to the battlefield under its owner's control at the beginning of the next end step.", null, flk_c, main, 1)
+	_assert_true(not flk_c.is_on_battlefield and (flk_c in main.exile_stack), "Delayed flicker exiles creature until end step")
+	main.turn_manager.current_turn_phase = TurnManager.TurnPhase.END
+	main.turn_manager._step_single_phase()
+	_assert_true(flk_c.is_on_battlefield and main.get_card_controller_id(flk_c) == 1, "Delayed flicker returns creature to battlefield at next end step")
+
+	_reset_board(main)
+	var b_isl := _make_card_node(main, {"name": "Island", "type_line": "Basic Land — Island", "oracle_text": "{T}: Add {U}."}, 2, true)
+	var b_cha := _make_card_node(main, {"name": "Simic Growth Chamber", "type_line": "Land", "oracle_text": "Simic Growth Chamber enters tapped.\nWhen Simic Growth Chamber enters, return a land you control to its owner's hand."}, 2, true)
+	b_isl.is_tapped = false
+	b_cha.is_tapped = true
+	_AbilityResolver._handle_return_to_hand("return a land you control to its owner's hand", b_cha, null, main, 2, Callable())
+	_assert_true(b_cha.is_on_battlefield and not b_isl.is_on_battlefield and b_isl.is_tapped, "AI taps untapped Island and bounces it instead of newly played bounce land")
 
 	_end_suite("Suite 13")
